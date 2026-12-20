@@ -118,7 +118,15 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/config",
     entry: "packages/typedintl/dist/config/index.js",
+    exports: ["defineConfig"],
     maxGzipBytes: 200,
+  },
+  {
+    // `extendConfig` (and `mergeConfigs`, `missingRequiredLocales`): a config that extends a base.
+    name: "@typedintl/core/config (extendConfig)",
+    entry: "packages/typedintl/dist/config/index.js",
+    exports: ["extendConfig"],
+    maxGzipBytes: 650,
   },
   {
     // What every catalog module the plugins verified imports: `trustedCatalog` alone, so catalog
@@ -137,9 +145,22 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/intl",
     entry: "packages/typedintl/dist/intl/index.js",
+    // The formatters and `selectPlural`: the range helpers below are separate exports, so an app
+    // that never writes a range does not ship them.
+    exports: ["createIntlFormatters", "selectPlural"],
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
     // +~45 B: `cache.clear()` drops the identity tier too (the cache counts its clears).
     maxGzipBytes: 2570,
+  },
+  {
+    // `formatNumberRange`, `formatDateRange`, `formatDuration` (with its per-unit fallback) and
+    // `countWords`: standalone exports of `/intl`, each shaken out when unused.
+    name: "@typedintl/core/intl (ranges)",
+    entry: "packages/typedintl/dist/intl/index.js",
+    exports: ["formatNumberRange", "formatDateRange", "formatDuration", "countWords"],
+    // Measured alone: it includes the Intl cache `/intl` also holds (~1.2 KB), so the cost of the
+    // helpers on top of an app that already formats is a fraction of this.
+    maxGzipBytes: 1880,
   },
   {
     name: "@typedintl/core/server",
@@ -249,7 +270,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4481 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4663 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4799 B + 1%.
-    maxGzipBytes: 4850,
+    // 0.7.0, +~480 B: the miss recorder under `createTestIntl` (`strict`, `verify()`, typed events, `MissError`). Measured 5372 B + 1%.
+    maxGzipBytes: 5420,
   },
   {
     name: "@typedintl/core/syntax/i18next",

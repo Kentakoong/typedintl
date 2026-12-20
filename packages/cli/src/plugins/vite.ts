@@ -6,6 +6,7 @@ import { isExcludedImporter } from "../precompile/redirect.js";
 import {
   isUncoveredCatalog,
   loadBuildSetup,
+  reachedConfigFiles,
   typedintlPackageDir,
   type BuildSetup,
   type TypedintlBuildOptions,
@@ -231,6 +232,20 @@ function textOf(file: string): string | undefined {
   }
 }
 
+/** Restarts the server when the content of one of `files` (a config and its bases) changes. */
+function watchConfigFiles(server: ViteDevServer, files: readonly string[]): void {
+  const texts = new Map(files.map((file) => [file, textOf(file)] as const));
+  for (const file of texts.keys()) server.watcher.add(file);
+  server.watcher.on("change", (changed) => {
+    const file = path.resolve(changed);
+    if (!texts.has(file)) return;
+    const text = textOf(file);
+    if (text === texts.get(file)) return;
+    texts.set(file, text);
+    void server.restart();
+  });
+}
+
 /**
  * Restart when the config file's content changes, or a catalog the transforms cannot cover is
  * added. A change event alone is not enough: watchers report files written just before they
@@ -238,17 +253,19 @@ function textOf(file: string): string | undefined {
  * request in flight.
  */
 async function watchSetup(state: PluginState, server: ViteDevServer): Promise<void> {
-  const loaded = await ready(state);
-  const { configFile } = loaded;
-  let configText = configFile === undefined ? undefined : textOf(configFile);
-  if (configFile !== undefined) server.watcher.add(configFile);
-  server.watcher.on("change", (file) => {
-    if (configFile === undefined || path.resolve(file) !== configFile) return;
-    const text = textOf(configFile);
-    if (text === configText) return;
-    configText = text;
-    void server.restart();
-  });
+  let loaded: BuildSetup;
+  try {
+    loaded = await ready(state);
+  } catch (error) {
+    // A broken config or base: say so, and keep watching what the load reached, so that fixing
+    // it restarts the server instead of leaving it stuck on the failed setup.
+    watchConfigFiles(server, reachedConfigFiles(error));
+    server.config.logger.error(
+      escapeControls(`[typedintl] ${error instanceof Error ? error.message : String(error)}`),
+    );
+    return;
+  }
+  watchConfigFiles(server, loaded.configFiles);
   server.watcher.on("add", (file) => {
     if (!loaded.precompile || !isUncoveredCatalog(path.resolve(file), loaded)) return;
     server.config.logger.warn(

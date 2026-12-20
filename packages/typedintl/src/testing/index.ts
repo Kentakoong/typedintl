@@ -20,6 +20,21 @@ import type {
 
 export { echoNamespaces } from "./echo.js";
 export { createTestIntl, type TestIntlOptions } from "./intl.js";
+export {
+  createMissRecorder,
+  expectMiss,
+  expectNoMisses,
+  MissError,
+  preloadAll,
+  type MissKind,
+  type MissMatch,
+  type MissRecorder,
+  type MissRecorderOptions,
+  type MissSource,
+  type PreloadAllOptions,
+  type PreloadTarget,
+  type StrictMisses,
+} from "./misses.js";
 
 /** Options for {@link createTranslationMock}. */
 export interface TranslationMockOptions {

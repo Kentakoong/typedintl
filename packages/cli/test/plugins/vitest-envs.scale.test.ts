@@ -123,6 +123,9 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
           "test/hydrate.spec.ts > hydration under Vitest (jsdom) > hydrates th account without a mismatch: skipped",
           "test/lazy.spec.ts > a lazy screen under Vitest (jsdom) > loads its words with its import(), two layers deep, under fake timers: skipped",
           "test/no-locale.spec.ts > a lazy module's words with no locale set > loads them in the default locale, and settles: skipped",
+          "test/testing-helpers.spec.ts > test helpers under Vitest > fails verify() on a read before the namespace loaded, naming it: passed",
+
+          "test/testing-helpers.spec.ts > test helpers under Vitest > reads words, and records nothing, once preloadAll loaded the glob: passed",
           "test/words.spec.ts > namespaces under Vitest > imports each namespace as a handle with a real id and a loader per locale: passed",
           "test/words.spec.ts > namespaces under Vitest > server-renders a lazy page in its locale and records its namespaces: passed",
           "test/words.spec.ts > namespaces under Vitest > switches locales in one instance, Thai falling back to English where it has no file: passed",
@@ -145,6 +148,9 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
           "test/hydrate.spec.ts > hydration under Vitest (jsdom) > hydrates th account without a mismatch: passed",
           "test/lazy.spec.ts > a lazy screen under Vitest (jsdom) > loads its words with its import(), two layers deep, under fake timers: passed",
           "test/no-locale.spec.ts > a lazy module's words with no locale set > loads them in the default locale, and settles: passed",
+          "test/testing-helpers.spec.ts > test helpers under Vitest > fails verify() on a read before the namespace loaded, naming it: passed",
+
+          "test/testing-helpers.spec.ts > test helpers under Vitest > reads words, and records nothing, once preloadAll loaded the glob: passed",
           "test/words.spec.ts > namespaces under Vitest > imports each namespace as a handle with a real id and a loader per locale: passed",
           "test/words.spec.ts > namespaces under Vitest > server-renders a lazy page in its locale and records its namespaces: passed",
           "test/words.spec.ts > namespaces under Vitest > switches locales in one instance, Thai falling back to English where it has no file: passed",

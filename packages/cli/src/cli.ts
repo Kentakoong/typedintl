@@ -1,6 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import type { CheckOptions } from "./check/checker.js";
+import type { CheckOptions, KeyReference } from "./check/checker.js";
 import type { MigrateLayout, MigrateSource, MigrateTarget } from "./convert/migrate.js";
 import type { TmsFormat } from "./convert/tms.js";
 // Command modules are imported on demand: `--version`, `--help` and each command load only what
@@ -25,6 +25,7 @@ const HELP_TEXT = `typedintl v${TYPEDINTL_CLI_VERSION}
 
 Usage:
   typedintl check [--workspace] [--strict] [options]
+  typedintl explain [options]
   typedintl compile [--out <file>] [--check] [--allow-dynamic] [options]
   typedintl migrate --from <i18next|next-intl|json> (--out <dir> | --in-place | --dry-run) [options]
   typedintl migrate --to namespaces [--workspace] [--dry-run] [options]
@@ -64,9 +65,38 @@ Options:
       --verbose             Print debug lines (worker pool, fallbacks) to stderr
       --render-errors       Render every error code in every locale with sample params
                             (needs errors.registry in the config)
+      --files <path...>     Report only the findings in these files (relative to --cwd, or
+                            absolute), and fail only on them: for a git hook. The whole project
+                            is still read. A catalog also reports its namespace's files in the
+                            other languages and the sources that read the namespace; a source
+                            file also reports the catalogs of the namespaces it reads (a key it
+                            stopped reading is unused), or every catalog of its project when it
+                            reads no key. Catalogs that other packages load count for each of
+                            them. A catalog path that no longer exists counts as one. A directory names its files. A path that matches
+                            nothing, or lies outside the project, is warned about. Findings
+                            that name no file (project-level) are left out; per-locale
+                            "catalogs" maps are matched by listed files only. Pass the paths
+                            after the flag, or repeat it.
+      --catalogs-only       Check only the catalogs (parity, ICU syntax, plurals, duplicates):
+                            scan no source file, and turn off the rules that read sources
+      --report-file <file>  Also write the report to this file, as printed to stdout (no colors),
+                            whether the check passes or fails
+      --print-inputs[=turbo|nx]
+                            Print the globs the check reads, one per line (or a JSON list with
+                            --format json), and exit without checking: the config files and the
+                            configs they extend, package.json, the workspace root's package.json
+                            and pnpm-workspace.yaml, the catalogs, the sources, then the excluded
+                            globs as "!" entries. Paths are relative to --cwd (to the workspace
+                            root with --workspace). Without --workspace, the packages this
+                            project depends on follow, as ../../packages/<name>/... With
+                            =turbo or =nx, print them as the entries of that task runner's
+                            "inputs" ($TURBO_ROOT$/... or {workspaceRoot}/... outside the project)
       --path-prefix <dir>   Prefix github/sarif paths with <dir>, the project root relative to the
                             repository root (default: from GITHUB_WORKSPACE when set, else none)
   -h, --help                Print this help
+
+Config files may "extends" other configs (a path, or a package's file), and "requiredLocales" is
+a floor the extending config's "locales" may add to but not drop.
 
 Config defaults differ by file type: JSON configs default to syntax "icu" and defaultLocale "en";
 TypeScript/JavaScript configs (defineI18n) default to syntax "simple" and their first locale.
@@ -303,7 +333,24 @@ Example:
   typedintl import-registry --from code-list-v3 contracts/registry.public.json --name errors --contract-version 3.0.0
 `;
 
+const EXPLAIN_HELP = `Usage: typedintl explain [options]
+
+Print the call contract of every message key as JSON:
+{ defaultLocale, locales, keys: { key: { params, tags } } }. The params and tags are those of the
+default locale's message (a key only another locale has uses that one). A script reads it instead of
+parsing the catalogs.
+
+Options:
+  -c, --config <file>       Config file (default: typedintl.config.{ts,mts,json} or .typedintlrc.json)
+      --cwd <dir>           Project root (default: current directory)
+  -h, --help                Print this help
+
+Example:
+  typedintl explain > contract.json
+`;
+
 const COMMAND_HELP: Readonly<Record<string, string>> = {
+  explain: EXPLAIN_HELP,
   check: CHECK_HELP,
   compile: COMPILE_HELP,
   migrate: MIGRATE_HELP,
@@ -407,10 +454,31 @@ function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void 
   }
 }
 
+/** Collects the keys a check reads when `wanted`: what `--files` relates sources to catalogs by. */
+function referenceCollector(wanted: boolean): {
+  readonly references: KeyReference[];
+  readonly onReferences: CheckOptions["onReferences"];
+} {
+  const references: KeyReference[] = [];
+  return {
+    references,
+    onReferences: wanted
+      ? (found) => {
+          references.push(...found);
+        }
+      : undefined,
+  };
+}
+
 async function runCheck(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("check", () =>
     parseArgs({
-      args: [...ctx.args],
+      // `--print-inputs=turbo|nx` names the task runner: parsed as a flag and its value.
+      args: ctx.args.flatMap((arg) =>
+        arg.startsWith("--print-inputs=")
+          ? ["--print-inputs", `--inputs-as=${arg.slice("--print-inputs=".length)}`]
+          : [arg],
+      ),
       options: {
         format: { type: "string", short: "f", default: "pretty" },
         config: { type: "string", short: "c" },
@@ -425,11 +493,18 @@ async function runCheck(ctx: CommandContext): Promise<number> {
         "path-prefix": { type: "string" },
         workspace: { type: "boolean", short: "w", default: false },
         strict: { type: "boolean", default: false },
+        files: { type: "string", multiple: true },
+        "catalogs-only": { type: "boolean", default: false },
+        "report-file": { type: "string" },
+        "print-inputs": { type: "boolean", default: false },
+        "inputs-as": { type: "string" },
       },
       allowPositionals: true,
     }),
   );
-  checkPositionals("check", positionals, 0);
+  // After `--files a`, more paths are positionals: `--files a b c` names three files.
+  const onlyFiles = [...(values.files ?? []), ...positionals];
+  if (values.files === undefined) checkPositionals("check", positionals, 0);
 
   const format = values.format;
   if (!isDiagnosticFormat(format)) {
@@ -440,6 +515,7 @@ async function runCheck(ctx: CommandContext): Promise<number> {
   }
 
   const sources = ctx.getProvider(values.cwd);
+  if (values["print-inputs"]) return printInputs(ctx, sources, values, format);
   const onDebug = values.verbose
     ? (message: string): void => {
         ctx.io.stderr(`${ERROR_PREFIX} debug: ${shown(message)}`);
@@ -449,11 +525,49 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(message)}`);
   };
   const renderErrors = values["render-errors"];
+  // The keys the sources read, for `--files` (it reports the catalogs a source file reads).
+  const { references, onReferences } = referenceCollector(values.files !== undefined);
+  const overrides: CheckOverrides = {
+    ...values,
+    catalogsOnly: values["catalogs-only"]
+      ? (await import("./check/catalogs-only.js")).catalogsOnly
+      : undefined,
+  };
   const run = values.workspace
-    ? await checkWorkspaceRun(ctx, sources, values, { onDebug, onNotice, renderErrors })
-    : await checkProjectRun(ctx, sources, values, { onDebug, onNotice, renderErrors });
+    ? await checkWorkspaceRun(ctx, sources, overrides, {
+        onDebug,
+        onNotice,
+        renderErrors,
+        onReferences,
+      })
+    : await checkProjectRun(ctx, sources, overrides, {
+        onDebug,
+        onNotice,
+        renderErrors,
+        onReferences,
+      });
   if (typeof run === "number") return run;
-  const { result, configFile, empty } = run;
+  const result =
+    values.files === undefined
+      ? run.result
+      : await restrictRun(ctx, sources, run, { files: onlyFiles, references });
+  return printReport(ctx, sources, { ...run, result }, { ...values, format });
+}
+
+/** Print a check's report (and write `--report-file`); the exit code the run earned. */
+async function printReport(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  run: CheckRun,
+  values: {
+    readonly format: DiagnosticFormat;
+    readonly "path-prefix"?: string | undefined;
+    readonly "report-file"?: string | undefined;
+    readonly workspace: boolean;
+  },
+): Promise<number> {
+  const { configFile, empty, result } = run;
+  const { format } = values;
   const { formatDiagnostics, resolveReportPaths } = await import("./check/formatters.js");
   const reportPaths = resolveReportPaths({
     root: sources.root,
@@ -465,6 +579,12 @@ async function runCheck(ctx: CommandContext): Promise<number> {
     ...reportPaths,
   });
   if (rendered.length > 0) ctx.io.stdout(rendered);
+  if (values["report-file"] !== undefined) {
+    await sources.writeFile(
+      values["report-file"],
+      rendered === "" || rendered.endsWith("\n") ? rendered : `${rendered}\n`,
+    );
+  }
   if (empty.length > 0) {
     const where = values.workspace ? ` in ${shown(empty.join(", "))}` : "";
     ctx.io.stderr(
@@ -483,6 +603,9 @@ interface CheckOverrides {
   readonly "allow-empty"?: boolean | undefined;
   readonly strict?: boolean | undefined;
   readonly config?: string | undefined;
+  /** `--catalogs-only`'s transform of the config, loaded when the flag is given. */
+  readonly catalogsOnly?: ((config: CliConfigInput) => CliConfigInput) | undefined;
+  readonly workspace?: boolean | undefined;
 }
 
 interface CheckRun {
@@ -495,11 +618,16 @@ interface CheckRun {
    * "off" }` (per package) allows an empty run.
    */
   readonly empty: readonly string[];
+  /** Each project's config (`dir` is `""` for a single project), which `--files` lists catalogs from. */
+  readonly projects: readonly { readonly dir: string; readonly config: CliConfigInput }[];
+  /** Whether a warning in `file` fails the run (the file's package's `failOnWarnings`). */
+  readonly failOnWarnings: (file: string) => boolean;
 }
 
 const allowsEmpty = (config: CliConfigInput): boolean => config.rules?.["no-files"] === "off";
 
-function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInput {
+function applyOverrides(config: CliConfig, values: CheckOverrides): CliConfigInput {
+  const loaded: CliConfigInput = values.catalogsOnly?.(config) ?? config;
   return {
     ...loaded,
     ...(values["default-locale"] === undefined ? {} : { defaultLocale: values["default-locale"] }),
@@ -509,6 +637,84 @@ function applyOverrides(loaded: CliConfig, values: CheckOverrides): CliConfigInp
     ...(values.strict === true ? { strict: true } : {}),
     ...(values["allow-empty"] === true ? { rules: { ...loaded.rules, "no-files": "off" } } : {}),
   };
+}
+
+/**
+ * The run with `--files` applied: only the findings in those files, and in the files they change
+ * (see `planFiles`), failing on those only. Paths that match nothing are warned about.
+ */
+async function restrictRun(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  run: CheckRun,
+  named: { readonly files: readonly string[]; readonly references: readonly KeyReference[] },
+): Promise<CheckResult> {
+  const [{ planFiles, restrictToFiles }, { parseCliConfig }, { memoryView }] = await Promise.all([
+    import("./check/cli-extras.js"),
+    import("./project/config.js"),
+    import("./check/workspace.js"),
+  ]);
+  const { root } = sources;
+  const sourcesOf = (dir: string): SourceProvider => {
+    if (dir === "") return sources;
+    return root === undefined ? memoryView(sources, dir) : ctx.getProvider(path.join(root, dir));
+  };
+  const projects = run.projects.map(({ dir, config }) => ({
+    dir,
+    config: parseCliConfig(config),
+    sources: sourcesOf(dir),
+  }));
+  const plan = await planFiles(projects, named.files, named.references, sources);
+  for (const outside of plan.outside) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: --files: ${shown(outside)} is outside the project; ignored.`,
+    );
+  }
+  for (const missing of plan.unmatched) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: --files: ${shown(missing)} matches no file or catalog (deleted, renamed or mistyped?).`,
+    );
+  }
+  return restrictToFiles(run.result, plan.files, run.failOnWarnings);
+}
+
+async function printInputs(
+  ctx: CommandContext,
+  sources: SourceProvider,
+  values: {
+    readonly workspace: boolean;
+    readonly config?: string | undefined;
+    readonly "inputs-as"?: string | undefined;
+  },
+  format: DiagnosticFormat,
+): Promise<number> {
+  const runner = values["inputs-as"];
+  if (runner !== undefined && runner !== "turbo" && runner !== "nx") {
+    return ctx.fail(`Invalid --print-inputs value "${shown(runner)}". Expected: turbo | nx.`);
+  }
+  if (format !== "pretty" && format !== "json") {
+    return ctx.fail("--print-inputs prints text or JSON: use --format pretty or --format json.");
+  }
+  const [{ collectInputs, inputsFor }, { memoryView }] = await Promise.all([
+    import("./check/print-inputs.js"),
+    import("./check/workspace.js"),
+  ]);
+  const { root } = sources;
+  const inputs = await collectInputs(sources, {
+    workspace: values.workspace,
+    config: values.config,
+    providerFor: (dir) =>
+      root === undefined ? memoryView(sources, dir) : ctx.getProvider(path.join(root, dir)),
+  });
+  if (runner !== undefined) {
+    // The entries of a task's `inputs`, anchored where a task runner reads them.
+    ctx.io.stdout(JSON.stringify(inputsFor(inputs, runner), null, 2));
+    return 0;
+  }
+  ctx.io.stdout(
+    format === "json" ? JSON.stringify(inputs.globs, null, 2) : inputs.globs.join("\n"),
+  );
+  return 0;
 }
 
 async function checkProjectRun(
@@ -528,7 +734,13 @@ async function checkProjectRun(
       ? values.config
       : await findConfigFile(sources);
   const empty = result.stats.filesScanned === 0 && !allowsEmpty(merged) ? ["."] : [];
-  return { result, configFile, empty };
+  return {
+    result,
+    configFile,
+    empty,
+    projects: [{ dir: "", config: merged }],
+    failOnWarnings: () => merged.failOnWarnings === true,
+  };
 }
 
 async function checkWorkspaceRun(
@@ -546,6 +758,8 @@ async function checkWorkspaceRun(
   }
   const root = sources.root;
   const emptyAllowed = new Set<string>();
+  const failing = new Set<string>();
+  const configs: { dir: string; config: CliConfigInput }[] = [];
   const result = await checkWorkspace(sources, {
     ...options,
     packages,
@@ -553,6 +767,8 @@ async function checkWorkspaceRun(
       const merged = applyOverrides(loaded, values);
       if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
       if (allowsEmpty(merged)) emptyAllowed.add(dir);
+      if (merged.failOnWarnings === true) failing.add(dir);
+      configs.push({ dir: dir === "." ? "" : dir, config: merged });
       return merged;
     },
     // The CLI's own provider factory, so warnings reach stderr as they do without --workspace.
@@ -566,6 +782,14 @@ async function checkWorkspaceRun(
   return {
     result,
     configFile: manifest,
+    projects: configs,
+    // The package a file is in: the deepest listed directory that holds it.
+    failOnWarnings: (file) => {
+      const owner = packages
+        .filter((dir) => dir === "." || file.startsWith(`${dir}/`))
+        .toSorted((left, right) => right.length - left.length)[0];
+      return owner !== undefined && failing.has(owner);
+    },
     // Decided per package: a catalog-only package that turns `no-files` off fails nothing.
     empty: result.packages
       .filter((pkg) => pkg.stats.filesScanned === 0 && !emptyAllowed.has(pkg.dir))
@@ -1277,11 +1501,31 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
   return 0;
 }
 
+async function runExplain(ctx: CommandContext): Promise<number> {
+  const { values, positionals } = withArgsErrors("explain", () =>
+    parseArgs({
+      args: [...ctx.args],
+      options: {
+        config: { type: "string", short: "c" },
+        cwd: { type: "string" },
+      },
+      allowPositionals: true,
+    }),
+  );
+  checkPositionals("explain", positionals, 0);
+  const sources = ctx.getProvider(values.cwd);
+  const config = await loadConfig(sources, values.config);
+  const { dumpContract } = await import("./explain.js");
+  ctx.io.stdout(JSON.stringify(await dumpContract(sources, config), null, 2));
+  return 0;
+}
+
 /** Global flag letting config and registry modules resolve outside the project root. */
 const ALLOW_OUTSIDE_ROOT = "--allow-outside-root";
 
 const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<number>>> = {
   check: runCheck,
+  explain: runExplain,
   compile: runCompile,
   migrate: runMigrate,
   export: runExport,
@@ -1292,7 +1536,7 @@ const COMMAND_RUNNERS: Readonly<Record<string, (ctx: CommandContext) => Promise<
 };
 
 /**
- * Run a `typedintl` CLI command (`check`, `compile`, `migrate`, `export`, `import`, `gen`,
+ * Run a `typedintl` CLI command (`check`, `explain`, `compile`, `migrate`, `export`, `import`, `gen`,
  * `contract`, `import-registry`) in-process.
  *
  * @param argv - Arguments after the binary name, e.g. `["check", "--format", "json"]`.

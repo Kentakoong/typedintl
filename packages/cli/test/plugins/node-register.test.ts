@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -43,6 +43,35 @@ describe.skipIf(!built)("node: an app (node-ns-app)", () => {
         de: "Hallo Ada | Dein Warenkorb | Hier ist nichts",
         th: "สวัสดี Ada | Your cart | Nothing here",
         en: "Hello Ada | Your cart | Nothing here",
+      },
+    });
+  }, 40_000);
+
+  it("with the hook and a config that extends a shared base: the base's catalogs and locales", () => {
+    const root = fixtureCopy("node-ns-app");
+    // The package's own config adds nothing: catalogs and locales come from the workspace base.
+    writeFileSync(
+      path.join(root, "typedintl.base.ts"),
+      [
+        'import { defineConfig } from "@typedintl/core/config";',
+        'export default defineConfig({ locales: ["en", "de", "th"], requiredLocales: ["en", "de"], catalogs: "src/locales/{locale}/{namespace}.ts" });',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(root, "typedintl.config.ts"),
+      [
+        'import { extendConfig } from "@typedintl/core/config";',
+        'import base from "./typedintl.base.ts";',
+        "export default extendConfig(base, {});",
+        "",
+      ].join("\n"),
+    );
+    expect(run(root, "src/app.mjs", ["de", "th"], true)).toMatchObject({
+      namespaces: { greet: { locales: ["de", "en", "th"] }, shop: { locales: ["de", "en"] } },
+      rendered: {
+        de: "Hallo Ada | Dein Warenkorb | Hier ist nichts",
+        th: "สวัสดี Ada | Your cart | Nothing here",
       },
     });
   }, 40_000);

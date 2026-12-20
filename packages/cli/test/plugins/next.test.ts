@@ -334,6 +334,9 @@ afterAll(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
+const simpleCatalogs = (glob: string): string =>
+  JSON.stringify({ syntax: "simple", catalogs: [glob] });
+
 describe("next loader modes", () => {
   it("leaves ?raw and other queries alone", async () => {
     const source = 'export const home = { title: "Hallo {name}" };\n';
@@ -403,6 +406,44 @@ describe("next loader modes", () => {
       },
     );
     expect(mod.content).toContain("__typedintl_trustedCatalog(__typedintl_default);");
+  });
+
+  it("reloads the setup when a base the config extends changes, not only the config file", async () => {
+    write("extload/base.json", simpleCatalogs("locales/**/*.json"));
+    write("extload/typedintl.config.json", JSON.stringify({ extends: "./base.json" }));
+    write("extload/locales/en/common.json", '{"title":"Hello"}');
+    write("extload/elsewhere/de.json", '{"title":"Hallo"}');
+    const root = path.join(tmp, "extload");
+    const file = path.join(root, "locales/en/common.json");
+    const run = (): Promise<LoaderRun> =>
+      runLoader(file, '{"title":"Hello"}', false, { mode: "json", root });
+    expect((await run()).content).toContain("__typedintl_trustedCatalog(");
+    // Only the base changes: the config file the loader watches is untouched.
+    const base = path.join(root, "base.json");
+    writeFileSync(base, simpleCatalogs("elsewhere/*.json"));
+    const later = new Date(Date.now() + 10_000);
+    utimesSync(base, later, later);
+    expect((await run()).content).not.toContain("__typedintl_trustedCatalog(");
+  });
+
+  it("recovers when a broken base is fixed: the files a failed load reached stay watched", async () => {
+    write("extbroken/base.json", "{ not json");
+    write("extbroken/typedintl.config.json", JSON.stringify({ extends: "./base.json" }));
+    write("extbroken/locales/en/common.json", '{"title":"Hello"}');
+    const root = path.join(tmp, "extbroken");
+    const run = (): Promise<LoaderRun> =>
+      runLoader(path.join(root, "locales/en/common.json"), '{"title":"Hello"}', false, {
+        mode: "json",
+        root,
+      });
+    expect((await run()).error).toBeInstanceOf(Error);
+    const base = path.join(root, "base.json");
+    writeFileSync(base, simpleCatalogs("locales/**/*.json"));
+    const later = new Date(Date.now() + 10_000);
+    utimesSync(base, later, later);
+    const fixed = await run();
+    expect(fixed.error).toBeNull();
+    expect(fixed.content).toContain("__typedintl_trustedCatalog(");
   });
 
   it("json: a file that is not JSON fails the module instead of becoming JavaScript", async () => {

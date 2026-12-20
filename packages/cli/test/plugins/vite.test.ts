@@ -351,6 +351,38 @@ describe("typedintl() dev server", () => {
   });
 });
 
+describe("typedintl() dev server: a broken config", () => {
+  it("keeps watching the files the failed load reached, so fixing the base restarts", async () => {
+    const root = fixtureCopy("vite-app");
+    writeFileSync(path.join(root, "base.json"), "{ not json");
+    writeFileSync(path.join(root, "typedintl.config.json"), '{"extends":"./base.json"}');
+    const [main] = typedintl({ root, configPath: "typedintl.config.json" });
+    const listeners = new Map<string, (file: string) => void>();
+    const watcher = {
+      add: vi.fn<(file: string) => void>(),
+      on: (event: string, listener: (file: string) => void) => {
+        listeners.set(event, listener);
+      },
+    };
+    const restart = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const error = vi.fn<(message: string) => void>();
+    const server = {
+      watcher,
+      restart,
+      config: { logger: { warn: vi.fn<(message: string) => void>(), error } },
+    };
+    // The load fails: the hook reports it and does not throw (`buildStart` fails the start).
+    await callHook(main, "configureServer", server);
+    expect(error).toHaveBeenCalledOnce();
+    const base = path.join(root, "base.json");
+    expect(watcher.add).toHaveBeenCalledWith(base);
+    expect(watcher.add).toHaveBeenCalledWith(path.join(root, "typedintl.config.json"));
+    writeFileSync(base, JSON.stringify({ locales: ["en"] }));
+    listeners.get("change")?.(base);
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("typedintl() dev server: added catalogs", () => {
   it("restarts when a catalog the transforms cannot cover is added", async () => {
     const [main] = typedintl({ root: fixture, configPath: "typedintl.any.json" });

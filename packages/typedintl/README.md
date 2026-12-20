@@ -293,14 +293,50 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.
 - **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. Browsers have no `process`, so the check runs in the browser only on the dev servers of the Vite plugin and `withTypedintl` (Next.js), which mark themselves. It skips web workers in Vite dev, a Next.js client without `withTypedintl`, and plain webpack setups. Server rendering and tests still check.
 
+## Ranges, durations and counts
+
+`@typedintl/core/intl` also has four standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
+
+```ts
+import {
+  countWords,
+  formatDateRange,
+  formatDuration,
+  formatNumberRange,
+} from "@typedintl/core/intl";
+
+formatNumberRange("en-US", 3, 5, { style: "unit", unit: "kilometer" }); // "3-5 km"
+formatDateRange("en-US", "2025-01-10", "2025-01-15"); // "Jan 10 - 15, 2025"
+formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hours, 5 minutes"
+countWords("th", "สวัสดีครับ"); // 2
+```
+
+- `formatDateRange` takes two `YYYY-MM-DD` strings (never shifted by a time zone) or two instants (`Date` or epoch ms, read in `options.timeZone`, UTC by default). Mixing the two is a `RangeError`, as is a start after the end. `formatNumberRange` throws the same for a start above the end.
+- `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
+- A compact amount is `money(minor, "USD", { notation: "compact" })`.
+
 ## Testing
 
 `@typedintl/core/testing` has what component tests need:
 
 - `createTranslationMock` and `createTypedTranslationMock` echo keys or fixture messages.
 - `createUseTranslationsMock` and `createUseLocaleMock` stand in for the hooks. `createUseLocaleMock(() => state.locale)` takes a function for a test that changes locale.
-- `createTestIntl` is a real instance that records misses, and throws on a bad param (`strictParams: "throw"` by default; pass `"warn"` or `false` for a test that passes bad params on purpose).
+- `createTestIntl` is a real instance that records misses, and throws on a bad param (`strictParams: "throw"` by default; pass `"warn"` or `false` for a test that passes bad params on purpose). `createTestIntl({ strict: true })` makes `intl.verify()` throw a `MissError` for a read before its namespace loaded; pass a list (`strict: ["missing", "not-loaded"]`) for other kinds.
+- `createMissRecorder({ strict })` records typed miss events for any instance: pass its `onMissing` to `createIntl` or `defineI18n`. `expectNoMisses(source, match?)` and `expectMiss(source, match)` assert on them by `kind`, `key`, `keyPrefix`, `locale` and `namespace`, so a test never matches warning text. `misses.verify()` throws a `MissError` when a miss of a `strict` kind was recorded: call it where the test ends, since `t()` contains whatever `onMissing` throws.
+- `preloadAll(i18n, import.meta.glob("./locales/en/*.ts"))` loads every namespace of a glob in every locale. It takes lazy or eager globs, whole modules or (with `{ import: "default" }`) the namespaces themselves, and throws when the glob holds none.
 - `echoNamespaces()` is a `namespaces()` source whose messages are their own keys.
+
+```ts nocheck
+import { namespaces } from "@typedintl/core/namespace";
+import { createMissRecorder, expectNoMisses, preloadAll } from "@typedintl/core/testing";
+import config from "../typedintl.config";
+
+const misses = createMissRecorder({ strict: true });
+const i18n = defineI18n({ config, load: namespaces(), onMissing: misses.onMissing });
+await preloadAll(i18n, import.meta.glob("../src/locales/en/*.ts"));
+// ...render and assert, then fail the test on a read before its words loaded:
+misses.verify();
+```
 
 Mocks accept namespace imports: `useTranslations(checkout, "payment")` echoes keys relative to `payment`. With the plugin in your Vitest config, a lazy `import()` starts its words as in the browser, and a route module's `head`, loaders and `meta` find theirs loaded, so preload only words read outside components and routes: `await i18n.preload("en", { namespaces: [checkout] })`. See [Testing](https://github.com/Kentakoong/typedintl/wiki/Testing).
 
@@ -314,7 +350,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | `@typedintl/core`                          | `defineI18n` (7.9 KB with `glob`), `createIntl` (4.6 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, `createMissingReporter` (0.5 KB), `escapingSyntax` (0.3 KB), types                                                                                                                  | 9.1 KB                         |
 | `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                                                                                                                                   | 0.2 KB                         |
-| `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                     | 2.5 KB                         |
+| `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                     | 2.4 KB                         |
 | `@typedintl/core/server`                   | `detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                                                                                                  | 4.3 KB                         |
 | `@typedintl/core/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                                                                                                                                                       | 4.1 KB                         |
 | `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`                                                                                                                                                                                                            | 3.8 KB                         |
@@ -332,7 +368,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                 | 3.8 KB                         |
 | `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.3 KB), `createProblems` (5.4 KB with the contract), `createErrorClient` (6.3 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                    | 1.3 to 6.3 KB                  |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                             | 2.2 KB                         |
-| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (4.7 KB), an instance that records misses                                                                                      | 1.9 KB                         |
+| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.2 KB), an instance that records misses                                                                                      | 1.9 KB                         |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                | –                              |
 
 <!-- sizes:end -->

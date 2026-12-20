@@ -3,6 +3,7 @@ import path from "node:path";
 import { keepsParserImporter, redirectParserImports } from "../precompile/redirect.js";
 import {
   loadBuildSetup,
+  reachedConfigFiles,
   projectOf,
   resolveConfigFile,
   type BuildSetup,
@@ -61,14 +62,15 @@ export interface TypedintlLoaderContext {
 }
 
 interface CachedSetup {
-  readonly mtimeMs: number;
+  mtimeMs: number;
+  /** The config file and its bases: known once the setup has loaded. */
+  files: readonly string[];
   readonly setup: Promise<BuildSetup>;
 }
 
 const setups = new Map<string, CachedSetup>();
 
-const mtimeOf = (file: string | undefined): number => {
-  if (file === undefined) return 0;
+const mtimeOf = (file: string): number => {
   try {
     return statSync(file).mtimeMs;
   } catch {
@@ -76,12 +78,24 @@ const mtimeOf = (file: string | undefined): number => {
   }
 };
 
-/** The setup for `options`, reloaded when the config file changes (a long-lived dev server). */
+/** The newest modification time of `files`: an edit to any of them is a new setup. */
+const newestOf = (files: readonly string[]): number =>
+  Math.max(0, ...files.map((file) => mtimeOf(file)));
+
+/** The files whose modification decides a cached setup is stale. */
+function watchedFiles(cached: CachedSetup, configFile: string | undefined): readonly string[] {
+  if (cached.files.length > 0) return cached.files;
+  return configFile === undefined ? [] : [configFile];
+}
+
+/** The setup for `options`, reloaded when the config file or a base it extends changes. */
 function setupFor(options: TypedintlLoaderOptions): Promise<BuildSetup> {
   const key = `${options.root}\0${options.configPath ?? ""}\0${String(options.register)}`;
-  const mtimeMs = mtimeOf(resolveConfigFile(options.root, options.configPath));
   const cached = setups.get(key);
-  if (cached?.mtimeMs === mtimeMs) return cached.setup;
+  const configFile = resolveConfigFile(options.root, options.configPath);
+  if (cached !== undefined && cached.mtimeMs === newestOf(watchedFiles(cached, configFile))) {
+    return cached.setup;
+  }
   const setup = loadBuildSetup(
     {
       root: options.root,
@@ -91,7 +105,25 @@ function setupFor(options: TypedintlLoaderOptions): Promise<BuildSetup> {
     },
     options.root,
   );
-  setups.set(key, { mtimeMs, setup });
+  const entry: CachedSetup = {
+    mtimeMs: configFile === undefined ? 0 : mtimeOf(configFile),
+    files: [],
+    setup,
+  };
+  setups.set(key, entry);
+  // Once loaded, the setup names every config file it read: the next call watches all of them.
+  void setup.then(
+    (loaded) => {
+      entry.files = loaded.configFiles;
+      entry.mtimeMs = newestOf(loaded.configFiles);
+      return loaded;
+    },
+    (error: unknown) => {
+      // A broken base is watched too: fixing it is a new mtime, so the next call reloads.
+      entry.files = reachedConfigFiles(error);
+      entry.mtimeMs = newestOf(entry.files);
+    },
+  );
   return setup;
 }
 

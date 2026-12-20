@@ -19,6 +19,7 @@ export type CheckRuleId =
   | "unused-namespace"
   | "namespace-member-read"
   | "locale-imports-entry"
+  | "dependency-locale-missing"
   | "language-file-import"
   | "language-file-form"
   | "orphan-language-file"
@@ -275,6 +276,21 @@ export interface TypedintlConfig extends I18nConfig {
    * `translator-escape` become errors (`rules` entries still win). Also `typedintl check --strict`.
    */
   readonly strict?: boolean | undefined;
+  /**
+   * Config files this one extends, read by the CLI: paths relative to this file
+   * (`"../../typedintl.base.json"`) or a package specifier (`"@acme/i18n/typedintl.json"`). Later
+   * entries win over earlier ones, and this file wins over all. Fields are replaced, except `rules`
+   * and `errors` (merged key by key), `overrides` (appended, so this file's win) and
+   * `requiredLocales` (united). The app's runtime never reads it: in a TypeScript config, combine
+   * the objects with `extendConfig` instead.
+   */
+  readonly extends?: string | readonly string[] | undefined;
+  /**
+   * Locales every config that extends this one must keep in its `locales`: a workspace's floor. A
+   * package may add locales but not drop one; a `locales` list that misses one is an error, in the
+   * CLI and in `extendConfig`.
+   */
+  readonly requiredLocales?: readonly string[] | undefined;
   /** Exit non-zero on warnings. */
   readonly failOnWarnings?: boolean | undefined;
   /** Worker threads for scanning: `true` (auto), `false` or a count. */
@@ -338,4 +354,144 @@ export function defineConfig<const TConfig extends TypedintlConfig>(
     );
   }
   return config;
+}
+
+/** Fields whose maps merge key by key when configs are combined. */
+const MERGED_MAPS: ReadonlySet<string> = new Set(["rules", "errors"]);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isList = (value: unknown): value is readonly unknown[] => Array.isArray(value);
+
+/**
+ * Combine a base config and the config that extends it, as `extends` does: the child's fields
+ * replace the base's, except `rules` and `errors` (merged key by key), `overrides` (the base's
+ * first, so the child's win) and `requiredLocales` (united). Neither input is changed.
+ *
+ * @param base - The config being extended.
+ * @param child - The extending config.
+ * @returns The combined config, without `extends`.
+ */
+export function mergeConfigs(
+  base: Readonly<Record<string, unknown>>,
+  child: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(child)) {
+    if (value === undefined) continue;
+    const before = merged[key];
+    if (MERGED_MAPS.has(key) && isRecord(before) && isRecord(value)) {
+      merged[key] = { ...before, ...value };
+    } else if ((key === "overrides" || key === "requiredLocales") && isList(before)) {
+      const joined = [...before, ...(isList(value) ? value : [])];
+      merged[key] = key === "overrides" ? joined : [...new Set(joined)];
+    } else merged[key] = value;
+  }
+  delete merged["extends"];
+  return merged;
+}
+
+/**
+ * The `requiredLocales` of a config that its `locales` drop.
+ *
+ * @param config - A combined config.
+ * @returns The missing locales, in the order they are required.
+ */
+export function missingRequiredLocales(config: {
+  readonly locales?: readonly string[] | undefined;
+  readonly requiredLocales?: readonly string[] | undefined;
+}): string[] {
+  const { locales = [], requiredLocales = [] } = config;
+  // Locale tags are case-insensitive (`pt-br` is `pt-BR`).
+  const have = new Set(locales.map((locale) => locale.toLowerCase()));
+  return requiredLocales.filter((locale) => !have.has(locale.toLowerCase()));
+}
+
+/** A config that others extend: a whole `TypedintlConfig`, or only the part they share. */
+export type ConfigBase = Partial<Omit<TypedintlConfig, "extends">>;
+
+type FieldOf<TConfig, TKey extends string> = TKey extends keyof TConfig
+  ? Exclude<TConfig[TKey], undefined>
+  : never;
+type ObjectOf<TValue> = [TValue] extends [never] ? unknown : TValue;
+type ItemOf<TValue> = TValue extends readonly (infer TItem)[] ? TItem : never;
+/** The fields `extendConfig` combines instead of replacing. */
+type CombinedKey = "rules" | "errors" | "overrides" | "requiredLocales";
+
+/** `rules` and `errors`: the base's keys, with the config's over them. */
+type MergedMap<TBase, TConfig, TKey extends "rules" | "errors"> = [
+  FieldOf<TBase, TKey> | FieldOf<TConfig, TKey>,
+] extends [never]
+  ? unknown
+  : {
+      readonly [Name in TKey]: Omit<
+        ObjectOf<FieldOf<TBase, TKey>>,
+        keyof ObjectOf<FieldOf<TConfig, TKey>>
+      > &
+        ObjectOf<FieldOf<TConfig, TKey>>;
+    };
+
+/** `overrides` and `requiredLocales`: the base's entries, then the config's. */
+type JoinedList<TBase, TConfig, TKey extends "overrides" | "requiredLocales"> = [
+  FieldOf<TBase, TKey> | FieldOf<TConfig, TKey>,
+] extends [never]
+  ? unknown
+  : {
+      readonly [Name in TKey]: readonly (
+        | ItemOf<FieldOf<TBase, TKey>>
+        | ItemOf<FieldOf<TConfig, TKey>>
+      )[];
+    };
+
+/**
+ * What `extendConfig(base, config)` returns: `config`'s fields over `base`'s, with `rules` and
+ * `errors` merged key by key and `overrides` and `requiredLocales` joined, as at run time.
+ */
+export type ExtendedConfig<TBase, TConfig> = Omit<TBase, keyof TConfig | CombinedKey> &
+  Omit<TConfig, CombinedKey> &
+  MergedMap<TBase, TConfig, "rules"> &
+  MergedMap<TBase, TConfig, "errors"> &
+  JoinedList<TBase, TConfig, "overrides"> &
+  JoinedList<TBase, TConfig, "requiredLocales">;
+
+/**
+ * Declare a config that extends a base: a workspace shares one base, and each package adds its own
+ * `include`, `catalogs` or locales. The result is a plain config for `defineI18n({ config })` and
+ * the CLI (see {@link mergeConfigs} for what is replaced and what is merged). A base's
+ * `requiredLocales` are a floor: the package may add locales but not drop one, and `locales` may
+ * be left out to take the base's. Not part of `defineConfig`, so an app that does not extend
+ * ships no merge code.
+ *
+ * @param base - The shared config, a `defineConfig` or `extendConfig` result.
+ * @param config - This package's fields, which win over the base's.
+ * @returns The combined config.
+ * @throws When `locales` drops a locale the base requires, or `defaultLocale` is not one of them.
+ * @example
+ * ```ts
+ * // packages/web/typedintl.config.ts
+ * import { extendConfig } from "@typedintl/core/config";
+ * import base from "../../typedintl.base.ts"; // locales: ["en", "de"], requiredLocales: ["en", "de"]
+ * export default extendConfig(base, { locales: ["en", "de", "fr"], include: ["src/**\/*.tsx"] });
+ * ```
+ */
+export function extendConfig<const TBase extends ConfigBase, const TConfig extends ConfigBase>(
+  base: TBase,
+  config: TConfig,
+): ExtendedConfig<TBase, TConfig> {
+  const combined = mergeConfigs(base, config);
+  const { locales, defaultLocale, requiredLocales } = combined as ConfigBase;
+  const missing = missingRequiredLocales({ locales, requiredLocales });
+  if (missing.length > 0) {
+    throw new Error(
+      `[typedintl] locales omits ${missing.map((locale) => `"${locale}"`).join(", ")}, which requiredLocales lists (${(requiredLocales ?? []).join(", ")}): add ${missing.length > 1 ? "them" : "it"} to locales, or leave locales out to take the base's`,
+    );
+  }
+  if (defaultLocale !== undefined && locales !== undefined && !locales.includes(defaultLocale)) {
+    throw new Error(
+      `[typedintl] defaultLocale "${defaultLocale}" is not one of locales (${locales.join(", ")})`,
+    );
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the combined config has the fields of both
+  return combined as ExtendedConfig<TBase, TConfig>;
 }

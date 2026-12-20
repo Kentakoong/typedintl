@@ -205,6 +205,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
     "Words are read off a namespace import (checkout.title): a namespace is a handle; read its words through a translator.",
   "locale-imports-entry":
     "A project with namespace modules lacks the package.json imports entry #locales/* that follows its catalogs pattern (or the entry points at another locale), or a workspace package whose namespaces another package imports lacks the matching exports entry ./locales/*.",
+  "dependency-locale-missing":
+    "A workspace package whose namespaces the project imports has no catalog for one of the project's locales (nor for a parent of it), so that locale reads the fallback language there. Reported as info; set it to a warning or error to enforce coverage.",
   "language-file-import":
     "A source file imports a language file by its path (./locales/en/checkout, @acme/ui/locales/en/button) instead of the namespace's name (#locales/checkout, @acme/ui/locales/button).",
   "language-file-form":

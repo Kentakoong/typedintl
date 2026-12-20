@@ -6,6 +6,7 @@ import {
   type CatalogLoadError,
   type CatalogPosition,
   type LocaleCatalog,
+  placeholdersOf,
 } from "../catalog/catalog.js";
 import { needsParse } from "../catalog/icu-fast-path.js";
 import {
@@ -53,9 +54,6 @@ import {
   type TextRules,
 } from "./text-rules.js";
 
-const SIMPLE_PLACEHOLDER_RE = /\{\s*([a-zA-Z0-9_]+)\s*\}/gu;
-const I18NEXT_PLACEHOLDER_RE = /\{\{\s*(?:-\s*)?([a-zA-Z0-9_.-]+)\s*(?:,[^}]*)?\}\}/gu;
-const TAG_RE = /<\/?([A-Za-z_][\w-]*)\s*\/?>/gu;
 const I18NEXT_PLURAL_SUFFIX_RE = /^(.+)_(zero|one|two|few|many|other)$/u;
 const TAG_TRIM_RE = /^missing '|unexpected '|'$/gu;
 const LIBRARY_PREFIX_RE = /^\[typedintl\]\s*/u;
@@ -124,17 +122,7 @@ function extractSimpleOrI18nextMeta(
   value: string,
   syntax: "simple" | "i18next",
 ): ParsedMessageMeta {
-  const params = new Set<string>();
-  const tags = new Set<string>();
-  const placeholderRe = syntax === "i18next" ? I18NEXT_PLACEHOLDER_RE : SIMPLE_PLACEHOLDER_RE;
-  for (const match of value.matchAll(placeholderRe)) {
-    if (match[1] !== undefined && match[1].length > 0) params.add(match[1]);
-  }
-  if (syntax === "simple") {
-    for (const match of value.matchAll(TAG_RE)) {
-      if (match[1] !== undefined && match[1].length > 0) tags.add(match[1]);
-    }
-  }
+  const { params, tags } = placeholdersOf(value, syntax);
   return { params, tags, pluralCases: [] };
 }
 
@@ -426,7 +414,11 @@ function reportZodAndEscapes(emit: Emit, scan: FileScanResult): void {
 }
 
 /** Collect code references & dynamic prefixes; Check 9: UI-sink hardcoded static wordings. */
-function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[]): UsageInfo {
+function collectUsage(
+  ctx: CheckContext,
+  scanResults: readonly FileScanResult[],
+  onReferences?: CheckOptions["onReferences"],
+): UsageInfo {
   const { config, emit } = ctx;
   const usage: UsageInfo = {
     usedExactKeys: new Set(),
@@ -470,6 +462,7 @@ function collectUsage(ctx: CheckContext, scanResults: readonly FileScanResult[])
     reportSuppressions(emit, scan);
     reportSpaceJoins(emit, [...(config.locales ?? []), ...ctx.locales], scan);
   }
+  onReferences?.(usage.allRefs.map(({ file, key }) => ({ file, key })));
   return usage;
 }
 
@@ -1222,8 +1215,21 @@ function loadContract(
   );
 }
 
+/** A key a source file reads: the file, relative to its project, and the full dotted key. */
+export interface KeyReference {
+  readonly file: string;
+  readonly key: string;
+  /** The workspace package's directory; absent for a single project. */
+  readonly project?: string | undefined;
+}
+
 /** Runtime options for {@link checkProject} that are not part of the config file. */
 export interface CheckOptions extends InputOptions {
+  /**
+   * Called once with every key the sources reference (`check --files` relates a source file to the
+   * catalogs it reads). Workspace runs add `project`.
+   */
+  readonly onReferences?: ((references: readonly KeyReference[]) => void) | undefined;
   /**
    * Render every error code in every locale with sample params (`typedintl check --render-errors`);
    * needs `errors.registry`.
@@ -1294,7 +1300,6 @@ export async function checkProjectCached(
   const inputs = await loadProjectInputs(sources, config, options, cache.catalogs);
   const { unsupported, catalogFiles, codeFiles, loaded, scans } = inputs;
   const { catalogs } = loaded;
-
   const diagnostics: Diagnostic[] = [];
   const emit = createEmitter(config, diagnostics);
   reportInvalidCatalogs(emit, loaded.errors);
@@ -1317,7 +1322,7 @@ export async function checkProjectCached(
 
   reportUnsupportedSources(emit, unsupported);
   reportNoFiles(emit, config, codeFiles);
-  const usage = collectUsage(ctx, scans);
+  const usage = collectUsage(ctx, scans, options.onReferences);
   reportNamespaceFindings(emit, inputs.namespaceFindings);
   const contract = await loadContract(sources, config, emit);
   // `message(problem)` looks error messages up by code: the error rules own that section.

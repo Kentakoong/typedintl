@@ -22,6 +22,7 @@ import {
 } from "../project/workspace-packages.js";
 import type { CheckRuleId, Diagnostic, SourceProvider } from "../types.js";
 import {
+  dependencyLocaleCoverage,
   foreignLocaleExports,
   languageFileForms,
   orphanLanguageFiles,
@@ -841,7 +842,15 @@ export async function linkNamespaces(input: LinkInput): Promise<NamespaceLink> {
     foreignImports(resolver, scans, resolvedOf),
   ]);
   findings.push(...fileImports, ...(await foreignLocaleExports(resolver, foreign)));
-  return { scans: rewritten, ...(await foreignFiles(input, resolver, resolved)), findings };
+  const link = await foreignFiles(input, resolver, resolved);
+  findings.push(
+    ...(await dependencyLocaleCoverage(
+      resolver,
+      foreign,
+      new Set(input.config.locales ?? input.loaded.catalogs.keys()),
+    )),
+  );
+  return { scans: rewritten, ...link, findings };
 }
 
 /** The imports of other projects' namespace modules, in scan order. */
@@ -857,7 +866,7 @@ async function foreignImports(
       const found = resolvedOf(scan.file, site.source);
       return found?.owner.project === undefined
         ? []
-        : [{ file: scan.file, source: site.source, found }];
+        : [{ file: scan.file, source: site.source, line: site.line, column: site.column, found }];
     }),
   );
   const namespaces = await Promise.all(
