@@ -5,6 +5,9 @@ import {
   type BoundedCache,
 } from "@typedintl/shared";
 import { parseCookie } from "cookie";
+import { decodeUnreserved } from "../seo/path-locale.js";
+
+export { decodeUnreserved };
 
 /** One parsed `Accept-Language` entry. */
 export interface AcceptLanguageEntry {
@@ -431,15 +434,24 @@ export function stripBase(pathname: string, base: string): string | undefined {
   return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
 }
 
+/** A `.` or `..` segment, plain or escaped, between slashes (or backslashes, which URLs read as slashes). */
+const DOT_SEGMENT_RE = /(?:^|[/\\])(?:\.|%2e){1,2}(?:[/\\]|$)/iu;
+
 /**
- * The request's pathname (or `explicitPathname`, with a leading slash added when it has none);
- * `undefined` when the URL does not parse.
+ * The request's pathname, or `explicitPathname` (with a leading slash added when it has none) as
+ * written; one with a dot segment (`..`, `%2e%2e`) is resolved as a request's path is, so decoding
+ * escapes later never makes a `..`. `undefined` when the URL does not parse.
  */
 export function requestPathname(request: Request, explicitPathname?: string): string | undefined {
-  if (explicitPathname !== undefined)
-    return explicitPathname.startsWith("/") ? explicitPathname : `/${explicitPathname}`;
+  const path =
+    explicitPathname === undefined || explicitPathname.startsWith("/")
+      ? explicitPathname
+      : `/${explicitPathname}`;
+  if (path !== undefined && !DOT_SEGMENT_RE.test(path)) return path;
   try {
-    return new URL(request.url, "http://localhost").pathname;
+    // The origin is written in, so a leading `//` stays part of the path, never a host.
+    return new URL(path === undefined ? request.url : `http://localhost${path}`, "http://localhost")
+      .pathname;
   } catch {
     return undefined;
   }
@@ -453,11 +465,11 @@ export function firstSegment(pathname: string): string | undefined {
   return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
 }
 
-/** First path segment after the base path, e.g. `fr` for `/fr/about`. */
+/** First path segment after the base path, e.g. `fr` for `/fr/about` (or `/%66r/about`). */
 function getPathFirstSegment(request: Request, config: DetectLocaleConfig): string | undefined {
   const pathname = requestPathname(request, config.pathname);
   if (pathname === undefined) return undefined;
-  const inner = stripBase(pathname, normalizeBasePath(config.basePath));
+  const inner = stripBase(decodeUnreserved(pathname), normalizeBasePath(config.basePath));
   return inner === undefined ? undefined : firstSegment(inner);
 }
 

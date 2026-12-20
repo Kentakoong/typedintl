@@ -1,3 +1,5 @@
+import { decodeUnreserved } from "./path-locale.js";
+
 /** URL prefix strategy: omit it for the default locale, always add it, or never add it. */
 export type PrefixMode = "as-needed" | "always" | "never";
 
@@ -545,8 +547,10 @@ function buildContext<TLocale extends string>(
 }
 
 /**
- * Splits a leading locale segment off `normalizedPath` (never in `"never"` mode). The rest is
- * normalized again, so `/en//evil.com` strips to `/evil.com`, never a protocol-relative path.
+ * Splits a leading locale segment off `normalizedPath` (never in `"never"` mode), compared with
+ * escapes of unreserved characters decoded and ignoring case (`/%65n` and `/EN` are `en`; only
+ * unreserved escapes, so no other character can lower-case into a locale). The rest is normalized again, so `/en//evil.com`
+ * strips to `/evil.com`, never a protocol-relative path.
  */
 function stripLocalePrefix<TLocale extends string>(
   context: RouteContext<TLocale>,
@@ -557,7 +561,7 @@ function stripLocalePrefix<TLocale extends string>(
     context.prefixMode === "never"
       ? undefined
       : context.localesByLowerCase.get(
-          normalizedPath.slice(1, end === -1 ? undefined : end).toLowerCase(),
+          decodeUnreserved(normalizedPath.slice(1, end === -1 ? undefined : end)).toLowerCase(),
         );
   if (matched === undefined) return { prefixLocale: undefined, strippedPath: normalizedPath };
   return {
