@@ -1,5 +1,0 @@
----
-"@typedintl/core": minor
----
-
-New export `formatMessage(message, values, locale, options)` from `@typedintl/core/syntax/icu` and `@typedintl/core/syntax/icu/precompiled`, with the types `FormatMessage` and `FormatMessageOptions`. It formats one catalog message in one locale outside any instance: text from `bundledWords()` or `defaultWords()` on an error page, in a Worker, a PDF or an email. Plurals, selects, numbers, dates and `'` quoting work as in `t()`. The values are typed from the message (required when it has arguments, `undefined` when it has none), the locale is required, and `options` takes a `timeZone` and `escape: true`, which escapes string values for HTML. Tag renderers must return strings. It never throws: a message it cannot format comes back as it is, with a warning in development. Under the build plugins, pass a catalog's text: they compile only catalog messages, and an inline ICU message comes back unformatted, with a "not a compiled catalog message" warning in development. An app that filled `{name}` placeholders by hand outside an instance can call it instead.

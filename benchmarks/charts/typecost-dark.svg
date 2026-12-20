@@ -7,29 +7,29 @@
 <text x="20" y="67" font-size="12" fill="#c3c2b7">check</text>
 <rect x="64" y="58" width="14" height="10" rx="2" fill="#4a4945"/>
 <text x="84" y="67" font-size="12" fill="#c3c2b7">rest of the total</text>
-<line x1="321" y1="90" x2="321" y2="194" stroke="#2c2c2a" stroke-width="1"/>
-<line x1="446" y1="90" x2="446" y2="194" stroke="#2c2c2a" stroke-width="1"/>
-<line x1="571" y1="90" x2="571" y2="194" stroke="#2c2c2a" stroke-width="1"/>
-<line x1="696" y1="90" x2="696" y2="194" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="322.75" y1="90" x2="322.75" y2="194" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="449.5" y1="90" x2="449.5" y2="194" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="576.25" y1="90" x2="576.25" y2="194" stroke="#2c2c2a" stroke-width="1"/>
+<line x1="703" y1="90" x2="703" y2="194" stroke="#2c2c2a" stroke-width="1"/>
 <line x1="196" y1="90" x2="196" y2="194" stroke="#383835" stroke-width="1"/>
 <rect x="0" y="95" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="107" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · one typed catalog · TS 7</text>
-<path d="M196,96h102.98162327718224v14h-102.98162327718224z" fill="#3987e5"/>
-<path d="M300.9816232771822,96h30.5666156202144a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-30.5666156202144z" fill="#1c5cab"/>
-<text x="341.54823889739663" y="107" font-size="12" font-weight="600" fill="#c3c2b7">2.72 s + 0.93 s</text>
+<path d="M196,96h104.31433823529413v14h-104.31433823529413z" fill="#3987e5"/>
+<path d="M302.31433823529414,96h32.093014705882354a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-32.093014705882354z" fill="#1c5cab"/>
+<text x="344.4073529411765" y="107" font-size="12" font-weight="600" fill="#c3c2b7">2.26 s + 0.80 s</text>
 <rect x="0" y="121" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="133" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · namespace modules · TS 7</text>
-<path d="M196,122h129.1684532924962v14h-129.1684532924962z" fill="#3987e5"/>
-<path d="M327.1684532924962,122h28.03981623277182a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-28.03981623277182z" fill="#1c5cab"/>
-<text x="365.20826952526807" y="133" font-size="12" font-weight="600" fill="#c3c2b7">3.40 s + 0.86 s</text>
+<path d="M196,122h124.67821691176471v14h-124.67821691176471z" fill="#3987e5"/>
+<path d="M322.6782169117647,122h31.440624999999997a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-31.440624999999997z" fill="#1c5cab"/>
+<text x="364.1188419117647" y="133" font-size="12" font-weight="600" fill="#c3c2b7">2.70 s + 0.78 s</text>
 <rect x="0" y="147" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="159" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · one typed catalog · TS 5.9</text>
-<path d="M196,148h353.5176110260337v14h-353.5176110260337z" fill="#3987e5"/>
-<path d="M551.5176110260337,148h105.26033690658498a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-105.26033690658498z" fill="#1c5cab"/>
-<text x="666.7779479326186" y="159" font-size="12" font-weight="600" fill="#c3c2b7">9.26 s + 2.88 s</text>
+<path d="M196,148h354.0863970588235v14h-354.0863970588235z" fill="#3987e5"/>
+<path d="M552.0863970588234,148h108.70220588235294a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-108.70220588235294z" fill="#1c5cab"/>
+<text x="670.7886029411764" y="159" font-size="12" font-weight="600" fill="#c3c2b7">7.62 s + 2.44 s</text>
 <rect x="0" y="173" width="3" height="16" rx="1.5" fill="#3987e5"/>
 <text x="10" y="185" font-size="12.5" font-weight="600" fill="#f0efec">typedintl · namespace modules · TS 5.9</text>
-<path d="M196,174h381.84839203675347v14h-381.84839203675347z" fill="#3987e5"/>
-<path d="M579.8483920367535,174h112.15160796324656a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-112.15160796324656z" fill="#1c5cab"/>
-<text x="702" y="185" font-size="12" font-weight="600" fill="#c3c2b7">10.00 s + 3.06 s</text>
+<path d="M196,174h393.6957720588235v14h-393.6957720588235z" fill="#3987e5"/>
+<path d="M591.6957720588234,174h107.30422794117646a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-107.30422794117646z" fill="#1c5cab"/>
+<text x="708.9999999999999" y="185" font-size="12" font-weight="600" fill="#c3c2b7">8.47 s + 2.41 s</text>
 </svg>
