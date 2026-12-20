@@ -180,9 +180,12 @@ describe("a locale tag Intl cannot read", () => {
   it("reads as English in every getter, and an options error still throws", () => {
     const cache = createBoundedCache<object>();
     expect(getDisplayNames("en_US", { type: "region" }, cache).of("TH")).toBe("Thailand");
+    // A list keeps the tags Intl reads.
     expect(getDisplayNames(["not a tag", "de"], { type: "region" }, cache).of("DE")).toBe(
-      "Germany",
+      "Deutschland",
     );
+    expect(getNumberFormat(["fr", "en_US"], undefined, cache).resolvedOptions().locale).toBe("fr");
+    expect(getNumberFormat(["en_US", "x y"], undefined, cache).resolvedOptions().locale).toBe("en");
     expect(getDisplayNames(["th", "en"], { type: "region" }, cache).of("TH")).toBe("ไทย");
     expect(getCollator("!!", undefined, cache).compare("a", "b")).toBe(-1);
     expect(getNumberFormat("en_US", undefined, cache).format(1234.5)).toBe("1,234.5");
@@ -198,6 +201,27 @@ describe("a locale tag Intl cannot read", () => {
     const bad: unknown = { type: "nope" };
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a bad option on purpose
     expect(() => getDisplayNames("en", bad as Intl.DisplayNamesOptions, cache)).toThrow(RangeError);
+  });
+
+  it("warns once per tag outside production, and not in production", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cache = createBoundedCache<object>();
+      getNumberFormat("de_AT", undefined, cache);
+      getCollator("de_AT", undefined, cache);
+      getListFormat(["de_AT", "fr"], undefined, cache);
+      expect(warn.mock.calls).toEqual([
+        [
+          '[typedintl] "de_AT" is no locale tag Intl reads (write "de-AT"): it is left out, and English stands in when no tag is left.',
+        ],
+      ]);
+      vi.stubEnv("NODE_ENV", "production");
+      getNumberFormat("pt_BR", undefined, cache);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      warn.mockRestore();
+    }
   });
 });
 

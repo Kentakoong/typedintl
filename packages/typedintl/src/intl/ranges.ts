@@ -1,4 +1,4 @@
-import { getDateTimeFormat, getListFormat, getNumberFormat } from "./cache.js";
+import { construct, getDateTimeFormat, getListFormat, getNumberFormat } from "./cache.js";
 
 /**
  * Ranges, durations and word counts. Standalone functions, not members of `createIntlFormatters`,
@@ -47,7 +47,9 @@ export interface RangeOptions {
    * Written between the two ends in place of the locale's range mark and the spaces around it
    * (`"–"` gives `3–5` where the locale writes `3-5`, and `15%–20%` for `15% – 20%`), or a
    * function of that mark, to keep some (`(mark) => mark.replace("-", "–")` turns a hyphen into
-   * an en dash and keeps Japanese `～`). Unset, the locale's own mark stays.
+   * an en dash and keeps Japanese `～`). With a separator, the thin and no-break spaces Intl
+   * writes (which differ between ICU versions, so between server and browser) become plain
+   * spaces. Unset, the locale's own mark and spaces stay.
    */
   readonly separator?: string | ((mark: string) => string) | undefined;
 }
@@ -62,10 +64,7 @@ type RangePart = Readonly<{ value: string; source: string }>;
  * text between the start and the end is read, so a word both ends share (Vietnamese `lúc`) stays.
  * A range whose ends collapse into one has no end, and stays as it is.
  */
-function separated(
-  parts: readonly RangePart[],
-  separator: string | ((mark: string) => string),
-): string {
+function separated(parts: readonly RangePart[], separator: RangeOptions["separator"]): string {
   let text = "";
   let run = "";
   let last = "";
@@ -74,14 +73,16 @@ function separated(
       run += value;
     } else {
       text +=
-        (last === "startRange" && source === "endRange"
+        (last === "startRange" && source === "endRange" && separator !== undefined
           ? run.replace(RANGE_MARK_RE, typeof separator === "string" ? () => separator : separator)
           : run) + value;
       run = "";
       last = source;
     }
   }
-  return text + run;
+  return separator === undefined
+    ? text + run
+    : (text + run).replaceAll(/[\u00A0\u2009\u202F]/gu, " ");
 }
 
 /** Option names that only adjust a date preset instead of selecting a format. */
@@ -123,6 +124,35 @@ export function formatNumberRange(
     return getNumberFormat(locale, options).formatRange(start, end);
   const { separator, ...format } = options;
   return separated(getNumberFormat(locale, format).formatRangeToParts(start, end), separator);
+}
+
+/**
+ * Join two ends formatted apart (each with its own label or style) with the range mark the locale
+ * writes between the ends of a number range in that format: `20–80`, Spanish `20-80`, Japanese
+ * `20～80`.
+ *
+ * @param locale - BCP 47 locale.
+ * @param start - The first end, formatted.
+ * @param end - The last end, formatted.
+ * @param options - The `Intl.NumberFormat` options the ends were written with (the mark is read
+ * from them: `15% – 20%` in English), and `separator` (see {@link RangeOptions}).
+ * @returns The range.
+ */
+export function joinRange(
+  locale: string,
+  start: string,
+  end: string,
+  { separator, ...options }: Intl.NumberFormatOptions & RangeOptions = {},
+): string {
+  const parts = getNumberFormat(locale, options).formatRangeToParts(0, 1);
+  const between = parts.slice(
+    parts.findLastIndex(({ source }) => source === "startRange") + 1,
+    parts.findIndex(({ source }) => source === "endRange"),
+  );
+  return separated(
+    [{ source: "startRange", value: start }, ...between, { source: "endRange", value: end }],
+    separator,
+  );
 }
 
 /**
@@ -220,7 +250,7 @@ interface DurationFormatLike {
   format(parts: DurationParts): string;
 }
 
-type DurationCtor = new (locale: string, options: object) => DurationFormatLike;
+type DurationCtor = new (locale: Intl.LocalesArgument, options: object) => DurationFormatLike;
 
 /** `Intl.DurationFormat` is not in every runtime or in the TS lib yet, so it is looked up dynamically. */
 const durationCtor = (): DurationCtor | undefined => {
@@ -263,7 +293,7 @@ export function formatDuration(
   if (Ctor !== undefined && present.length > 0) {
     // A unit given its own width would show even at zero: it keeps hiding, as under `style`.
     const hidden = Object.fromEntries(DURATION_UNITS.map(([name]) => [`${name}Display`, "auto"]));
-    return new Ctor(locale, { ...hidden, ...options, style }).format(
+    return construct(Ctor, locale, { ...hidden, ...options, style }).format(
       Object.fromEntries(present.map(({ name, amount }) => [name, amount])),
     );
   }

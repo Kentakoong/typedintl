@@ -19,7 +19,8 @@ export const sentenceSeparator = (locale: string): string =>
 /**
  * Sentences as one paragraph in `locale`: the ones that are there, in order, with the locale's
  * {@link sentenceSeparator} between them. A sentence left out (`null`, `undefined`, `false` or
- * `""`) leaves no gap. Two sentences that always show together are one message, not a join.
+ * `""`) leaves no gap; any other is kept as written, its own spaces (and a part of spaces only)
+ * included. Two sentences that always show together are one message, not a join.
  *
  * @param locale - BCP 47 locale.
  * @param sentences - The sentences; a missing one is skipped.

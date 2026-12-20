@@ -20,6 +20,7 @@ export {
   formatDateRange,
   formatDuration,
   formatNumberRange,
+  joinRange,
   type DurationOptions,
   type DurationParts,
   type DurationStyle,

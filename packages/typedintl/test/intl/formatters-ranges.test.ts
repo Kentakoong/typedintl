@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   formatDateRange,
   formatDuration,
   formatNumberRange,
+  joinRange,
   joinSentences,
   sentenceSeparator,
   type DurationOptions,
@@ -100,6 +101,17 @@ describe("formatDateRange", () => {
     expect(spaced(formatDateRange("en-US", "2025-01-10", "2025-01-10", { separator: "–" }))).toBe(
       "Jan 10, 2025",
     );
+  });
+
+  it("writes plain spaces for Intl's thin and no-break ones when given a separator", () => {
+    const start = Date.UTC(2025, 0, 10, 9, 0);
+    const end = Date.UTC(2025, 0, 10, 11, 30);
+    const options = { hour: "numeric", minute: "2-digit", timeZone: "Asia/Bangkok" } as const;
+    expect(formatDateRange("en-US", start, end, options)).toMatch(/[\u2009\u202F]/u);
+    expect(formatDateRange("en-US", start, end, { ...options, separator: "–" })).toBe(
+      "4:00–6:30 PM",
+    );
+    expect(formatNumberRange("fr", 1000, 2000, { separator: enDash })).toBe("1 000–2 000");
   });
 
   it("rejects an impossible plain date, mixed kinds and a start after the end", () => {
@@ -207,6 +219,16 @@ describe("formatDuration", () => {
     expect(formatDuration("en", 0)).toBe("0 sec");
   });
 
+  it("reads a locale tag Intl cannot read as English, on both paths", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(formatDuration("en_US", { minutes: 2 })).toBe("2 min");
+      expect(withoutDurationFormat(() => formatDuration("en_US", { minutes: 2 }))).toBe("2 min");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it("rejects the same inputs on both paths: fractions, NaN, mixed signs", () => {
     const bad: (number | DurationParts)[] = [
       { hours: 1.5 },
@@ -221,6 +243,22 @@ describe("formatDuration", () => {
   });
 });
 
+describe("joinRange", () => {
+  it("joins two ends formatted apart with the locale's range mark", () => {
+    expect(joinRange("en", "20 kg", "80 kg")).toBe("20 kg–80 kg");
+    expect(joinRange("es", "20", "80")).toBe("20-80");
+    expect(joinRange("es", "20", "80", { separator: unspacedEnDash })).toBe("20–80");
+    expect(joinRange("ja", "20", "80", { separator: unspacedEnDash })).toBe("20～80");
+    expect(joinRange("ko", "20", "80", { separator: unspacedEnDash })).toBe("20~80");
+    expect(joinRange("en", "-5", "3", { separator: "–" })).toBe("-5–3");
+    // The mark of the format the ends were written in: spaced around a percent sign in English.
+    expect(joinRange("en", "15%", "20%", { style: "percent" })).toBe("15% – 20%");
+    expect(joinRange("en", "15%", "20%", { style: "percent", separator: unspacedEnDash })).toBe(
+      "15%–20%",
+    );
+  });
+});
+
 describe("joinSentences", () => {
   it("joins the sentences that are there with the locale's separator", () => {
     expect(joinSentences("en", ["Saved.", null, "", undefined, false, "Closing now."])).toBe(
@@ -232,6 +270,8 @@ describe("joinSentences", () => {
     expect(joinSentences("zh-Hant-TW", ["已儲存。", "即將關閉。"])).toBe("已儲存。即將關閉。");
     expect(joinSentences("th", ["บันทึกแล้ว", "กำลังปิด"])).toBe("บันทึกแล้ว กำลังปิด");
     expect(joinSentences("en", [null])).toBe("");
+    // A part is kept as written: its own spaces, and one of spaces only.
+    expect(joinSentences("en", ["Saved. ", " ", "Done."])).toBe("Saved.    Done.");
   });
 
   it("gives a real app's separator for each of its locales", () => {

@@ -1,4 +1,5 @@
 import { DEFAULT_CACHE_SIZE } from "@typedintl/shared";
+import { construct } from "./cache.js";
 
 /**
  * Default ceiling of the sparse part of a {@link NumberMemo} (numbers outside the dense 0-1023
@@ -89,8 +90,8 @@ export function selectPlural(
   const byLocale = type === "ordinal" ? ordinal : cardinal;
   let entry = byLocale.get(locale);
   if (entry === undefined) {
-    // An invalid tag (or type) throws here, before it takes an entry.
-    entry = { rules: new Intl.PluralRules(locale, { type }), memo: createNumberMemo() };
+    // A tag Intl cannot read stands as English; an invalid type throws, before it takes an entry.
+    entry = { rules: construct(Intl.PluralRules, locale, { type }), memo: createNumberMemo() };
     if (byLocale.size >= MAX_PLURAL_LOCALES) byLocale.clear();
     byLocale.set(locale, entry);
   }

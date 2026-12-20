@@ -246,7 +246,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "translator-escape":
     "A translator is passed on as a value, so the calls made through it are not checked.",
   "space-joined-translations":
-    "A translation is joined to more text with a typed space (to another translation with +, in a template or between JSX children; in an array joined by a space; or appended as ` ${t(x)}`), which is wrong in a locale written without spaces (ja, zh, th); join sentences with joinSentences from @typedintl/core/intl. Reported only when the project has such a locale, and not in test files. Info.",
+    "A translation is joined to another sentence with a typed space (another translation, or prose such as a note or description, with +, in a template, in an array joined by a space or between JSX children; or appended as ` ${t(x)}`), which is wrong where sentences take no space between them (Chinese, Japanese); join them with joinSentences from @typedintl/core/intl. Reported only when the project has such a locale, and not in test files. Info.",
   "suppression-without-reason":
     "A typedintl-ignore-next-line comment gives no reason (write it after two dashes: // typedintl-ignore-next-line -- why). Info.",
   "stale-suppression":

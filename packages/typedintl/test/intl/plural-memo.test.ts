@@ -72,9 +72,15 @@ describe("selectPlural", () => {
     expect(memoGet(memo, 7)).toBe("7");
   });
 
-  it("throws RangeError for an invalid locale, every time", () => {
-    expect(() => selectPlural("not a locale", 1)).toThrow(RangeError);
-    expect(() => selectPlural("not a locale", 1)).toThrow(RangeError);
+  it("reads a locale tag Intl cannot read as English, like the getters", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(selectPlural("en_US", 1)).toBe("one");
+      expect(selectPlural("en_US", 2)).toBe("other");
+      expect(selectPlural("not a locale", 2, "ordinal")).toBe("two");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 

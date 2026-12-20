@@ -1016,7 +1016,6 @@ export const h = () => (
       "src/app.tsx:2:27",
       "src/app.tsx:3:28",
       "src/app.tsx:4:40",
-      "src/app.tsx:5:38",
       "src/app.tsx:7:35",
       "src/app.tsx:8:35",
     ]);
@@ -1102,11 +1101,45 @@ export const h = () => (
     expect(three).toEqual(["typed", "typed", "typed"]);
   });
 
+  it("joins a translation to prose only, the same in every form", async () => {
+    const quiet = {
+      styles: 'const text = [styles.base, t("a")].join(" ");',
+      stylesTitle: 'const text = [styles.title, t("a")].join(" ");',
+      className: 'const text = [t("a"), className].join(" ");',
+      spread: 'const text = [t("a"), ...rest].join(" ");',
+      count: 'const text = [t("a"), count].join(" ");',
+      plusValue: 'const text = t("a") + " " + count;',
+      templateValue: 'const text = `${t("a")} ${name}`;',
+      token: 'const text = ["flex", t("a")].join(" ");',
+    };
+    const loud = {
+      arrayNote: 'const text = [t("a"), note].join(" ");',
+      plusNote: 'const text = t("a") + " " + note;',
+      templateNote: 'const text = `${t("a")} ${props.description}`;',
+      plusBefore: 'const text = errorMessage + " " + t("a");',
+      phrase: 'const text = [t("a"), "Try again later."].join(" ");',
+    };
+    expect(await fixtures(quiet)).toEqual([]);
+    expect([...new Set(await fixtures(loud))].toSorted()).toEqual(Object.keys(loud).toSorted());
+  });
+
+  it("reads Thai and other spaced-sentence scripts as spacing their sentences", async () => {
+    const result = await checkProject(
+      createMemorySourceProvider({
+        "src/app.tsx": source,
+        "locales/en.ts": catalog,
+        "locales/th.ts": catalog,
+      }),
+      { catalogs: ["locales/*.ts"], workers: false, rules: { untranslated: "off" } },
+    );
+    expect(of(result, "space-joined-translations")).toEqual([]);
+  });
+
   it("finds them with scan workers on disk", async () => {
     const root = onDisk({
       "src/app.tsx": source,
       "locales/en.ts": catalog,
-      "locales/th.ts": catalog,
+      "locales/zh-CN.ts": catalog,
     });
     const result = await checkProject(createDiskSourceProvider(root), {
       catalogs: ["locales/*.ts"],
@@ -1114,7 +1147,7 @@ export const h = () => (
       workers: 2,
       rules: { untranslated: "off" },
     });
-    expect(of(result, "space-joined-translations")).toHaveLength(6);
+    expect(of(result, "space-joined-translations")).toHaveLength(5);
   });
 });
 
