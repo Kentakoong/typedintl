@@ -210,7 +210,6 @@ const configShape = {
   strict: zod.prefault(zod.boolean(), false),
   failOnWarnings: zod.prefault(zod.boolean(), false),
   workers: zod.prefault(zod.union([zod.boolean(), zod.number()]), true),
-  compileOut: zod.prefault(zod.string(), "src/i18n/icu.compiled.ts"),
   rules: zod.optional(RulesSchema),
   overrides: zod.prefault(zod.array(OverrideSchema), []),
   /** The module of the project's custom rules, relative to the root once loaded from a file. */
@@ -572,15 +571,28 @@ function keysAt(at: readonly PropertyKey[]): readonly string[] {
   return Object.keys(at[0] === "overrides" ? OverrideSchema.shape : errorsShape);
 }
 
+/** Top-level keys an earlier release accepted, with what to do instead. */
+const REMOVED_KEYS: Readonly<Record<string, string>> = {
+  compileOut:
+    '"compileOut" was removed in 0.6.0 with "typedintl compile": delete it. The runtime ICU parser formats as fast, and the Vite and Next.js plugins precompile catalogs at build time',
+};
+
 function describeUnknownKeys(keys: readonly string[], at: readonly PropertyKey[]): string {
-  const plural = keys.length > 1 ? "s" : "";
   if (at.at(-1) === "rules") {
+    const plural = keys.length > 1 ? "s" : "";
     const described = keys.map((key) => `"${key}"${suggestion(key, CHECK_RULE_IDS)}`).join(", ");
     return `unknown rule${plural} ${described}; valid rules: ${CHECK_RULE_IDS.join(", ")}`;
   }
-  const candidates = keysAt(at);
-  const described = keys.map((key) => `"${key}"${suggestion(key, candidates)}`).join(", ");
-  return `unknown key${plural} ${described}; valid keys: ${candidates.join(", ")}`;
+  const removed = at.length === 0 ? keys.filter((key) => Object.hasOwn(REMOVED_KEYS, key)) : [];
+  const unknown = keys.filter((key) => !removed.includes(key));
+  const parts = removed.map((key) => REMOVED_KEYS[key] ?? key);
+  if (unknown.length > 0) {
+    const plural = unknown.length > 1 ? "s" : "";
+    const candidates = keysAt(at);
+    const described = unknown.map((key) => `"${key}"${suggestion(key, candidates)}`).join(", ");
+    parts.push(`unknown key${plural} ${described}; valid keys: ${candidates.join(", ")}`);
+  }
+  return parts.join("; ");
 }
 
 /** `zod/mini` ships without locale messages ("Invalid input"), so describe the common issues here. */

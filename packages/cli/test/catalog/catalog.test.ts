@@ -4,7 +4,6 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadCatalogs, type LoadedCatalogs } from "../../src/catalog/catalog.js";
 import { checkProject } from "../../src/check/checker.js";
-import { compileProject } from "../../src/precompile/compile.js";
 import { parseCliConfig } from "../../src/project/config.js";
 import {
   createDiskSourceProvider,
@@ -86,14 +85,6 @@ describe("catalog extraction", () => {
     });
     const { catalogs } = await loadCatalogs(sources, parseCliConfig(config));
     expect(catalogs.get("en")?.leaves.size).toBe(0);
-  });
-
-  it("compiles the ICU templates of errorMessages catalogs", async () => {
-    const result = await compileProject(project(), config, { out: "out/icu.compiled.ts" });
-    expect(result.invalidCatalogs).toEqual([]);
-    const content = result.files[0]?.content ?? "";
-    expect(content).toContain("{email} is already registered.");
-    expect(content).toContain("{email} ist bereits registriert.");
   });
 
   it("checks errorMessages catalogs like plain objects", async () => {

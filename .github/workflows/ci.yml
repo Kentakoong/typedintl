@@ -200,8 +200,8 @@ jobs:
     needs: reuse
     if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     # The example apps (Next.js, TanStack Start, Vite, Hono) use the built workspace packages the
-    # way a consumer would: typecheck, `typedintl check` (and `compile --check`), their tests
-    # (Playwright in Chromium, against each dev server and each built app), then build. Next.js
+    # way a consumer would: typecheck, `typedintl check`, their tests (Playwright
+    # in Chromium, against each dev server and each built app), then build. Next.js
     # builds next to Chromium need the hosted runner's 16 GB (a 7 GB machine failed with ENOMEM).
     runs-on: ubuntu-latest
     timeout-minutes: 45

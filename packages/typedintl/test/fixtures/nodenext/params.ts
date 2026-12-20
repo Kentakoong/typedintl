@@ -3,7 +3,7 @@
 import { createIntl } from "@typedintl/core";
 import { i18nextSyntax } from "@typedintl/core/syntax/i18next";
 import { createICUSyntax, icuSyntax } from "@typedintl/core/syntax/icu";
-import { ICU_COMPILED_VERSION, createICURuntimeSyntax } from "@typedintl/core/syntax/icu/runtime";
+import { createICUSyntax as createPrecompiledSyntax } from "@typedintl/core/syntax/icu/precompiled";
 
 const en = {
   greeting: "Hello {name}",
@@ -25,16 +25,16 @@ created.t("greeting");
 // @ts-expect-error ICU plural param is a number
 created.t("cart.items", { count: "2" });
 
-const runtime = createIntl({
+const precompiled = createIntl({
   defaultLocale: "en",
   locales: { en },
-  syntax: createICURuntimeSyntax({ compiled: { version: ICU_COMPILED_VERSION, messages: {} } }),
+  syntax: createPrecompiledSyntax(),
 });
-runtime.t("cart.items", { count: 2 });
+precompiled.t("cart.items", { count: 2 });
 // @ts-expect-error missing ICU param
-runtime.t("greeting");
+precompiled.t("greeting");
 // @ts-expect-error ICU plural param is a number
-runtime.t("cart.items", { count: "2" });
+precompiled.t("cart.items", { count: "2" });
 
 const i18n = {
   greeting: "Hello {{name}}",

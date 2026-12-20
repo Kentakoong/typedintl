@@ -6,11 +6,7 @@ import { detectLocale } from "../../src/server/index.js";
 import { packCompiled } from "../../src/syntax/icu/build/index.js";
 import { createICUSyntax, parseICU } from "../../src/syntax/icu/index.js";
 import * as precompiled from "../../src/syntax/icu/precompiled/index.js";
-import {
-  createICURuntimeSyntax,
-  ICU_COMPILED_VERSION,
-  registerCompiled,
-} from "../../src/syntax/icu/runtime/index.js";
+import { ICU_COMPILED_VERSION, registerCompiled } from "../../src/syntax/icu/runtime/index.js";
 import { heapAfterGc } from "../helpers/complexity.js";
 
 const TIMEOUT = 120_000;
@@ -114,18 +110,13 @@ describe("heap stays bounded over 100k iterations", () => {
   });
 
   it(
-    "unique templates through the runtime ICU parsers (bounded template caches)",
+    "unique templates through the runtime ICU parser (bounded template cache)",
     { timeout: TIMEOUT },
     () => {
       const growth = growthUnder("unique ICU templates (parser caches)", 12 * MB, () => {
         const parsing = createICUSyntax();
-        const runtime = createICURuntimeSyntax({
-          compiled: { version: ICU_COMPILED_VERSION, messages: {} },
-          parse: parseICU,
-        });
         return (index) => {
           parsing.format(`u${index} {n, plural, one {# a} other {# b}}`, { n: index }, "en");
-          runtime.format(`r${index} {name}`, { name: "x" }, "en");
         };
       });
       expect(growth).toBeLessThan(12 * MB);

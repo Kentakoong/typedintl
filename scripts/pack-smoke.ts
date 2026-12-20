@@ -149,7 +149,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { detectLocale, runWithLocale } from "@typedintl/core/server";`,
         `import { defineLocalizedRoutes, getLocaleInfo } from "@typedintl/core/seo";`,
         `import { createICUSyntax, icuSyntax, parseICU, ICU_COMPILED_VERSION } from "@typedintl/core/syntax/icu";`,
-        `import { createICURuntimeSyntax, registerCompiled } from "@typedintl/core/syntax/icu/runtime";`,
+        `import { hasCompiled, registerCompiled } from "@typedintl/core/syntax/icu/runtime";`,
         `import * as icuPrecompiled from "@typedintl/core/syntax/icu/precompiled";`,
         `import { ICU_PACKED_VERSION, packCompiled } from "@typedintl/core/syntax/icu/build";`,
         `import { createI18nextSyntax, i18nextSyntax } from "@typedintl/core/syntax/i18next";`,
@@ -171,9 +171,8 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `if (typeof createIntlFormatters !== "function" || typeof detectLocale !== "function" || typeof runWithLocale !== "function") throw new Error("exports missing");`,
         `if (typeof defineLocalizedRoutes !== "function" || getLocaleInfo("ar").dir !== "rtl") throw new Error("seo failed");`,
         `if (typeof createICUSyntax !== "function" || typeof icuSyntax !== "object" || typeof parseICU !== "function" || typeof i18nextSyntax !== "object" || typeof createI18nextSyntax !== "function") throw new Error("syntax failed");`,
-        `const rt = createICURuntimeSyntax({ compiled: { version: ICU_COMPILED_VERSION, messages: { "Hi {name}": parseICU("Hi {name}").ir } } });`,
-        `if (rt.format("Hi {name}", { name: "Rt" }, "en") !== "Hi Rt") throw new Error("icu runtime failed");`,
         `registerCompiled({ "Hey {name}": parseICU("Hey {name}").ir }, ICU_COMPILED_VERSION);`,
+        `if (!hasCompiled("Hey {name}")) throw new Error("icu runtime registry failed");`,
         `if (icuPrecompiled.icuSyntax.format("Hey {name}", { name: "Pre" }, "en") !== "Hey Pre") throw new Error("icu precompiled failed");`,
         `const packed = packCompiled(["Yo {name}"]);`,
         `if (packed.version !== ICU_PACKED_VERSION) throw new Error("icu packed version mismatch");`,
@@ -271,9 +270,9 @@ const BUNDLE_CHECKS: readonly BundleCheck[] = [
   },
   {
     label: "client:icu-runtime",
-    code: `export { createICURuntimeSyntax } from "@typedintl/core/syntax/icu/runtime";`,
+    code: `export { registerCompiled } from "@typedintl/core/syntax/icu/runtime";`,
     forbid: CLIENT_FORBIDDEN,
-    // The point of the runtime entry: no ICU message/skeleton parser in the bundle.
+    // The registry every precompiled catalog module imports: no ICU message/skeleton parser.
     forbidInputs: ICU_PARSER_INPUTS,
   },
   {
@@ -399,10 +398,6 @@ function checkCli(appDir: string, cliVersion: string): void {
     }),
   );
   run(cliBin, ["check", "--format", "json"], appDir);
-  writeFileSync(join(appDir, "locales/en.ts"), catalog({ hello: "Hello {name}" }));
-  writeFileSync(join(appDir, "locales/th.ts"), catalog({ hello: "สวัสดี {name}" }));
-  run(cliBin, ["compile", "--out", "src/icu.compiled.ts"], appDir);
-  run(cliBin, ["compile", "--out", "src/icu.compiled.ts", "--check"], appDir);
 }
 
 /** Check 4: both packages ship their release notes (`CHANGELOG.md`), README and license. */

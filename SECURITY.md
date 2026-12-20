@@ -12,7 +12,7 @@ Include the affected package and version, a minimal reproduction, and the impact
 
 ## Threat model of the CLI
 
-`@typedintl/cli` imports and runs project code: `typedintl.config.ts` (or `.mts`/`.js`) and the module named by `errors.registry`. Running `typedintl check`, `typedintl compile` or `typedintl gen errors` on a checkout is as trusted as running its tests. Do not run the CLI on untrusted code (for example pull requests from forks) in an environment that holds secrets.
+`@typedintl/cli` imports and runs project code: `typedintl.config.ts` (or `.mts`/`.js`) and the module named by `errors.registry`. Running `typedintl check` or `typedintl gen errors` on a checkout is as trusted as running its tests. Do not run the CLI on untrusted code (for example pull requests from forks) in an environment that holds secrets.
 
 The CLI refuses a config or registry module that resolves, through symlinks, outside the workspace root (the nearest ancestor with `pnpm-workspace.yaml`, a `package.json` declaring `workspaces`, or `.git`; the project root outside a workspace), unless `--allow-outside-root` is passed. This keeps a checkout from pointing the CLI at files elsewhere on the machine; it does not sandbox the project's own modules or what they import.
 

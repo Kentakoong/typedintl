@@ -49,18 +49,15 @@ describe("config extends (JSON)", () => {
 
   it("applies later bases over earlier ones, and follows a base's own extends", async () => {
     const sources = memory({
-      "root.json": { syntax: "icu", strict: true, compileOut: "root.ts" },
-      "mid.json": { extends: "./root.json", compileOut: "mid.ts" },
+      "root.json": { syntax: "icu", strict: true, defaultLocale: "fr" },
+      "mid.json": { extends: "./root.json", defaultLocale: "de" },
       "other.json": { duplicateMinLength: 9 },
       "typedintl.config.json": { extends: ["./mid.json", "./other.json"] },
     });
     const { config, files } = await loadCliConfigFiles(sources);
-    expect([config.syntax, config.strict, config.compileOut, config.duplicateMinLength]).toEqual([
-      "icu",
-      true,
-      "mid.ts",
-      9,
-    ]);
+    expect([config.syntax, config.strict, config.defaultLocale, config.duplicateMinLength]).toEqual(
+      ["icu", true, "de", 9],
+    );
     expect(files).toEqual(["typedintl.config.json", "mid.json", "root.json", "other.json"]);
   });
 

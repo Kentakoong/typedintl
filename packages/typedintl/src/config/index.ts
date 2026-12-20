@@ -301,8 +301,6 @@ export interface TypedintlConfig extends I18nConfig {
   readonly failOnWarnings?: boolean | undefined;
   /** Worker threads for scanning: `true` (auto), `false` or a count. */
   readonly workers?: boolean | number | undefined;
-  /** Output path of `typedintl compile`. */
-  readonly compileOut?: string | undefined;
   /**
    * Per-rule severity overrides, keyed by rule ID. A rule with options takes `[severity, options]`
    * (`"untranslated": ["warning", { allow: ["PDF"] }]`); a custom rule is keyed by its ID.

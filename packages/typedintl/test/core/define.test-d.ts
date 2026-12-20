@@ -14,7 +14,7 @@ import { bindErrors, type ErrorClient } from "../../src/errors/index.js";
 import { defineI18n as defineReactI18n } from "../../src/providers/react/index.js";
 import { i18nextSyntax } from "../../src/syntax/i18next/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
-import { createICURuntimeSyntax } from "../../src/syntax/icu/runtime/index.js";
+import { createICUSyntax as createPrecompiledSyntax } from "../../src/syntax/icu/precompiled/index.js";
 import { apiErrors, enErrors, type ApiErrors } from "../fixtures/error-contract.js";
 
 const en = {
@@ -98,8 +98,7 @@ describe("defineI18n (core)", () => {
     defineI18n({ config, messages: en });
     const withIcu = defineI18n({ config, messages: en, syntax: icuSyntax });
     expectTypeOf(withIcu.intl).toEqualTypeOf<IntlInstance<typeof en, "en", "icu">>();
-    const runtime = createICURuntimeSyntax({ compiled: { version: 1, messages: {} } });
-    defineI18n({ config, messages: en, syntax: runtime });
+    defineI18n({ config, messages: en, syntax: createPrecompiledSyntax() });
     // @ts-expect-error -- the adapter id must match config.syntax
     defineI18n({ config, messages: en, syntax: i18nextSyntax });
     const i18next = defineConfig({ locales: ["en"], syntax: "i18next" });

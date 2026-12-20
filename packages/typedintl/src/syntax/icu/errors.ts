@@ -41,11 +41,11 @@ export class ICUNotCompiledError extends Error {
 
   /**
    * @param template - Template missing from the compiled map.
-   * @param hint - How to fix it (defaults to the `typedintl compile` advice).
+   * @param hint - How to fix it (defaults to the build plugin advice).
    */
   constructor(
     template: string,
-    hint = "Re-run `typedintl compile`, or pass `parse` to createICURuntimeSyntax.",
+    hint = "Check that the typedintl build plugin transforms the catalog module that defines it.",
   ) {
     super(`[typedintl] ICU template is not precompiled: "${template}". ${hint}`);
     this.name = "ICUNotCompiledError";

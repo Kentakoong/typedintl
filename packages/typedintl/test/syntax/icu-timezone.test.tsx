@@ -4,10 +4,10 @@ import { describe, expect, it } from "vitest";
 import { createIntl, defineI18n } from "../../src/core/index.js";
 import * as ServerNext from "../../src/providers/next/server.js";
 import { IntlProvider, useTranslations } from "../../src/providers/react/index.js";
-import { ICU_COMPILED_VERSION } from "../../src/syntax/icu/compiled.js";
 import { createICUSyntax } from "../../src/syntax/icu/index.js";
 import { parseICU } from "../../src/syntax/icu/parser.js";
-import { createICURuntimeSyntax } from "../../src/syntax/icu/runtime/index.js";
+import { createICUSyntax as createPrecompiledSyntax } from "../../src/syntax/icu/precompiled/index.js";
+import { ICU_COMPILED_VERSION, registerCompiled } from "../../src/syntax/icu/runtime/index.js";
 
 /** 2026-01-02 23:30 UTC: already Jan 3 in Tokyo, still Jan 2 in New York. */
 const instant = new Date(Date.UTC(2026, 0, 2, 23, 30));
@@ -78,10 +78,8 @@ describe("ICU time zones", () => {
     const messages = Object.fromEntries(
       Object.values(en).map((template) => [template, parseICU(template).ir]),
     );
-    const syntax = createICURuntimeSyntax({
-      compiled: { version: ICU_COMPILED_VERSION, messages },
-      styles,
-    });
+    registerCompiled(messages, ICU_COMPILED_VERSION);
+    const syntax = createPrecompiledSyntax({ styles });
     const intl = createIntl({ defaultLocale: "en", locales: { en }, syntax, timeZone: "UTC" });
     expect(intl.t("time", { d: instant })).toBe("11:30 PM");
   });
