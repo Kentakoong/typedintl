@@ -805,10 +805,10 @@ describe("namespace sets: isLoaded", () => {
   });
 });
 
-/** The fastest of three hydrations of `count` namespaces, in milliseconds. */
-async function hydration(count: number): Promise<number> {
+/** The fastest of `runs` hydrations of `count` namespaces, in milliseconds. */
+async function hydration(count: number, runs = 3): Promise<number> {
   let best = Number.POSITIVE_INFINITY;
-  for (let run = 0; run < 3; run++) {
+  for (let run = 0; run < runs; run++) {
     const modules = namespaceModules();
     const names = Array.from({ length: count }, (_, index) => `n${index}`);
     for (const name of names) modules.namespace(name, { en: { title: name } });
@@ -833,11 +833,22 @@ describe("namespace runtime: budgets", () => {
   });
 
   it("loading namespaces costs time linear in their number", async () => {
-    await hydration(200);
-    const small = await hydration(1000);
-    const large = await hydration(4000);
-    // 4x the namespaces: ~4x the time when linear, ~16x when each load copies what came before.
-    // The floor keeps timer noise on small numbers from failing a linear run.
-    expect(large).toBeLessThanOrEqual(Math.max(5 * small, 100));
+    // Warm up, then time N and 4N namespaces in this one run, so a loaded runner slows both alike
+    // (an absolute millisecond budget failed on one). Linear is ~4x; each load copying what came
+    // before is ~16x. The allowance is 2.5x linear. The large run gets three tries, so one stall of
+    // the runner does not fail it.
+    const factor = 4;
+    await hydration(200, 1);
+    const small = await hydration(1000, 5);
+    const budget = factor * 2.5 * small;
+    let large = Number.POSITIVE_INFINITY;
+    for (let attempt = 0; attempt < 3 && large >= budget; attempt++) {
+      // oxlint-disable-next-line no-await-in-loop -- a retry only after a slow run
+      large = Math.min(large, await hydration(factor * 1000, 3));
+    }
+    expect(
+      large,
+      `${large.toFixed(1)} ms for ${factor * 1000} namespaces, against ${small.toFixed(1)} ms for 1000`,
+    ).toBeLessThan(budget);
   });
 });
