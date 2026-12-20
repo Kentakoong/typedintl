@@ -92,7 +92,7 @@ export function isIgnoredPath(pathname: string, ignored: IgnoredPaths | undefine
  * under `/.well-known`. Any other dot is a page's (`/users/john.doe`, `/blog/node.js-tips`).
  */
 const isFilePath = (pathname: string): boolean =>
-  /\.(?:a?png|avif|bmp|c?js|css|csv|eot|flac|gif|gz|html?|ico|jfif|jpe?g|json|m4a|map|mjs|mp[34]|ogg|opus|otf|pdf|svg|tar|tgz|ttf|txt|wasm|wav|webm|webmanifest|webp|woff2?|xml|zip)$|^\/\.well-known(?:\/|$)/iu.test(
+  /\.(?:7z|a?png|aac|apk|avif|bmp|bz2|c?js|css|csv|cur|(?:doc|ppt|xls)x|dmg|epub|eot|exe|flac|gif|gl(?:b|tf)|gz|heic|html?|ics|ico|jfif|jpe?g|jsonld?|jxl|m4[av]|map|md|mjs|mov|mp[34]|og[gv]|opus|otf|pdf|rar|rss|srt|svgz?|tar|tgz|tiff?|ttf|txt|vtt|wasm|wav|web[amp]|webmanifest|woff2?|xml|ya?ml|zip)$|^\/\.well-known(?:\/|$)/iu.test(
     pathname,
   );
 
@@ -134,8 +134,17 @@ export function isIgnoredRequest(request: Request, config: RoutePathConfig): boo
   return locate(request, config)?.ignored ?? true;
 }
 
-const asPreference = (value: unknown): string | undefined =>
-  typeof value === "string" ? value : undefined;
+const asPreference = (value: unknown): string | undefined => {
+  if (typeof value === "string") return value;
+  // `null` and `undefined` are how an app says it has no preference; anything else is a bug.
+  if (value !== null && value !== undefined) {
+    console.error(
+      "[typedintl] preferred answered something other than a locale string:",
+      new TypeError(`expected a string, null or undefined, got ${typeof value}`),
+    );
+  }
+  return undefined;
+};
 
 const noPreference = (error: unknown): undefined => {
   console.error("[typedintl] preferred threw:", error);
