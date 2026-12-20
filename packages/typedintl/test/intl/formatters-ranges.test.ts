@@ -437,3 +437,77 @@ describe("formatDateRange across a daylight-saving change", () => {
     expect(text.match(/EST/gu)).toHaveLength(1);
   });
 });
+
+/** The numbers of a text, in the digits of any numbering system. */
+const numbersOf = (text: string): string[] => text.match(/\p{Nd}+/gu) ?? [];
+
+const hourOf = (locale: string, options: Intl.DateTimeFormatOptions, at: number): string =>
+  numbersOf(new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(at))[0] ?? "";
+
+describe("formatDateRange hours in each numbering system and hour cycle", () => {
+  const start = Date.UTC(2025, 0, 1, 0);
+  const end = Date.UTC(2025, 0, 1, 1);
+  it.each(["fa", "ar-EG", "th-u-nu-thai", "hi-u-nu-deva", "bn", "my"])(
+    "pads with the digit of the locale's own numbering (%s)",
+    (locale) => {
+      const options = { hour: "2-digit", minute: "2-digit" } as const;
+      const [first, , second] = numbersOf(formatDateRange(locale, start, end, options));
+      expect(first).toBe(hourOf(locale, options, start));
+      expect(second).toBe(hourOf(locale, options, end));
+    },
+  );
+
+  it.each(["h11", "h12", "h23", "h24"] as const)("follows hourCycle %s", (hourCycle) => {
+    // Japanese writes a 12-hour range on another cycle than its single time: not a padding matter.
+    const locales =
+      hourCycle === "h23" || hourCycle === "h24"
+        ? ["en", "th", "es", "ja", "fa"]
+        : ["en", "th", "es", "fa"];
+    for (const locale of locales) {
+      const options = { hour: "2-digit", minute: "2-digit", hourCycle } as const;
+      const [first, , second] = numbersOf(formatDateRange(locale, start, end, options));
+      expect(first).toBe(hourOf(locale, options, start));
+      expect(second).toBe(hourOf(locale, options, end));
+    }
+  });
+
+  it("pads an English range under an explicit 2-digit hour, as its single time is", () => {
+    const options = { hour: "2-digit", minute: "2-digit" } as const;
+    expect(formatDateRange("en", start, end, options)).toMatch(/^12:00\D+01:00/u);
+  });
+});
+
+describe("rangeSeparator guards", () => {
+  it("answers an en dash for a format whose sample range collapses", () => {
+    const format = new Intl.NumberFormat("en", {
+      roundingIncrement: 5,
+      roundingMode: "floor",
+      maximumFractionDigits: 0,
+    });
+    expect(rangeSeparator(format)).toBe("–");
+  });
+
+  it("throws a TypeError for something that is not an Intl format", () => {
+    // @ts-expect-error not a format
+    expect(() => rangeSeparator({})).toThrow(TypeError);
+    // @ts-expect-error not a format
+    expect(() => rangeSeparator("en")).toThrow(TypeError);
+  });
+});
+
+describe("formatDateRange label on the transition day", () => {
+  it("keeps one label when a date-only range reads the same at both ends", () => {
+    const options = {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      timeZone: "America/New_York",
+      timeZoneName: "short",
+    } as const;
+    const from = Date.UTC(2025, 2, 9, 6, 0);
+    const to = Date.UTC(2025, 2, 9, 12, 0);
+    expect(formatDateRange("en", from, to, options)).toBe(
+      new Intl.DateTimeFormat("en", options).formatRange(from, to),
+    );
+  });
+});
