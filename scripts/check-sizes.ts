@@ -104,7 +104,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~665 B: the `createIntl` additions (~145 B), and the new exports `createMissingReporter` (~460 B) and `escapingSyntax` (~60 B with the core bundled). Measured 8891 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 9264 B + 1%.
     // 0.6.0, -~220 B: the same cookie check, left out of production. Measured 9121 B + 1%.
-    // +621 B: the browser-safe locale cookie helpers (`serializeLocaleCookie`, `clearLocaleCookie`, `localeCookie`, ~760 B alone, see below) and `persist.initial`. Measured 9739 B + 1%.
+    // +621 B: the browser-safe locale cookie helpers (`serializeLocaleCookie`, `localeCookie`, ~760 B alone, see below) and `persist.initial`. Measured 9739 B + 1%.
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 9861 B + ~0.5%.
     // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 10450 B + 1%.
     maxGzipBytes: 10560,
@@ -190,7 +190,7 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
-    // +~1 KB: `resolveLocaleRoute` (base path, redirect, ignored paths and files), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware` (not asked for ignored paths), `serializeLocaleCookie`, `clearLocaleCookie`, the `SameSite=None` check, and the `zh-TW, zh` script rule. Measured 4329 B + 1%.
+    // +~1 KB: `resolveLocaleRoute` (base path, redirect, ignored paths and files), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware` (not asked for ignored paths), `serializeLocaleCookie`, the `SameSite=None` check, and the `zh-TW, zh` script rule. Measured 4329 B + 1%.
     // 0.6.0, +~55 B: the request locale's store is one per realm (`Symbol.for`), shared with a route's reads (the loads the plugin adds before a route's code runs). Measured 4419 B + 1%.
     // +~249 B: files are known static extensions (images, fonts, audio and video, archives, `.html`, `.csv`, scripts), not any dot (~132 B for the list), a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~85 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4671 B.
     // +168 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.

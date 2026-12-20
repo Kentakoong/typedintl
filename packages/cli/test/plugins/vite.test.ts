@@ -452,7 +452,7 @@ describe("typedintl() hook filters: glob forms", () => {
   });
 });
 
-// Review finding L1: the key check and the trust mark do not depend on the syntax.
+// The key check and the trust mark do not depend on the syntax.
 describe("typedintl() transform: other syntaxes", () => {
   it("checks keys and marks static catalogs of a simple-syntax config", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "typedintl-vite-simple-"));

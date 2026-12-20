@@ -220,7 +220,7 @@ const call = (
   value: string | number,
 ): unknown => Reflect.apply(intl.t.match, undefined, [base, value]);
 
-// Review finding 69-1: the t.match key cache is bounded in total, per base, and by value length.
+// The t.match key cache is bounded in total, per base, and by value length.
 describe("t.match keys", () => {
   const status: Record<string, string> = { active: "Active", 1: "One", 2: "Two" };
   it("stay correct for numeric values and past every cache bound", () => {

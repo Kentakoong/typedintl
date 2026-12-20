@@ -102,7 +102,7 @@ async function onDisk(files: Record<string, string>): Promise<string> {
   return dir;
 }
 
-describe("import never treats an unreadable language file as missing (C1)", () => {
+describe("import never treats an unreadable language file as missing", () => {
   it.skipIf(!unix)("refuses and keeps a language file it cannot read", async () => {
     const files = project({
       "de.json": JSON.stringify({ checkout: { payment: { card: "Karte neu {last4}" } } }),
@@ -142,7 +142,7 @@ describe("import never treats an unreadable language file as missing (C1)", () =
   });
 });
 
-describe("every write is checked before the first one (C2)", () => {
+describe("every write is checked before the first one", () => {
   it.skipIf(!unix)("import writes no language file when one of them is refused", async () => {
     const files = project({
       "de.json": JSON.stringify({
@@ -192,7 +192,7 @@ async function filesBelow(dir: string): Promise<string[]> {
     .toSorted();
 }
 
-describe("a write that fails changes nothing (N1)", () => {
+describe("a write that fails changes nothing", () => {
   it.skipIf(!unix)("import writes no new file when a directory is read-only", async () => {
     const files = project({
       "fr.json": JSON.stringify({
@@ -259,7 +259,7 @@ describe("a write that fails changes nothing (N1)", () => {
   });
 });
 
-describe("a JSON key both nested and dotted (N2)", () => {
+describe("a JSON key both nested and dotted", () => {
   it("is refused, naming the key", () => {
     expect(() =>
       importCatalog(JSON.stringify({ checkout: { title: "A" }, "checkout.title": "B" }), "json"),
@@ -278,7 +278,7 @@ describe("a JSON key both nested and dotted (N2)", () => {
   });
 });
 
-describe("values that are no message (C3)", () => {
+describe("values that are no message", () => {
   it("JSON import refuses a number or a boolean, naming the key", () => {
     expect(() => importCatalog(JSON.stringify({ a: { n: 5 } }), "json")).toThrow(/"a\.n"/u);
     expect(() => importCatalog(JSON.stringify({ b: true }), "json")).toThrow(/"b"/u);
@@ -303,7 +303,7 @@ describe("values that are no message (C3)", () => {
   });
 });
 
-describe("lists and objects keep the default locale's shape (C4)", () => {
+describe("lists and objects keep the default locale's shape", () => {
   it.each(["po", "xliff", "json"] as const)(
     "an unchanged %s round trip of an object keyed 0, 1 leaves the files as they are",
     async (format) => {
@@ -349,7 +349,7 @@ describe("lists and objects keep the default locale's shape (C4)", () => {
   });
 });
 
-describe("export reads a default export named in an export list (D1)", () => {
+describe("export reads a default export named in an export list", () => {
   it("reads `export { words as default }`, not another export", () => {
     const code = [
       'export const other = { nope: "No" };',
@@ -377,7 +377,7 @@ describe("export reads a default export named in an export list (D1)", () => {
   });
 });
 
-describe("a parent namespace's key over a child namespace (D2)", () => {
+describe("a parent namespace's key over a child namespace", () => {
   it("export and import refuse it, writing nothing", async () => {
     const files = overlapping();
     const memory = createMemorySourceProvider({
@@ -404,7 +404,7 @@ describe("a parent namespace's key over a child namespace (D2)", () => {
   });
 });
 
-describe("XLIFF keeps carriage returns (D3)", () => {
+describe("XLIFF keeps carriage returns", () => {
   it("round-trips a \\r in a message", () => {
     const messages = { crlf: "a\r\nb", cr: "c\rd" };
     const xliff = exportCatalog({ format: "xliff", locale: "fr", messages });
@@ -413,7 +413,7 @@ describe("XLIFF keeps carriage returns (D3)", () => {
   });
 });
 
-describe("constructor and prototype are keys like any other (S4)", () => {
+describe("constructor and prototype are keys like any other", () => {
   it.each(["po", "xliff", "json"] as const)("%s import keeps them", (format) => {
     const messages = { constructor: "C", nested: { prototype: "P" } };
     const imported = importCatalog(exportCatalog({ format, locale: "fr", messages }), format);
@@ -426,7 +426,7 @@ describe("constructor and prototype are keys like any other (S4)", () => {
   });
 });
 
-describe("import and migrate input checks (S5)", () => {
+describe("import and migrate input checks", () => {
   it("import --locale refuses a locale the config does not declare", async () => {
     const memory = createMemorySourceProvider({
       ...project(),

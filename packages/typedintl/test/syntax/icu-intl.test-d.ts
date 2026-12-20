@@ -39,7 +39,7 @@ describe("createIntl / defineI18n from the ICU entries", () => {
     });
     // @ts-expect-error -- only an adapter: "simple" would bundle the simple syntax
     defineI18n({ messages: en, syntax: "simple" });
-    // Review finding M4: the ICU entry formats with ICU, so a "simple" config is an error too.
+    // The ICU entry formats with ICU, so a "simple" config is an error too.
     // @ts-expect-error -- config.syntax "simple" with the ICU entry
     defineI18n({ config: { locales: ["en"], syntax: "simple" }, messages: en });
     // @ts-expect-error -- config.syntax "simple" with the precompiled ICU entry
@@ -66,7 +66,7 @@ describe("createIntl / defineI18n from the ICU entries", () => {
     expectTypeOf(i18n).not.toHaveProperty("useErrorClient");
   });
 
-  // Review finding L9: keys and params through the bound hooks.
+  // Keys and params through the bound hooks.
   it("createReactI18n types keys and params of the bound translator", () => {
     const { useTranslations } = createReactI18n(defineI18n({ messages: en, locales: ["en"] }));
     const t = useTranslations();

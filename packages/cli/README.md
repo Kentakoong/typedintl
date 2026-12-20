@@ -355,6 +355,11 @@ Unions, template literal types, `keyof typeof` a const object, indexed access, g
 
 `keyTypes: false` (or `--no-key-types`) turns the types off. `tsconfig` names a tsconfig other than the nearest `tsconfig.json`. When the types cannot be read (no `typescript` installed, a named tsconfig that does not exist), `check` says so once on stderr and resolves keys by their syntax alone.
 
+Known limits of key types:
+
+- On TypeScript 7, a file that no project of the tsconfig includes (its `include` leaves it out) is not read by type: its keys built from variables are resolved by their syntax alone. `check` names such files in one notice on stderr, but the notice is not a finding, so such a file never fails a run and a key it asks for that the catalog lacks goes unreported. Add the file to the tsconfig's `include`.
+- On TypeScript 7, key types use the compiler's `typescript/unstable/async` API, which TypeScript does not yet promise to keep. They are tested on TypeScript 7.0.2; another 7.x release may change the API. When it cannot be loaded, the fallback above applies: `key-types-unread` and keys resolved by syntax.
+
 ### Custom rules
 
 `customRules` names a module of your own message rules, relative to the config. Only the CLI imports it (an ES or CommonJS module, TypeScript through Node's type stripping), so the rules never reach your app's bundle, though the app imports the same config. `check` calls each rule with every message: its locale, key, namespace, text, arguments, the default locale's message and its position. `check` is synchronous: it returns nothing, a message, a list of them, or `{ message, severity, match }`. A rule's ID is `scope/name`; set it in `rules` and `overrides` like a built-in one. `locales` limits the locales it reads; to skip keys, test `key` in `check`, or list them in `allow`: each entry gives keys (exact, a prefix ending in `.` or `*`, or a glob), optionally the finding `match`es it lets through, and a reason, which is required. A key glob that lets no finding through any more is reported by `stale-config-entry`, so the list never outlives the copy. A base from a package cannot set `customRules`; set it in your own config (see [One base for every package](#one-base-for-every-package)).
@@ -462,6 +467,8 @@ A rule that throws is reported once, at the first message it threw on, with its 
 <!-- cli-rules:end -->
 
 #### The plural and empty-message rules
+
+`plural-completeness` takes its categories from the runtime's `Intl.PluralRules`, so they follow the ICU data of the Node that runs `check`. With Node 24's, Italian, Spanish and French also ask for `many` (the form for millions), a branch most catalogs never write: add it, or turn the rule down for those locales in `overrides`.
 
 The first three are warnings by default, so they never fail a correct app on a reading they cannot be sure of; raise one to an error in `rules` once your catalogs pass it.
 

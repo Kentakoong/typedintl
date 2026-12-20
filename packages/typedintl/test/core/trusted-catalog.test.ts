@@ -69,7 +69,7 @@ describe("trustedCatalog", () => {
     expect(trustedCatalog(null)).toBeNull();
   });
 
-  // The scan is skipped in production only: development checks the mark still holds (68-2).
+  // The scan is skipped in production only: development checks the mark still holds.
   afterEach(() => {
     vi.unstubAllEnvs();
   });
@@ -98,7 +98,7 @@ describe("trustedCatalog", () => {
     expect(listings()).toBeGreaterThan(0);
   });
 
-  // Review finding 68-2: the mark outlives the object's contents.
+  // The mark outlives the object's contents.
   it("throws in development when a trusted catalog was mutated to hold an unsafe key", async () => {
     const catalog = trustedCatalog<Record<string, unknown>>({ hi: "Hallo" });
     Object.assign(catalog, parsed('{"nested":{"__proto__":{"polluted":"yes"}}}'));
@@ -115,7 +115,7 @@ describe("trustedCatalog", () => {
     expect(lookup(await loadDe(catalog), "constructor")).toBe("c");
   });
 
-  // Review finding L9: a trusted catalog loaded into a slot that already holds data is merged
+  // A trusted catalog loaded into a slot that already holds data is merged
   // (and sanitized) like any other, never stored as it is.
   it("merges a trusted namespace into an existing subtree", async () => {
     vi.stubEnv("NODE_ENV", "production");
@@ -140,7 +140,7 @@ const deep = (depth: number): Record<string, unknown> => {
   return { hi: "Hallo", deep: node };
 };
 
-// Review finding 68-4: loader results are walked with a depth bound and cycles cut.
+// Loader results are walked with a depth bound and cycles cut.
 describe("hostile loader results", () => {
   it("loads a 20k-deep tree without overflowing the stack", async () => {
     const intl = await loadDe(deep(20_000));

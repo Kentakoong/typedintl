@@ -26,7 +26,7 @@ const BAD_REQUEST = 400;
 const PLACEHOLDER_RE = /\{\s*[A-Za-z_][\w]*\s*\}/u;
 
 /**
- * A sample wire value for one param definition (the A1 encodings): integers 3, numbers 2.5,
+ * A sample wire value for one param definition (the wire encodings): integers 3, numbers 2.5,
  * `"sample"`, `true`, the first enum value, two-item lists, RFC 3339 UTC datetimes, `YYYY-MM-DD`
  * dates, 90 seconds, `{ amountMinor: 123456, currency: "USD" }`, 1 MiB, `"USD"`.
  *
