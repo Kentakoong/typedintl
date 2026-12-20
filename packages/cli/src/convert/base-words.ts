@@ -264,7 +264,7 @@ function listedAt(listed: Trees["listed"], path: readonly string[]): boolean {
 function changedLeaves(
   trees: Trees,
   conflicts: string[],
-  refused: string[],
+  partial: { readonly untranslated: string[]; readonly refused: string[] },
 ): Record<string, unknown> {
   const changed: Record<string, unknown> = {};
   for (const [key, leaf] of trees.branch) {
@@ -281,12 +281,7 @@ function changedLeaves(
       }
       if (translatedAsBefore(leaf.value, before)) continue;
       // Taking a list in part would lose its untranslated items: `theirs` refuses it.
-      if (trees.theirs) refused.push(dotted(leaf.path));
-      else {
-        conflicts.push(
-          `${dotted(leaf.path)} (has untranslated items: translate them, or pass --on-conflict theirs to import the rest)`,
-        );
-      }
+      (trees.theirs ? partial.refused : partial.untranslated).push(dotted(leaf.path));
       continue;
     }
     if (same(before, leaf.value) || same(now, leaf.value)) continue;
@@ -349,6 +344,11 @@ export interface SinceBase {
    * taken, as a list in part would lose items.
    */
   readonly refused: readonly string[];
+  /**
+   * Lists the branch changed but holds with an untranslated item, under `fail` or `ours` (dotted):
+   * a conflict of their own, as translating them, or `theirs`, resolves it.
+   */
+  readonly untranslatedLists: readonly string[];
 }
 
 const dotted = (path: readonly string[]): string => path.join(".");
@@ -387,7 +387,8 @@ export function sinceBase(input: {
   };
   const conflicts: string[] = [];
   const refused: string[] = [];
-  const changed = changedLeaves(trees, conflicts, refused);
+  const untranslatedLists: string[] = [];
+  const changed = changedLeaves(trees, conflicts, { untranslated: untranslatedLists, refused });
   const remove = [
     ...(input.prune ? removedLeaves(trees, conflicts) : []),
     ...trimmedItems(trees, changed),
@@ -400,5 +401,6 @@ export function sinceBase(input: {
       : [],
     conflicts,
     refused,
+    untranslatedLists,
   };
 }

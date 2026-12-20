@@ -1253,12 +1253,17 @@ async function runImport(ctx: CommandContext): Promise<number> {
       `${shown(values.in)} translates into "${shown(imported.locale)}", not --locale "${shown(locale)}".`,
     );
   }
+  // The namespace `--out <file.ts>` names, which the warnings below name keys with.
+  let namespace: readonly string[] = [];
   if (locale !== undefined || toModule) {
     const { format, base } = values;
     const written = await importIntoModules(ctx, sources, {
       out: toModule ? out : undefined,
       locale,
       messages: imported.messages,
+      atNamespace: (segments) => {
+        namespace = segments;
+      },
       since:
         base === undefined
           ? undefined
@@ -1274,7 +1279,7 @@ async function runImport(ctx: CommandContext): Promise<number> {
   } else {
     await emitOutput(ctx, sources, out, `${JSON.stringify(imported.messages, null, 2)}\n`);
   }
-  reportImportGaps(ctx, imported);
+  reportImportGaps(ctx, imported, namespace);
   return 0;
 }
 
@@ -1346,6 +1351,8 @@ async function importIntoModules(
     readonly locale: string | undefined;
     readonly messages: Record<string, unknown>;
     readonly since: ImportSinceOptions | undefined;
+    /** Told the namespace `out` names, whose keys are above the file's words. */
+    readonly atNamespace?: ((segments: readonly string[]) => void) | undefined;
   },
 ): Promise<number> {
   const config = await loadConfig(sources);
@@ -1377,6 +1384,7 @@ async function importIntoModules(
       words,
     );
   const { since } = input;
+  input.atNamespace?.(segments);
   if (since === undefined) {
     const written = await writeProjectWords(sources, config, locale, {
       words: nest(input.messages),
@@ -1393,9 +1401,16 @@ async function importIntoModules(
     remove: found.remove,
     removedObjects: found.removedObjects,
   });
-  const kept = since.onConflict === "ours" ? found.conflicts.length : found.refused.length;
+  const kept =
+    since.onConflict === "ours"
+      ? found.conflicts.length + found.untranslatedLists.length
+      : found.refused.length;
   return reportWritten(ctx, written, { options: since, kept });
 }
+
+/** `single` for one key, else `plural`. */
+const one = (keys: readonly string[], single: string, plural: string): string =>
+  keys.length === 1 ? single : plural;
 
 /**
  * Keys the language files and `--in` both changed: an error by default, else a warning. Lists not
@@ -1404,26 +1419,46 @@ async function importIntoModules(
 function reportConflicts(
   ctx: CommandContext,
   since: ImportSinceOptions,
-  found: { readonly conflicts: readonly string[]; readonly refused: readonly string[] },
+  found: {
+    readonly conflicts: readonly string[];
+    readonly refused: readonly string[];
+    readonly untranslatedLists: readonly string[];
+  },
 ): number {
-  if (found.refused.length > 0) {
+  const file = shown(since.file);
+  const { conflicts, refused, untranslatedLists: lists } = found;
+  if (refused.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: ${countedAre(found.refused.length, "list", true)} not taken from ${shown(since.file)}, as ${found.refused.length === 1 ? "it has" : "they have"} untranslated items and taking ${found.refused.length === 1 ? "it" : "them"} in part would lose items (${sample(found.refused)}). Translate every item, or edit the language files by hand.`,
+      `${ERROR_PREFIX} warning: ${countedAre(refused.length, "list", true)} not taken from ${file}, as ${one(refused, "it has", "they have")} untranslated items and taking ${one(refused, "it", "them")} in part would lose items (${sample(refused)}). Translate every item, or edit the language files by hand.`,
     );
   }
-  const { conflicts } = found;
-  if (conflicts.length === 0) return 0;
-  const what = `${counted(conflicts.length, "key")} changed both in the language files (edited, deleted or written as another type) and in ${shown(since.file)} since "${shown(since.base)}" (${sample(conflicts)})`;
+  const what = `${counted(conflicts.length, "key")} changed both in the language files (edited, deleted or written as another type) and in ${file} since "${shown(since.base)}" (${sample(conflicts)})`;
+  const listed = `${file} changed ${counted(lists.length, "list")} since "${shown(since.base)}" that ${one(lists, "has", "have")} untranslated items (${sample(lists)})`;
   if (since.onConflict === "fail") {
-    return ctx.fail(
-      `${what}. Nothing was written. Pass --on-conflict ours to keep the language files' text, or --on-conflict theirs to take ${shown(since.file)}'s.`,
+    const lines = [
+      ...(conflicts.length > 0
+        ? [
+            `${what}. Pass --on-conflict ours to keep the language files' text, or --on-conflict theirs to take ${file}'s.`,
+          ]
+        : []),
+      ...(lists.length > 0
+        ? [`${listed}: translate them, or pass --on-conflict theirs to import the rest.`]
+        : []),
+    ];
+    return lines.length === 0 ? 0 : ctx.fail(`${lines.join("\n")}\nNothing was written.`);
+  }
+  if (conflicts.length > 0) {
+    const kept =
+      since.onConflict === "ours"
+        ? "the language files' text was kept"
+        : `${file}'s text was taken`;
+    ctx.io.stderr(`${ERROR_PREFIX} warning: ${what}: ${kept}.`);
+  }
+  if (lists.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${listed}: the language files' ${one(lists, "list was", "lists were")} kept.`,
     );
   }
-  const kept =
-    since.onConflict === "ours"
-      ? "the language files' text was kept"
-      : `${shown(since.file)}'s text was taken`;
-  ctx.io.stderr(`${ERROR_PREFIX} warning: ${what}: ${kept}.`);
   return 0;
 }
 
@@ -1542,8 +1577,15 @@ function reportImportGaps(
     };
     readonly fromSource: readonly string[];
   },
+  namespace: readonly string[] = [],
 ): void {
-  const { untranslated, fuzzy, inline, plural } = imported.skipped;
+  const named = (keys: readonly string[]): readonly string[] =>
+    namespace.length === 0 ? keys : keys.map((key) => [...namespace, key].join("."));
+  const untranslated = named(imported.skipped.untranslated);
+  const fuzzy = named(imported.skipped.fuzzy);
+  const inline = named(imported.skipped.inline);
+  const plural = named(imported.skipped.plural);
+  const fromSource = named(imported.fromSource);
   if (plural.length > 0) {
     ctx.io.stderr(
       `${ERROR_PREFIX} warning: skipped ${plural.length} PO plural entries (${sample(plural)}); a typedintl message holds its plural forms in one ICU string ({n, plural, ...}), so write those in the catalog.`,
@@ -1564,9 +1606,9 @@ function reportImportGaps(
       `${ERROR_PREFIX} warning: skipped ${fuzzy.length} fuzzy entries (${sample(fuzzy)}); pass --include-fuzzy to import them.`,
     );
   }
-  if (imported.fromSource.length > 0) {
+  if (fromSource.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} warning: filled ${imported.fromSource.length} entries with the source text (${sample(imported.fromSource)}).`,
+      `${ERROR_PREFIX} warning: filled ${fromSource.length} entries with the source text (${sample(fromSource)}).`,
     );
   }
 }

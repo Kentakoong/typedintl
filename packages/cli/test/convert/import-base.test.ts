@@ -689,8 +689,9 @@ describe("import --base never splits a list with an untranslated item", () => {
     const args = ["import", "-f", "po", "--in", "old/de.po", "-l", "de", "--base", "exchange"];
     expect(await run(args)).toBe(2);
     expect(stderr.join("\n")).toContain(
-      "editor.steps (has untranslated items: translate them, or pass --on-conflict theirs",
+      "untranslated items (editor.steps): translate them, or pass --on-conflict theirs to import the rest.",
     );
+    expect(stderr.join("\n")).not.toContain("changed both");
     expect(await run([...args, "--on-conflict", "ours"])).toBe(0);
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
     stderr.length = 0;
@@ -731,7 +732,7 @@ describe("import --base never splits a list with an untranslated item", () => {
     const args = ["import", "-f", "xliff", "--in", "old/de.xlf", "-l", "de", "--base", "exchange"];
     expect(await run([...args, "--prune"])).toBe(2);
     expect(stderr.join("\n")).toContain(
-      "editor.steps (has untranslated items: translate them, or pass --on-conflict theirs",
+      "untranslated items (editor.steps): translate them, or pass --on-conflict theirs to import the rest.",
     );
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
   });
@@ -758,7 +759,7 @@ describe("import --base never splits a list with an untranslated item", () => {
     expect(await run(args)).toBe(2);
     expect(await run([...args, "--prune"])).toBe(2);
     expect(stderr.join("\n")).toContain(
-      "editor.steps (has untranslated items: translate them, or pass --on-conflict theirs",
+      "untranslated items (editor.steps): translate them, or pass --on-conflict theirs to import the rest.",
     );
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
   });
@@ -794,7 +795,9 @@ describe("import --base finds a list with an untranslated item below a number-li
     const before = await read(dir, "locales/editor/de.ts");
     const { run, stderr } = cli(dir);
     expect(await run(args)).toBe(2);
-    expect(stderr.join("\n")).toContain("editor.http.404.tips (has untranslated items");
+    expect(stderr.join("\n")).toContain(
+      "untranslated items (editor.http.404.tips): translate them",
+    );
     expect(await run([...args, "--on-conflict", "theirs"])).toBe(0);
     expect(await read(dir, "locales/editor/de.ts")).toBe(before);
   });
@@ -842,6 +845,25 @@ describe("import --base finds a list with an untranslated item below a number-li
       // oxlint-disable-next-line no-await-in-loop -- One import at a time.
       expect(await read(dir, "locales/editor/de.ts")).toBe(before);
     }
+  });
+});
+
+describe("import --out names skipped keys with their namespace", () => {
+  it("names a fuzzy entry of a namespace file as editor.steps.1", async () => {
+    const dir = await repository(baseWords, { files: stepFiles(STEPS) });
+    await put(
+      dir,
+      "old/editor.de.po",
+      po([
+        ["save", "Speichern"],
+        ["steps.0", "Open"],
+        ["steps.1", "Edit?", true],
+        ["steps.2", "Close"],
+      ]),
+    );
+    const { run, stderr } = cli(dir);
+    await run(["import", "-f", "po", "--in", "old/editor.de.po", "--out", "locales/editor/de.ts"]);
+    expect(stderr.join("\n")).toContain("skipped 1 fuzzy entries (editor.steps.1)");
   });
 });
 
