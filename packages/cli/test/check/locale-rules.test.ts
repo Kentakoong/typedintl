@@ -489,3 +489,42 @@ describe("language-file-form: undetected namespace modules", () => {
     expect(await findings(plainApp('export default { title: "Checkout" };\n'))).toEqual([]);
   });
 });
+
+const diagnostics = async (files: Record<string, string>): Promise<readonly Diagnostic[]> =>
+  (await checkProject(createMemorySourceProvider(files), CONFIG)).diagnostics;
+
+describe("orphan-language-file", () => {
+  it("reports a language file whose main language's file is gone", async () => {
+    const all = await diagnostics(
+      app({ "src/locales/promo/th.ts": other("#locales/promo", `{ banner: "ลดราคา" }`) }),
+    );
+    // Before, only `extra-key` (a warning) named its keys, and the check passed.
+    expect(all.map((d) => d.rule)).toEqual(["orphan-language-file", "extra-key"]);
+    const result = all.filter((d) => d.rule === "orphan-language-file");
+    expect(result.map((d) => at(d))).toEqual(["orphan-language-file:src/locales/promo/th.ts:4:1"]);
+    expect(result[0]?.severity).toBe("error");
+    expect(result[0]?.message).toBe(
+      'src/locales/promo/th.ts is the "th" file of namespace "promo", which has no file in the main language (en): nothing loads or checks its words. Restore the main language\'s file, or delete this one.',
+    );
+  });
+
+  it("reports it when the main language's file of the only namespace is gone", async () => {
+    const files = app();
+    Reflect.deleteProperty(files, "src/locales/checkout/en.ts");
+    Reflect.deleteProperty(files, "src/locales/pages/home/en.ts");
+    files["src/App.tsx"] = "export const a = 1;\n";
+    const result = await diagnostics(files);
+    expect(result.filter((d) => d.rule === "orphan-language-file").map((d) => at(d))).toEqual([
+      "orphan-language-file:src/locales/checkout/th.ts:4:1",
+      "orphan-language-file:src/locales/pages/home/th.ts:4:1",
+    ]);
+  });
+
+  it("says nothing of plain words without a check (another rule's concern)", async () => {
+    const result = await diagnostics({
+      "src/locales/checkout/th.ts": 'export default { title: "ชำระเงิน" };\n',
+      "src/App.tsx": "export const a = 1;\n",
+    });
+    expect(result.filter((d) => d.rule === "orphan-language-file")).toEqual([]);
+  });
+});

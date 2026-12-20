@@ -18,6 +18,7 @@ export type CheckRuleId =
   | "locale-imports-entry"
   | "language-file-import"
   | "language-file-form"
+  | "orphan-language-file"
   | "duplicate-key"
   | "icu-syntax"
   | "icu-parity"
