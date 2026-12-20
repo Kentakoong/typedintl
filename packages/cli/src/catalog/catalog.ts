@@ -32,6 +32,8 @@ import {
   type DuplicateObjectKey,
   offsetToLineCol,
   buildLineStarts,
+  MAX_SOURCE_NESTING,
+  nestsTooDeep,
   type ParsedValueNode,
 } from "./value-tree.js";
 
@@ -132,6 +134,28 @@ export interface UnsafeCatalogKey {
   readonly column: number;
 }
 
+/**
+ * A value that is not words, which reading a catalog otherwise skips or turns into a string: code
+ * (`a function`, `a class`), a literal that is not a string (`a number`, `a boolean`, `null`), or a
+ * constant that refers to itself.
+ */
+export interface NotWords {
+  readonly kind: "code" | "literal" | "cycle";
+  /** What it is: `a function`, `a number`, or the constant's name. */
+  readonly what: string;
+  readonly line: number;
+  readonly column: number;
+}
+
+/** What a catalog reader collects beyond the words (see {@link programCatalog}). */
+export interface CatalogCollectors {
+  readonly unresolved?: UnresolvedCatalogValue[] | undefined;
+  readonly unsafeKeys?: UnsafeCatalogKey[] | undefined;
+  readonly notWords?: NotWords[] | undefined;
+  /** Evaluate every top-level constant, not only those the words use, to collect what they hold. */
+  readonly everyConstant?: boolean | undefined;
+}
+
 /** A catalog value the static extractor could not evaluate (see {@link extractModuleCatalog}). */
 export interface UnresolvedCatalogValue {
   /** Why the value was skipped. */
@@ -151,6 +175,8 @@ interface EvalEnv {
   readonly unresolved?: UnresolvedCatalogValue[] | undefined;
   /** Receives unsafe keys of the evaluated object literals; `loadCatalogs` leaves it unset. */
   readonly unsafeKeys?: UnsafeCatalogKey[] | undefined;
+  /** Receives values that are not words (see {@link NotWords}); `loadCatalogs` leaves it unset. */
+  readonly notWords?: NotWords[] | undefined;
   /** Top-level function declarations: references to them hold no message, so they are skipped. */
   readonly functions?: ReadonlySet<string> | undefined;
   /** Each constant's value, evaluated once (`IN_PROGRESS` while it is: a cycle). */
@@ -211,12 +237,24 @@ function recordUnresolved(env: EvalEnv, start: number, reason: string, identifie
   env.unresolved?.push({ reason, ...offsetToLineCol(env.starts, start), identifier });
 }
 
-/** Values that never hold a message template, so skipping them loses nothing. */
-const NON_MESSAGE_NODES: ReadonlySet<string> = new Set([
-  "ArrowFunctionExpression",
-  "FunctionExpression",
-  "ClassExpression",
+/** Values that never hold a message template, so skipping them loses nothing: code. */
+const NON_MESSAGE_NODES: ReadonlyMap<string, string> = new Map([
+  ["ArrowFunctionExpression", "a function"],
+  ["FunctionExpression", "a function"],
+  ["ClassExpression", "a class"],
 ]);
+
+function recordNotWords(env: EvalEnv, kind: NotWords["kind"], what: string, start: number): void {
+  env.notWords?.push({ kind, what, ...offsetToLineCol(env.starts, start) });
+}
+
+/** What a literal that is not a string is (`a number`), or `undefined` for a string. */
+function literalKind(node: Expression): string | undefined {
+  if (node.type !== "Literal" || typeof node.value === "string") return undefined;
+  if ("regex" in node && node.regex !== undefined && node.regex !== null) return "a regex";
+  if (node.value === null) return "null";
+  return typeof node.value === "bigint" ? "a bigint" : `a ${typeof node.value}`;
+}
 
 function evalLiteral(node: Expression, loc: { line: number; column: number }) {
   if (node.type === "Literal") {
@@ -260,6 +298,31 @@ function mergeObjectInto(
   return true;
 }
 
+/**
+ * The key of a property that holds a value, recording an unsafe key; `undefined` (recorded) for a
+ * computed key, an accessor or a method.
+ */
+function propertyKey(
+  prop: ObjectProperty | ObjectMethodProperty,
+  env: EvalEnv,
+): string | undefined {
+  const name = env.unsafeKeys === undefined ? undefined : staticKeyName(prop);
+  if (name !== undefined && !isSafeKey(name)) {
+    env.unsafeKeys?.push({ key: name, ...offsetToLineCol(env.starts, prop.key.start) });
+  }
+  const key = prop.kind === "init" ? getPropertyKeyName(prop) : undefined;
+  if (key === undefined) {
+    recordUnresolved(env, prop.start, "computed key or accessor");
+    return undefined;
+  }
+  if (prop.method) {
+    // `hero() {}`: a function, placed at its name.
+    recordNotWords(env, "code", "a function", prop.start);
+    return undefined;
+  }
+  return key;
+}
+
 function evalObject(
   node: Extract<Expression, { type: "ObjectExpression" }>,
   env: EvalEnv,
@@ -277,15 +340,8 @@ function evalObject(
       }
       continue;
     }
-    const name = env.unsafeKeys === undefined ? undefined : staticKeyName(prop);
-    if (name !== undefined && !isSafeKey(name)) {
-      env.unsafeKeys?.push({ key: name, ...offsetToLineCol(env.starts, prop.key.start) });
-    }
-    const key = prop.kind === "init" ? getPropertyKeyName(prop) : undefined;
-    if (key === undefined) {
-      recordUnresolved(env, prop.start, "computed key or accessor");
-      continue;
-    }
+    const key = propertyKey(prop, env);
+    if (key === undefined) continue;
     const val = evalAstExpression(prop.value, env);
     const position = offsetToLineCol(env.starts, unwrapExpression(prop.value).start);
     const previous = written.get(key);
@@ -383,7 +439,10 @@ function evalConstant(
   start: number,
 ): ParsedValueNode | undefined {
   const known = env.memo.get(name);
-  if (known === IN_PROGRESS) return undefined;
+  if (known === IN_PROGRESS) {
+    recordNotWords(env, "cycle", name, start);
+    return undefined;
+  }
   if (known !== undefined || env.memo.has(name)) {
     charge(env, sizeOf(known), start);
     return known;
@@ -394,17 +453,26 @@ function evalConstant(
   return value;
 }
 
+/** A literal or template, recording one that is not words or not static. */
+function evalLeaf(
+  node: Extract<Expression, { type: "Literal" | "TemplateLiteral" }>,
+  env: EvalEnv,
+  loc: { line: number; column: number },
+): ParsedValueNode | undefined {
+  const kind = env.notWords === undefined ? undefined : literalKind(node);
+  if (kind !== undefined) recordNotWords(env, "literal", kind, node.start);
+  const literal = evalLiteral(node, loc);
+  if (literal === undefined && node.type === "TemplateLiteral") {
+    recordUnresolved(env, node.start, "template literal with expressions");
+  }
+  if (literal !== undefined) charge(env, 1, node.start);
+  return literal;
+}
+
 function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | undefined {
   const node = unwrapExpression(expr);
   const loc = offsetToLineCol(env.starts, node.start);
-  if (node.type === "Literal" || node.type === "TemplateLiteral") {
-    const literal = evalLiteral(node, loc);
-    if (literal === undefined && node.type === "TemplateLiteral") {
-      recordUnresolved(env, node.start, "template literal with expressions");
-    }
-    if (literal !== undefined) charge(env, 1, node.start);
-    return literal;
-  }
+  if (node.type === "Literal" || node.type === "TemplateLiteral") return evalLeaf(node, env, loc);
   if (node.type === "Identifier") {
     const bound = env.vars.get(node.name);
     if (bound) return evalConstant(node.name, bound, env, node.start);
@@ -417,7 +485,9 @@ function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | un
     return node.type === "ArrayExpression" ? evalArray(node, env, loc) : evalObject(node, env, loc);
   }
   if (node.type === "CallExpression") return evalCall(node, env, loc);
-  if (!NON_MESSAGE_NODES.has(node.type)) recordUnresolved(env, node.start, node.type);
+  const code = NON_MESSAGE_NODES.get(node.type);
+  if (code === undefined) recordUnresolved(env, node.start, node.type);
+  else recordNotWords(env, "code", code, node.start);
   return undefined;
 }
 
@@ -481,6 +551,12 @@ class ModuleParseError extends SyntaxError {
 }
 
 function parseProgram(filePath: string, source: string, starts: readonly number[]): Program {
+  if (nestsTooDeep(source)) {
+    throw new ModuleParseError(
+      `nested deeper than ${MAX_SOURCE_NESTING} brackets, more than a catalog needs and more than is read safely`,
+      undefined,
+    );
+  }
   const parsed = parseModule(filePath, source);
   const [firstError] = parsed.errors;
   if (firstError !== undefined) {
@@ -510,7 +586,7 @@ export function parseModuleCatalog(
   unresolved?: UnresolvedCatalogValue[],
 ): ParsedValueNode {
   return (
-    readModuleCatalog(filePath, source, unresolved) ?? {
+    readModuleCatalog(filePath, source, { unresolved }) ?? {
       kind: "object",
       value: new Map(),
       line: 1,
@@ -524,17 +600,17 @@ export function parseModuleCatalog(
  *
  * @param filePath - Module path (picks the dialect).
  * @param source - Its source.
- * @param unresolved - Receives the values it skips.
+ * @param collect - Receives what it skips (see {@link CatalogCollectors}).
  * @returns The value tree, or `undefined` when the module exports none.
  * @throws ModuleParseError when the module does not parse.
  */
 export function readModuleCatalog(
   filePath: string,
   source: string,
-  unresolved?: UnresolvedCatalogValue[],
+  collect: CatalogCollectors = {},
 ): ParsedValueNode | undefined {
   const starts = buildLineStarts(source);
-  return programCatalog(parseProgram(filePath, source, starts), source, { unresolved }, starts);
+  return programCatalog(parseProgram(filePath, source, starts), source, collect, starts);
 }
 
 /** A module's top-level variables, and the expression it exports as its catalog. */
@@ -576,10 +652,7 @@ function moduleBindings(program: Program): {
 export function programCatalog(
   program: Program,
   source: string,
-  collect: {
-    readonly unresolved?: UnresolvedCatalogValue[] | undefined;
-    readonly unsafeKeys?: UnsafeCatalogKey[] | undefined;
-  } = {},
+  collect: CatalogCollectors = {},
   starts: readonly number[] = buildLineStarts(source),
 ): ParsedValueNode | undefined {
   const { vars, target } = moduleBindings(program);
@@ -590,10 +663,28 @@ export function programCatalog(
     starts,
     unresolved: collect.unresolved,
     unsafeKeys: collect.unsafeKeys,
+    notWords: collect.notWords,
     memo: new Map(),
     budget: nodeBudget(source),
   };
-  return evalAstExpression(target, env) ?? empty;
+  const value = evalAstExpression(target, env) ?? empty;
+  if (collect.everyConstant === true) evaluateTheRest(vars, env);
+  return value;
+}
+
+/**
+ * Evaluate the constants the words did not use, for what they hold (`const pwn = run("id")`). A
+ * curried helper bound to a name (`const check = errorMessages(registry)`) is a function the words
+ * call, not a value.
+ */
+function evaluateTheRest(vars: ReadonlyMap<string, Expression>, env: EvalEnv): void {
+  for (const [name, bound] of vars) {
+    if (env.memo.has(name)) continue;
+    const init = unwrapExpression(bound);
+    const callee = init.type === "CallExpression" ? unwrapExpression(init.callee) : undefined;
+    if (callee?.type === "Identifier" && CURRIED_IDENTITY_HELPERS.has(callee.name)) continue;
+    evalConstant(name, bound, env, bound.start);
+  }
 }
 
 /** A message string found by {@link extractModuleCatalog}. */

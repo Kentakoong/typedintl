@@ -5,7 +5,7 @@ import {
   type Program,
   type Statement,
 } from "oxc-parser";
-import { buildLineStarts } from "./value-tree.js";
+import { buildLineStarts, nestsTooDeep } from "./value-tree.js";
 
 /**
  * A namespace's language files, read as code. The main language (the config's default locale)
@@ -221,7 +221,7 @@ export interface FormProblem {
    * (`check-value-import`). Any language file holds code (`runs`), a value only running it gives
    * (`value-unread`) or a key that reaches an object's prototype (`prototype-key`); under
    * `wordsOnly`, a value import (`value-import`), a statement besides its words (`not-inline`), a
-   * spread (`spread`) or `as const` (`as-const`).
+   * spread (`spread`), `as const` (`as-const`) or a value that is not a string (`not-words`).
    */
   readonly kind:
     | "define-missing"
@@ -234,6 +234,7 @@ export interface FormProblem {
     | "runs"
     | "value-unread"
     | "prototype-key"
+    | "not-words"
     | "value-import"
     | "not-inline"
     | "spread"
@@ -456,7 +457,7 @@ export type NamespaceKind = "namespace" | "bundled" | undefined;
  * @returns Its kind.
  */
 export function namespaceKind(code: string, file = "module.ts"): NamespaceKind {
-  if (!MENTIONS_RE.test(code)) return undefined;
+  if (!MENTIONS_RE.test(code) || nestsTooDeep(code)) return undefined;
   const name = MODULE_EXT_RE.test(file) ? file : `${file}.ts`;
   const parsed = parseSync(name, code, { lang: name.endsWith("x") ? "tsx" : "ts" });
   if (parsed.errors.length > 0 || !isNamespaceProgram(parsed.program)) return undefined;
@@ -590,6 +591,13 @@ export interface UnreadWords {
     readonly column: number;
     readonly tooDeep?: true | undefined;
   }[];
+  /** Values that are not words: code, literals that are not strings, constants in a cycle. */
+  readonly notWords: readonly {
+    readonly kind: "code" | "literal" | "cycle";
+    readonly what: string;
+    readonly line: number;
+    readonly column: number;
+  }[];
 }
 
 const HOLDS = "a language file holds imports, constants, types and its default export";
@@ -618,6 +626,10 @@ type NamedDeclaration = NonNullable<
 
 /** What a statement that holds code is (`a function`), or `undefined` for one that holds none. */
 function codeIn(stmt: Statement | NamedDeclaration): string | undefined {
+  // `import "x"` runs the module for what it does, not for a value.
+  if (stmt.type === "ImportDeclaration" && stmt.specifiers.length === 0) {
+    return stmt.importKind === "type" ? undefined : "a side-effect import";
+  }
   if (NO_CODE.has(stmt.type)) return undefined;
   if ("declare" in stmt && stmt.declare) return undefined;
   const declared = CODE_DECLARATIONS[stmt.type];
@@ -625,17 +637,24 @@ function codeIn(stmt: Statement | NamedDeclaration): string | undefined {
   if (stmt.type === "VariableDeclaration") {
     return stmt.kind === "const" ? undefined : `a \`${stmt.kind}\` declaration`;
   }
-  if (stmt.type === "ExportNamedDeclaration") {
-    if (stmt.declaration !== null) return codeIn(stmt.declaration);
-    return stmt.source !== null && stmt.exportKind !== "type" ? "a re-export" : undefined;
-  }
-  if (stmt.type === "ExportAllDeclaration") {
-    return stmt.exportKind === "type" ? undefined : "a re-export";
+  if (stmt.type === "ExportNamedDeclaration" || stmt.type === "ExportAllDeclaration") {
+    return exportCodeIn(stmt);
   }
   if (stmt.type === "ExpressionStatement") {
     return stmt.directive === null ? "an expression statement" : undefined;
   }
   return `a statement (${stmt.type})`;
+}
+
+/** What code an export holds: its declaration's, or a re-export's. */
+function exportCodeIn(
+  stmt: Extract<Statement, { type: "ExportNamedDeclaration" | "ExportAllDeclaration" }>,
+): string | undefined {
+  if (stmt.type === "ExportAllDeclaration") {
+    return stmt.exportKind === "type" ? undefined : "a re-export";
+  }
+  if (stmt.declaration !== null) return codeIn(stmt.declaration);
+  return stmt.source !== null && stmt.exportKind !== "type" ? "a re-export" : undefined;
 }
 
 /** What a statement that holds no code is, under `wordsOnly` (`a type`). */
@@ -652,8 +671,6 @@ function declarationIn(stmt: Statement | NamedDeclaration): string {
 /** Whether an import brings in a value other than `defineMessages` from `@typedintl/core`. */
 function importsValue(stmt: ImportDeclaration): boolean {
   if (stmt.importKind === "type") return false;
-  // `import "x"` runs the module.
-  if (stmt.specifiers.length === 0) return true;
   return stmt.specifiers.some(
     (spec) =>
       (spec.type !== "ImportSpecifier" || spec.importKind !== "type") &&
@@ -745,11 +762,39 @@ const isExpression = (
   decl.type !== "TSInterfaceDeclaration" &&
   decl.type !== "TSDeclareFunction";
 
-/** The values only running the file gives, and its prototype keys, as problems. */
-function unreadProblems(source: string, unread: UnreadWords): FormProblem[] {
+/** A value that is not words as a problem, or `undefined` when `wordsOnly` alone reports it. */
+function notWordsProblem(
+  { kind, what }: UnreadWords["notWords"][number],
+  at: number,
+  wordsOnly: boolean,
+): FormProblem | undefined {
+  if (kind === "code")
+    return { kind: "runs", at, message: `holds code, not words (${what}): ${HOLDS}` };
+  if (kind === "cycle") {
+    return {
+      kind: "value-unread",
+      at,
+      message: `holds a constant that refers to itself ("${what}"), which typedintl cannot read: its words are not checked. Write the words themselves`,
+    };
+  }
+  if (!wordsOnly) return undefined;
+  return {
+    kind: "not-words",
+    at,
+    message: `holds ${what}, not words: a language file's values are strings, lists and objects of them (wordsOnly)`,
+  };
+}
+
+/** The values only running the file gives, its prototype keys and what is not words, as problems. */
+function unreadProblems(source: string, unread: UnreadWords, wordsOnly: boolean): FormProblem[] {
   const starts = buildLineStarts(source);
   const offset = (line: number, column: number): number => (starts[line - 1] ?? 0) + column - 1;
   const problems = new Map<number, FormProblem>();
+  for (const value of unread.notWords) {
+    const at = offset(value.line, value.column);
+    const problem = notWordsProblem(value, at, wordsOnly);
+    if (problem !== undefined) problems.set(at, problem);
+  }
   for (const value of unread.unresolved) {
     const at = offset(value.line, value.column);
     problems.set(at, {
@@ -801,6 +846,6 @@ export function languageFileWordProblems(
       wordsOnlyProblems(stmt, problems);
     }
   }
-  problems.push(...unreadProblems(source, unread));
+  problems.push(...unreadProblems(source, unread, options.wordsOnly === true));
   return problems.toSorted((first, second) => first.at - second.at);
 }

@@ -17,7 +17,6 @@ import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import {
   checkProjectCached,
   type CachedCheck,
-  type PrefixCandidate,
   type CheckCache,
   type CheckOptions,
   type CheckRunOptions,
@@ -169,49 +168,45 @@ const UNUSED_RULES: ReadonlySet<string> = new Set(["unused-key", "unused-namespa
 
 /**
  * The `dynamicPrefixes` entries of package `index` that the others make redundant: each key under
- * one that the package does not read is read by another package that loads its file (that package
- * reports it not unused), so the merged run reports none of them unused without the entry.
+ * one that the package does not read is read from source by another package that loads its file,
+ * so the merged run reports none of them unused without the entry. A package that leaves a key
+ * unreported without reading it (its `ignoreUnused`, its own `dynamicPrefixes`, `unused-key` off)
+ * does not count.
  */
 function redundantInWorkspace(
-  findings: readonly PackageFindings[],
+  checked: readonly PackageCheck[],
   index: number,
-  setup: Pick<PackageSetup, "dir" | "configFile">,
-  candidates: readonly PrefixCandidate[],
+  reads: readonly ReadonlySet<string>[],
 ): Diagnostic[] {
-  const { dir, configFile } = setup;
-  const unusedAt = new Map<number, ReadonlySet<string>>();
-  const unusedOf = (other: number): ReadonlySet<string> => {
-    let found = unusedAt.get(other);
-    if (found === undefined) {
-      found = new Set(
-        (findings[other]?.diagnostics ?? [])
-          .filter((diagnostic) => diagnostic.rule === "unused-key")
-          .map((diagnostic) => positionKey(diagnostic)),
-      );
-      unusedAt.set(other, found);
-    }
-    return found;
-  };
+  const { dir, configFile } = checked[index]?.setup ?? { dir: "", configFile: "" };
   const readElsewhere = (position: { file: string; line: number; column: number }): boolean => {
-    const file = fromRoot(dir, position.file);
-    const at = `${file}:${position.line}:${position.column}`;
-    return findings.some(
-      (other, otherIndex) =>
-        otherIndex !== index && other.catalogFiles.has(file) && !unusedOf(otherIndex).has(at),
-    );
+    const at = `${fromRoot(dir, position.file)}:${position.line}:${position.column}`;
+    return reads.some((read, otherIndex) => otherIndex !== index && read.has(at));
   };
-  return candidates
+  return (checked[index]?.check.prefixCandidates ?? [])
     .filter((candidate) => candidate.unread.every((position) => readElsewhere(position)))
     .flatMap((candidate) => rebase(dir, configFile, [candidate.diagnostic]));
 }
 
+/** A package of the workspace and its check. */
+interface PackageCheck {
+  readonly setup: PackageSetup;
+  readonly check: CachedCheck;
+}
+
 /** Each package's `dynamicPrefixes` entries the others make redundant, into its findings. */
-function addRedundantPrefixes(
-  findings: PackageFindings[],
-  checked: readonly { readonly setup: PackageSetup; readonly check: CachedCheck }[],
-): void {
-  for (const [index, { setup, check }] of checked.entries()) {
-    const redundant = redundantInWorkspace(findings, index, setup, check.prefixCandidates);
+function addRedundantPrefixes(findings: PackageFindings[], checked: readonly PackageCheck[]): void {
+  // What each package reads of the others' files, relative to the root.
+  const reads = checked.map(
+    ({ setup, check }) =>
+      new Set(
+        check.foreignReads.map(
+          ({ file, line, column }) => `${fromRoot(setup.dir, file)}:${line}:${column}`,
+        ),
+      ),
+  );
+  for (const index of checked.keys()) {
+    const redundant = redundantInWorkspace(checked, index, reads);
     const own = findings[index];
     if (own !== undefined && redundant.length > 0) {
       findings[index] = { ...own, diagnostics: [...own.diagnostics, ...redundant] };

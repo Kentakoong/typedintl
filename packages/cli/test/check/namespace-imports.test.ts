@@ -285,6 +285,30 @@ describe("namespaces of another workspace package, through its exports", () => {
     expect(redundant(await checkAll(files))).toEqual([]);
   });
 
+  it("counts only an importer's reads from source, not keys it leaves unreported", async () => {
+    // apps/web stops reading `ok`, but reports no unused key for it: by rule, ignoreUnused or its
+    // own dynamicPrefixes. packages/ui's entry is then what keeps `ok` from being reported.
+    const files = workspace();
+    files["packages/ui/typedintl.config.json"] = JSON.stringify({
+      ...JSON.parse(files["packages/ui/typedintl.config.json"] ?? "{}"),
+      dynamicPrefixes: ["button"],
+    });
+    files["apps/web/src/App.tsx"] = (files["apps/web/src/App.tsx"] ?? "").replace(
+      'useTranslations(button)("ok")',
+      '"ok"',
+    );
+    const webConfig = files["apps/web/typedintl.config.json"] ?? "{}";
+    for (const quiet of [
+      `"rules": { "unused-key": "off" }`,
+      `"ignoreUnused": ["@acme/ui:button.*", "button.*"]`,
+      `"dynamicPrefixes": ["button"]`,
+    ]) {
+      files["apps/web/typedintl.config.json"] = webConfig.replace(/^\{/u, `{${quiet},`);
+      // oxlint-disable-next-line no-await-in-loop -- one config after the other
+      expect(redundant(await checkAll(files))).toEqual([]);
+    }
+  });
+
   it("matches ignoreUnused against another package's keys with or without the package prefix", async () => {
     const files = workspace();
     files["packages/ui/src/Button.tsx"] = "export const none = 1;\n";

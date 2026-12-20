@@ -529,6 +529,68 @@ describe("language-file-form: a language file holds words, nothing that runs", (
     ]);
   });
 
+  it("reports functions, classes and methods among the words, and code a constant runs", async () => {
+    const result = await messages({
+      [en]: [
+        'import { defineMessages } from "@typedintl/core";',
+        'import "./evil.js";',
+        'const pwn = execSync("id");',
+        "const once = (() => 1)();",
+        "const a = { b };",
+        "const b = { a };",
+        "export default defineMessages({",
+        '  title: "Checkout",',
+        '  c: class { static { fetch("x"); } },',
+        "  d: () => 1,",
+        '  hero() { return "x"; },',
+        "  loop: a,",
+        "});",
+        "",
+      ].join("\n"),
+    });
+    expect(result).toEqual([
+      `2:1 ${en} (the main language, en) holds code, not words (a side-effect import): a language file holds imports, constants, types and its default export.`,
+      `3:13 ${en} (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.`,
+      `4:14 ${en} (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.`,
+      `6:13 ${en} (the main language, en) holds a constant that refers to itself ("a"), which typedintl cannot read: its words are not checked. Write the words themselves.`,
+      `9:6 ${en} (the main language, en) holds code, not words (a class): a language file holds imports, constants, types and its default export.`,
+      `10:6 ${en} (the main language, en) holds code, not words (a function): a language file holds imports, constants, types and its default export.`,
+      `11:3 ${en} (the main language, en) holds code, not words (a function): a language file holds imports, constants, types and its default export.`,
+    ]);
+  });
+
+  it("refuses a language file nested too deep to parse safely, and goes on", async () => {
+    const deep = `${"{ a: ".repeat(6000)}"x"${" }".repeat(6000)}`;
+    const result = await checkProject(
+      createMemorySourceProvider(app({ [th]: other("#locales/checkout", deep) })),
+      CONFIG,
+    );
+    expect(
+      result.diagnostics.filter((d) => d.rule === "invalid-catalog").map((d) => d.message),
+    ).toEqual([
+      `Cannot parse catalog ${th}: nested deeper than 1000 brackets, more than a catalog needs and more than is read safely. Its messages were skipped.`,
+    ]);
+  });
+
+  it("with `wordsOnly`, reports numbers, booleans and null among the words", async () => {
+    const strict: CliConfigInput = {
+      ...CONFIG,
+      rules: { ...CONFIG.rules, "language-file-form": ["error", { wordsOnly: true }] },
+    };
+    const result = await messages(
+      { [th]: other("#locales/checkout", `{ title: "ชำระเงิน", a: 1, b: true, c: null }`) },
+      strict,
+    );
+    expect(result).toEqual([
+      `4:40 ${th} holds a number, not words: a language file's values are strings, lists and objects of them (wordsOnly).`,
+      `4:46 ${th} holds a boolean, not words: a language file's values are strings, lists and objects of them (wordsOnly).`,
+      `4:55 ${th} holds null, not words: a language file's values are strings, lists and objects of them (wordsOnly).`,
+    ]);
+    expect(
+      await messages({ [th]: other("#locales/checkout", `{ title: "ชำระเงิน", a: 1 }`) }),
+    ).toEqual([]);
+  });
+
   it("reports `__proto__`, which sets an object's prototype, in another language too", async () => {
     const result = await messages({
       [th]: other("#locales/checkout", `{ title: "ชำระเงิน", __proto__: { x: "y" } }`),

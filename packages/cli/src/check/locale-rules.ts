@@ -5,6 +5,7 @@ import {
   type ListedCatalogFile,
   type LoadedCatalogs,
   type UnresolvedCatalogValue,
+  type NotWords,
   type UnsafeCatalogKey,
 } from "../catalog/catalog.js";
 import {
@@ -13,7 +14,7 @@ import {
   languageFileShape,
   languageFileWordProblems,
 } from "../catalog/namespace-module.js";
-import { buildLineStarts, offsetToLineCol } from "../catalog/value-tree.js";
+import { buildLineStarts, nestsTooDeep, offsetToLineCol } from "../catalog/value-tree.js";
 import { getRuleOptions, type CliConfig } from "../project/config.js";
 import {
   entryTarget,
@@ -312,6 +313,8 @@ async function readLanguageFile(
   } catch {
     return undefined;
   }
+  // Reading the catalogs reports a file nested too deep to parse safely.
+  if (nestsTooDeep(code)) return undefined;
   const parsed = parseSync(module.file, code, {
     lang: module.file.endsWith("x") ? "tsx" : "ts",
   });
@@ -383,8 +386,18 @@ function wordProblems(
 ): FormProblem[] {
   const unresolved: UnresolvedCatalogValue[] = [];
   const unsafeKeys: UnsafeCatalogKey[] = [];
-  programCatalog(file.program, file.code, { unresolved, unsafeKeys });
-  return languageFileWordProblems(file.program, file.code, options, { unresolved, unsafeKeys });
+  const notWords: NotWords[] = [];
+  programCatalog(file.program, file.code, {
+    unresolved,
+    unsafeKeys,
+    notWords,
+    everyConstant: true,
+  });
+  return languageFileWordProblems(file.program, file.code, options, {
+    unresolved,
+    unsafeKeys,
+    notWords,
+  });
 }
 
 /** `language-file-form` for one namespace's language files. */

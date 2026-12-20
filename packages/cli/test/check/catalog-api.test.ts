@@ -171,6 +171,51 @@ describe("readCatalogFile", () => {
   });
 });
 
+const notWords = (value: string): string => `export default { a: "A", b: ${value} };\n`;
+
+describe("readCatalogFile: only words", () => {
+  it("throws on code, values that are not strings, and keys of an object's own machinery", () => {
+    for (const [value, what] of [
+      ["() => 1", "a function"],
+      ["function () {}", "a function"],
+      ['class { static { fetch("x"); } }', "a class"],
+      ["1", "a number"],
+      ["true", "a boolean"],
+      ["null", "null"],
+    ] as const) {
+      expect(() => readCatalogFile("en.ts", notWords(value))).toThrow(
+        `en.ts:1:29: ${what}, not words`,
+      );
+    }
+    expect(() => readCatalogFile("en.ts", 'export default { hero() { return "x"; } };\n')).toThrow(
+      "en.ts:1:18: a function, not words",
+    );
+    expect(() => readCatalogFile("en.ts", 'export default { __proto__: { a: "A" } };\n')).toThrow(
+      'en.ts:1:18: the key "__proto__" names a part of every object, not a word',
+    );
+    expect(() =>
+      readCatalogFile("en.ts", "const a = { b };\nconst b = { a };\nexport default a;\n"),
+    ).toThrow(/^en\.ts:\d+:\d+: a constant that refers to itself/u);
+  });
+
+  it("throws on JSON values that are not strings, prototype keys and deep nesting", () => {
+    expect(() => readCatalogFile("th.json", '{ "a": 1 }')).toThrow(
+      "th.json: a: a value is a string, a list or an object, not number",
+    );
+    expect(() => readCatalogFile("th.json", '{ "__proto__": { "a": "A" } }')).toThrow(
+      'th.json: __proto__: the key "__proto__" names a part of every object, not a word',
+    );
+    const deep = `${'{"a":'.repeat(100_000)}"x"${"}".repeat(100_000)}`;
+    expect(() => readCatalogFile("th.json", deep)).toThrow(SyntaxError);
+    expect(() => readCatalogFile("th.json", deep)).toThrow(/^th\.json: /u);
+  });
+
+  it("refuses a module nested too deep to parse safely, naming the file", () => {
+    const deep = `export default ${"{ a: ".repeat(6000)}"x"${" }".repeat(6000)};\n`;
+    expect(() => readCatalogFile("en.ts", deep)).toThrow(/^en\.ts: .*nested/u);
+  });
+});
+
 describe("readIcu", () => {
   it("reads the arguments, params, tags and visible text, and gives no AST", () => {
     const reading = readIcu(

@@ -605,6 +605,44 @@ export interface PrefixCandidate {
 }
 
 /**
+ * Whether source reads a key (by name, through a container, or by a key the types of a variable
+ * resolve), leaving out what `dynamicPrefixes` and `ignoreUnused` say.
+ */
+function readFromSource(usage: UsageInfo): (key: string) => boolean {
+  const dotted = new Set<string>();
+  const others: string[] = [];
+  for (const prefix of usage.scannedPrefixes) {
+    if (prefix.endsWith(".")) dotted.add(prefix.slice(0, -1));
+    else others.push(prefix);
+  }
+  const patterns = [...usage.dynamicPatterns.values()];
+  return (key) =>
+    usage.usedExactKeys.has(key) ||
+    isCoveredByUsage(key, usage.usedContainers, dotted, others) ||
+    patterns.some((pattern) => pattern.test(key));
+}
+
+/**
+ * Where the keys of other projects' files that this project reads from source are written
+ * (relative to the project), for a run of the whole workspace to weigh against
+ * their `dynamicPrefixes`. Empty in any other run.
+ */
+function foreignReads(
+  ctx: CheckContext,
+  baseCatalog: LocaleCatalog,
+  usage: UsageInfo,
+): KeyPosition[] {
+  const reads: KeyPosition[] = [];
+  if (!ctx.modules.reportsForeignUnused) return reads;
+  const covered = readFromSource(usage);
+  for (const [key, leaf] of baseCatalog.leaves) {
+    if (ctx.modules.foreignNamespaceOf(leaf.file) === undefined || !covered(key)) continue;
+    reads.push(positionOf(leaf));
+  }
+  return reads;
+}
+
+/**
  * `dynamicPrefixes` entries the check no longer needs: every key below one is read from source
  * anyway (by name, through a container, or by a key the types of a variable resolve). An entry
  * this project's reads leave needed is returned, for a workspace run to weigh the other packages'.
@@ -617,17 +655,7 @@ function checkRedundantPrefixes(
   const { config } = ctx;
   const candidates: PrefixCandidate[] = [];
   if (config.dynamicPrefixes.length === 0) return candidates;
-  const dotted = new Set<string>();
-  const others: string[] = [];
-  for (const prefix of usage.scannedPrefixes) {
-    if (prefix.endsWith(".")) dotted.add(prefix.slice(0, -1));
-    else others.push(prefix);
-  }
-  const patterns = [...usage.dynamicPatterns.values()];
-  const covered = (key: string): boolean =>
-    usage.usedExactKeys.has(key) ||
-    isCoveredByUsage(key, usage.usedContainers, dotted, others) ||
-    patterns.some((pattern) => pattern.test(key));
+  const covered = readFromSource(usage);
   for (const entry of new Set(config.dynamicPrefixes)) {
     const prefix = entry.endsWith(".") ? entry : `${entry}.`;
     let keys = 0;
@@ -1419,6 +1447,11 @@ export interface CachedCheck {
   readonly catalogFiles: ReadonlySet<string>;
   /** `dynamicPrefixes` entries other packages' reads may make redundant (see {@link PrefixCandidate}). */
   readonly prefixCandidates: readonly PrefixCandidate[];
+  /**
+   * Where the keys of other projects' files the project reads from source are written (relative to
+   * the project); filled only in a run of the whole workspace.
+   */
+  readonly foreignReads: readonly KeyPosition[];
 }
 
 /** The error rules of every registry, and with `render` each code rendered in every locale. */
@@ -1447,18 +1480,18 @@ function checkKeys(
   ctx: CheckContext,
   baseCatalog: LocaleCatalog | undefined,
   usage: UsageInfo,
-): PrefixCandidate[] {
+): Pick<CachedCheck, "prefixCandidates" | "foreignReads"> {
   if (!baseCatalog) {
     reportMissingBaseCatalog(ctx, usage.allRefs);
     checkCrossLocaleKeysWithoutBase(ctx);
-    return [];
+    return { prefixCandidates: [], foreignReads: [] };
   }
   checkCrossLocaleKeys(ctx, baseCatalog);
   checkUndefinedKeys(ctx, baseCatalog, usage.allRefs);
   checkUnusedKeys(ctx, baseCatalog, usage);
-  const candidates = checkRedundantPrefixes(ctx, baseCatalog, usage);
+  const prefixCandidates = checkRedundantPrefixes(ctx, baseCatalog, usage);
   checkDuplicateValues(ctx, baseCatalog);
-  return candidates;
+  return { prefixCandidates, foreignReads: foreignReads(ctx, baseCatalog, usage) };
 }
 
 /** {@link checkProject}, reusing what `cache` holds from earlier checks of the same run. */
@@ -1479,6 +1512,7 @@ export async function checkProjectCached(
       result: jsonCatalogsResult(config, json),
       catalogFiles: new Set(),
       prefixCandidates: [],
+      foreignReads: [],
     };
   }
 
@@ -1514,7 +1548,7 @@ export async function checkProjectCached(
   }
 
   reportMissingCatalogs(ctx, catalogFiles, baseCatalog);
-  const prefixCandidates = checkKeys(ctx, baseCatalog, usage);
+  const keys = checkKeys(ctx, baseCatalog, usage);
 
   const parsedByLocale = analyzeMessages(ctx);
   checkBareCounts(ctx, parsedByLocale);
@@ -1540,7 +1574,7 @@ export async function checkProjectCached(
       usedKeys: countUsedKeys(baseCatalog, usage),
     },
   };
-  return { result, catalogFiles: inputs.readCatalogFiles, prefixCandidates };
+  return { result, catalogFiles: inputs.readCatalogFiles, ...keys };
 }
 
 function countSeverities(diagnostics: readonly Diagnostic[]): {
