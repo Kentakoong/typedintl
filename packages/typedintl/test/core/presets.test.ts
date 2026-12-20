@@ -386,6 +386,8 @@ describe("typedintl/next createProxy (prefixMode: never)", () => {
 const runMiddleware = (middleware: ReturnType<typeof localeMiddleware>, incoming: Request) =>
   middleware.options.server({
     request: incoming,
+    // Start says which handler a request goes to: server function calls live under `/_serverFn`.
+    handlerType: new URL(incoming.url).pathname.startsWith("/_serverFn/") ? "serverFn" : "router",
     next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
   });
 

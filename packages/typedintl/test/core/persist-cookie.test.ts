@@ -73,6 +73,9 @@ describe("persist cookie validation", () => {
     expect(setup({ storage: "cookie", path: "/a;b" })).toThrow(TypeError);
     expect(setup({ storage: "cookie", domain: "bad domain" })).toThrow(TypeError);
     expect(setup({ storage: "cookie", key: "a=b" })).toThrow(TypeError);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a JS app's value
+    const injected = "Lax; Domain=evil.test" as "Lax";
+    expect(setup({ storage: "cookie", sameSite: injected })).toThrow(TypeError);
     expect(setup({ storage: "cookie", sameSite: "None", secure: true })).not.toThrow();
     // Local storage writes no cookie.
     expect(setup({ storage: "localStorage", sameSite: "None" })).not.toThrow();

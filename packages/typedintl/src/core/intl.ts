@@ -216,8 +216,10 @@ function mergeAtPath(
  * `missing` for an app that sets none: `"key"` outside production (the key shows what is missing),
  * `"empty"` in production, so users never see a raw key (the chain already ended at the main
  * language). Bundlers replace `process.env.NODE_ENV`, Vite's dev server too without defining
- * `process`, so the read is guarded by `try`, not `typeof process`: a browser in development still
- * gets the key, and so does any runtime that defines neither.
+ * `process`, so it is read as written, guarded by `try`, not `typeof process`: a browser in
+ * development still gets the key. Where nothing replaced it and there is no `process`, the build
+ * counts as production, as form errors do (`forms/format.ts`), so a browser bundle and the server
+ * it hydrates from agree.
  *
  * @internal
  */
@@ -225,7 +227,7 @@ export function defaultMissing(): MissingBehavior {
   try {
     return process.env.NODE_ENV === "production" ? "empty" : "key";
   } catch {
-    return "key";
+    return "empty";
   }
 }
 

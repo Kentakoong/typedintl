@@ -49,7 +49,11 @@ export interface LocaleMiddlewareOptions extends Readonly<LocaleRoutingOptions> 
 export interface RequestServerOptionsLike<TResult> {
   readonly request: Request;
   readonly next: () => TResult | Promise<TResult>;
-  /** What handles the request: `"router"` (a page), `"serverFn"`, or `"server"` (a server route). */
+  /**
+   * What handles the request, as Start decides from its path: `"serverFn"` (a server function
+   * call) or `"router"` (a page, and a server route too). A request without it is a page: the
+   * `x-tsr-serverFn` header, which any client can send, never makes it a server function call.
+   */
   readonly handlerType?: string | undefined;
 }
 
@@ -99,8 +103,10 @@ const withVary = async (response: Response, extra: readonly string[]): Promise<R
  * code is imported on first request, so the module is safe in the isomorphic `start.ts`.
  *
  * With `redirect`, a page request whose path does not name its locale is answered with a redirect
- * to the URL that does (`/admin/courses` → `/admin/th/courses`), except server function calls,
- * server routes, files and `ignoredPaths`; see `LocaleRoutingOptions` of `@typedintl/core/server`.
+ * to the URL that does (`/admin/courses` → `/admin/th/courses`), except server function calls
+ * (by Start's `handlerType`), files and `ignoredPaths`; see `LocaleRoutingOptions` of
+ * `@typedintl/core/server`. Start reports a server route as a page request, so list server routes
+ * (an `/api`) in `ignoredPaths`.
  *
  * @param i18n - The `defineI18n()` result.
  * @param options - Cookie name, path detection, the preferred locale and routing.
@@ -133,9 +139,9 @@ export function localeMiddleware(
     request: Request,
     handlerType: string | undefined,
   ): Promise<{ locale: string; source: LocaleSource; redirect?: Response | undefined }> => {
-    // A server function call (Start says so, and its fetcher marks the request with a header):
-    // its URL names no locale, and it is never redirected. Nor is a server route.
-    const serverFn = handlerType === "serverFn" || request.headers.get("x-tsr-serverfn") === "true";
+    // A server function call, as Start says (by its path), not by the `x-tsr-serverFn` header a
+    // client can set on any request: its URL names no locale, and it is never redirected.
+    const serverFn = handlerType === "serverFn";
     const sent = serverFn ? request.headers.get(LOCALE_HEADER) : null;
     const config: typeof detection & { preferred: string | null | undefined; ignorePath: boolean } =
       {
@@ -144,14 +150,15 @@ export function localeMiddleware(
         ignorePath: serverFn || !(path || redirect),
       };
     const ask = preferred && (() => preferred(request));
-    if (serverFn || handlerType === "server") {
-      config.preferred ??= await ask?.();
+    const page = !serverFn && handlerType !== "server";
+    if (ask === undefined && !(page && redirect)) return detectLocaleDetails(request, config);
+    // The routing code loads on the first request that may be redirected or ask `preferred`: an
+    // app with neither (and the browser, which imports `start.ts` too) never downloads it.
+    const routing = await import("../../server/route.js");
+    if (!page) {
+      config.preferred ??= ask && (await routing.askPreferred(ask));
       return detectLocaleDetails(request, config);
     }
-    if (!redirect && ask === undefined) return detectLocaleDetails(request, config);
-    // The routing code loads on the first page request that may be redirected or ask `preferred`:
-    // an app with neither (and the browser, which imports `start.ts` too) never downloads it.
-    const routing = await import("../../server/route.js");
     config.preferred = await routing.preferredFor(request, detection, ask);
     return redirect
       ? routing.resolveLocaleRoute(request, { ...config, redirect })
@@ -163,7 +170,7 @@ export function localeMiddleware(
     handlerType,
   }: RequestServerOptionsLike<TResult>): Promise<TResult> => {
     const route = await routeOf(request, handlerType);
-    const serverFn = handlerType === "serverFn" || request.headers.get("x-tsr-serverfn") === "true";
+    const serverFn = handlerType === "serverFn";
     // Start answers a thrown `Response` with it, as it does `throw redirect()`.
     // oxlint-disable-next-line typescript/only-throw-error -- Start's redirect protocol
     if (route.redirect !== undefined) throw route.redirect;

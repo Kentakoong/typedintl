@@ -43,8 +43,11 @@ interface AppResult {
 const isResult = (value: unknown): value is AppResult =>
   typeof value === "object" && value !== null && "missing" in value;
 
-/** `APP` bundled from src for a browser, with `NODE_ENV` defined as bundlers do. */
-async function bundle(nodeEnv: "production" | "development") {
+/**
+ * `APP` bundled from src for a browser, with `NODE_ENV` defined as bundlers do, or (`undefined`)
+ * left as written: esbuild would otherwise define it for a browser build by itself.
+ */
+async function bundle(nodeEnv: "production" | "development" | undefined) {
   const result = await build({
     stdin: {
       contents: `import { createIntl } from "../../src/core/index.ts";
@@ -58,8 +61,12 @@ async function bundle(nodeEnv: "production" | "development") {
     platform: "browser",
     write: false,
     metafile: true,
-    minify: nodeEnv === "production",
-    define: { "process.env.NODE_ENV": JSON.stringify(nodeEnv), __TYPEDINTL_VERSION__: '"0.0.0"' },
+    minify: nodeEnv !== "development",
+    define: {
+      "process.env.NODE_ENV":
+        nodeEnv === undefined ? "process.env.NODE_ENV" : JSON.stringify(nodeEnv),
+      __TYPEDINTL_VERSION__: '"0.0.0"',
+    },
     alias: { "@typedintl/shared": shared },
   });
   const code = result.outputFiles[0]?.text ?? "";
@@ -112,6 +119,16 @@ describe("runtime safety in a browser in development (NODE_ENV replaced, no `pro
     const { code } = await bundle("development");
     const result = runInPage(code);
     expect(result.missing).toBe("gone");
+    expect(result.main).toBe("1 item");
+  });
+});
+
+describe("runtime safety in a browser bundle nothing defined NODE_ENV in (no `process`)", () => {
+  it("counts as production, as form errors do: no raw key for a miss", async () => {
+    const { code } = await bundle(undefined);
+    expect(code).toContain("process.env.NODE_ENV");
+    const result = runInPage(code);
+    expect(result.missing).toBe("");
     expect(result.main).toBe("1 item");
   });
 });
@@ -176,8 +193,8 @@ describe.skipIf(!built)("runtime safety in plain Node, on the built package", ()
       encoding: "utf8",
     });
     const value: unknown = JSON.parse(out);
-    // No check; `missing` defaults to the key, as when NODE_ENV cannot be read anywhere.
-    expect(value).toMatchObject({ missing: "gone", main: "1 item", bad: "# items", warnings: 0 });
+    // No check, and no raw key: where NODE_ENV cannot be read, the runtime counts as production.
+    expect(value).toMatchObject({ missing: "", main: "1 item", bad: "# items", warnings: 0 });
   });
 
   it.skipIf(!hasDeno)("imports and runs in Deno, with and without --allow-env", () => {

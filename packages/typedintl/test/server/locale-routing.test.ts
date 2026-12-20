@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import { createProxy } from "../../src/providers/next/proxy.js";
@@ -286,6 +287,14 @@ const run = (middleware: ReturnType<typeof localeMiddleware>, incoming: Request)
     next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
   });
 
+/** Runs a TanStack request middleware for a server function call, as Start does. */
+const runServerFn = (middleware: ReturnType<typeof localeMiddleware>, incoming: Request) =>
+  middleware.options.server({
+    request: incoming,
+    handlerType: "serverFn",
+    next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
+  });
+
 describe("TanStack Start localeMiddleware routing", () => {
   it("throws the redirect, which Start sends, for a page that names no locale", async () => {
     const middleware = localeMiddleware(i18n, {
@@ -315,9 +324,9 @@ describe("TanStack Start localeMiddleware routing", () => {
       "x-tsr-serverFn": "true",
       [LOCALE_HEADER]: "th",
     });
-    expect((await run(middleware, call)).locale).toBe("th");
+    expect((await runServerFn(middleware, call)).locale).toBe("th");
     const unsent = request("http://x/_serverFn/abc", { "x-tsr-serverFn": "true" });
-    expect((await run(middleware, unsent)).locale).toBe("en");
+    expect((await runServerFn(middleware, unsent)).locale).toBe("en");
   });
 
   it("reads the path after basePath and takes an async preferred locale", async () => {
@@ -581,5 +590,165 @@ describe("review fixes", () => {
     const routes = defineLocalizedRoutes({ ...base, prefixMode: "always" });
     expect(() => createProxy(routes, { routes, cookie: none })).toThrow(TypeError);
     expect(serializeLocaleCookie("th", { ...none, secure: true })).toContain("SameSite=None");
+  });
+});
+
+describe("routing safety", () => {
+  it("counts only known static file extensions as files, so a dot in a page path still redirects and asks preferred", async () => {
+    const paths = ["/users/john.doe", "/blog/node.js-tips", "/invite/a@b.co"];
+    const results = await Promise.all(
+      paths.map(async (path) => {
+        const preferred = vi.fn<(incoming: Request) => string>(() => "th");
+        const middleware = createLocaleMiddleware({ ...base, redirect: true, preferred });
+        const response = await middleware(request(`http://x${path}`), echoLocale);
+        return {
+          path,
+          status: response.status,
+          location: response.headers.get("Location"),
+          asked: preferred.mock.calls.length,
+        };
+      }),
+    );
+    expect(results).toEqual(
+      paths.map((path) => ({ path, status: 307, location: `/th${path}`, asked: 1 })),
+    );
+    const config = { ...base, redirect: true } as const;
+    for (const path of [
+      "/favicon.ico",
+      "/robots.txt",
+      "/sitemap.xml",
+      "/assets/app.js",
+      "/assets/app.css",
+      "/assets/app.js.map",
+      "/fonts/inter.woff2",
+      "/img/Logo.PNG",
+      "/manifest.webmanifest",
+      "/fonts/inter.otf",
+      "/fonts/inter.eot",
+      "/docs/index.html",
+      "/legacy/page.htm",
+      "/media/intro.mp4",
+      "/media/intro.webm",
+      "/media/theme.mp3",
+      "/downloads/app.zip",
+      "/exports/report.csv",
+      "/backups/data.gz",
+      "/img/old.bmp",
+      "/assets/worker.cjs",
+      "/img/photo.jfif",
+      "/img/spinner.apng",
+    ]) {
+      expect({
+        path,
+        ignored: resolveLocaleRoute(request(`http://x${path}`), config).ignored,
+      }).toEqual({ path, ignored: true });
+    }
+  });
+
+  /** A `preferred` that fails, and whether the failure is an error worth logging. */
+  const failing: readonly (readonly [string, () => unknown, boolean])[] = [
+    [
+      "throws",
+      () => {
+        throw new Error("session store down");
+      },
+      true,
+    ],
+    ["rejects", () => Promise.reject(new Error("session store down")), true],
+    ["answers a number", () => 42, false],
+    ["resolves to an object", () => Promise.resolve({ locale: "th" }), false],
+    ["answers an object that is no promise", () => ({ locale: "th" }), false],
+  ];
+
+  it.each(failing)("falls back to detection when preferred %s", async (_, answer, logs) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a JS app's preferred
+      const preferred = answer as () => string;
+      const fromCookie = { cookie: "locale=th" };
+      const middleware = createLocaleMiddleware({ ...base, redirect: true, preferred });
+      const response = await middleware(request("http://x/a", fromCookie), echoLocale);
+      expect(response.headers.get("Location")).toBe("/th/a");
+
+      const hono = honoContext("http://x/th/a", fromCookie);
+      await i18nMiddleware(i18n, { preferred })(hono.context, () => Promise.resolve());
+      expect(hono.vars.get("locale")).toBe("th");
+
+      const start = localeMiddleware(i18n, { preferred });
+      expect((await run(start, request("http://x/a", fromCookie))).locale).toBe("th");
+      const call = await start.options.server({
+        request: request("http://x/_serverFn/abc", fromCookie),
+        handlerType: "serverFn",
+        next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
+      });
+      expect(call.locale).toBe("th");
+
+      const routes = defineLocalizedRoutes({
+        locales: ["en", "th"],
+        defaultLocale: "en",
+        prefixMode: "always",
+      });
+      const proxied = await Promise.resolve(
+        createProxy(i18n, { routes, preferred })(request("http://x/about", fromCookie)),
+      );
+      expect(proxied.headers.get("Location")).toBe("http://x/th/about");
+      // Each of the five presets logged the error once; a non-string answer is no error.
+      expect(
+        error.mock.calls.map(
+          ([message, reason]) => String(message).includes("preferred") && reason instanceof Error,
+        ),
+      ).toEqual(Array.from({ length: logs ? 5 : 0 }, () => true));
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("awaits a promise from another realm", async () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a `vm` context's promise
+    const foreign = runInNewContext('Promise.resolve("th")') as Promise<string>;
+    expect(foreign instanceof Object).toBe(false);
+    const middleware = createLocaleMiddleware({ ...base, preferred: () => foreign });
+    expect(await (await middleware(request("http://x/a"), echoLocale)).text()).toBe("th");
+  });
+
+  it("refuses a sameSite that is not Lax, Strict or None", () => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a JS app's value
+    const injected = { sameSite: "Lax; Domain=evil.test" } as unknown as { sameSite: "Lax" };
+    expect(() => serializeLocaleCookie("th", injected)).toThrow(TypeError);
+    expect(() => clearLocaleCookie(injected)).toThrow(TypeError);
+    expect(() => createLocaleMiddleware({ ...base, setCookie: injected })).toThrow(TypeError);
+    expect(() => i18nMiddleware(i18n, { cookie: injected })).toThrow(TypeError);
+    for (const sameSite of ["Lax", "Strict"] as const) {
+      expect(serializeLocaleCookie("th", { sameSite })).toContain(`SameSite=${sameSite}`);
+    }
+  });
+
+  it("trusts Start's handlerType, not the client's x-tsr-serverFn header, to skip the redirect", async () => {
+    const middleware = localeMiddleware(i18n, { redirect: true });
+    const spoofed = {
+      "x-tsr-serverFn": "true",
+      [LOCALE_HEADER]: "th",
+      "accept-language": "en",
+    };
+    const thrown = await Promise.all(
+      ["router", undefined].map((handlerType) =>
+        middleware.options
+          .server({
+            request: request("http://x/courses", spoofed),
+            handlerType,
+            next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
+          })
+          .then(
+            () => undefined,
+            (reason: unknown) => reason,
+          ),
+      ),
+    );
+    // A redirect each time, by detection: a page request cannot pick its locale with the header.
+    expect(
+      thrown.map((reason) =>
+        reason instanceof Response ? reason.headers.get("Location") : reason,
+      ),
+    ).toEqual(["/en/courses", "/en/courses"]);
   });
 });

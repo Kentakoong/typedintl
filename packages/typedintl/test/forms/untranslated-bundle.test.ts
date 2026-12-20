@@ -34,11 +34,17 @@ globalThis.shown = [formatError("Required", translator(true)), formatError("Requ
     format: "iife",
     platform: "browser",
     minify: true,
-    define: nodeEnv === undefined ? {} : { "process.env.NODE_ENV": JSON.stringify(nodeEnv) },
+    // Left as written when unset: esbuild would otherwise define it for a browser build itself.
+    define: {
+      "process.env.NODE_ENV":
+        nodeEnv === undefined ? "process.env.NODE_ENV" : JSON.stringify(nodeEnv),
+    },
     logLevel: "silent",
   });
   const sandbox: { shown?: readonly string[] } = {};
-  runInNewContext(result.outputFiles[0]?.text ?? "", sandbox);
+  const code = result.outputFiles[0]?.text ?? "";
+  expect(code.includes("process.env.NODE_ENV")).toBe(nodeEnv === undefined);
+  runInNewContext(code, sandbox);
   expect("process" in sandbox).toBe(false);
   return sandbox.shown ?? [];
 }
