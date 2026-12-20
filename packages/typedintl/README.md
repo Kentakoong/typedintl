@@ -242,6 +242,8 @@ The import is a handle, not the words: reading `checkout.title` is a type error.
 | Type a prop that names a message              | `ParamFreeKeyOf<typeof checkout>`: keys whose message takes no params; `ParamFreeKeyOf<typeof checkout, "summary">` for the keys under `summary`, relative to it                     |
 | Load fallback languages or tune locale switch | `namespaces({ preloadFallbacks: true })`, `namespaces({ localeSwitch: "loaded" })`, `namespaces({ onRenderLoad })`                                                                   |
 | Move an existing app to namespaces            | `typedintl migrate --to namespaces`                                                                                                                                                  |
+| Start from i18next, next-intl or JSON files   | `typedintl migrate --from i18next --in public/locales --out src/locales` writes the namespace modules. Catalogs are TypeScript or JavaScript modules, never JSON                     |
+| Send words to translators and back            | `typedintl export --format po --locale fr --out fr.po`, then `typedintl import --in fr.po --locale fr`                                                                               |
 | Keep words out of the server's code           | Cloudflare Workers: nothing, when the Worker's config names an assets binding. Node: `typedintl({ serverWords: "client" })`, then `readWordsWith(wordsFromDirectory("dist/client"))` |
 
 In development, typedintl warns when a message renders before its words load, when a missing key pulls in a fallback language, and when `i18n.preload(locale)` names no namespaces.
