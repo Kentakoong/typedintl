@@ -95,6 +95,35 @@ describe("createUseLocaleMock", () => {
     expectTypeOf(french).not.toExtend<Pick<App, "useLocale">>();
   });
 
+  it("takes a function that answers the locale, for a hook bound or unbound", () => {
+    const state: { locale: "en" | "th" } = { locale: "en" };
+    const free: typeof useLocale = createUseLocaleMock<"en" | "th">(() => state.locale);
+    const fromNext: typeof nextUseLocale = createUseLocaleMock(() => state.locale);
+    const bound: App["useLocale"] = createUseLocaleMock(
+      () => state.locale,
+      (locale) => {
+        expectTypeOf(locale).toEqualTypeOf<"en" | "th">();
+      },
+    );
+    const next: Next["useLocale"] = createUseLocaleMock<"en" | "th">(() => state.locale);
+    expectTypeOf(createUseLocaleMock<"en" | "th">(() => state.locale)).toEqualTypeOf<
+      UseLocaleMock<"en" | "th">
+    >();
+    expectTypeOf(free).toBeFunction();
+    expectTypeOf(fromNext).toBeFunction();
+    expectTypeOf(bound).toBeFunction();
+    expectTypeOf(next).toBeFunction();
+  });
+
+  it("refuses a function that answers a locale the bound hook lacks", () => {
+    // @ts-expect-error A function of locales the hook lacks, with no type argument.
+    const other: App["useLocale"] = createUseLocaleMock(() => "fr" as const);
+    // @ts-expect-error The type argument names the locales.
+    createUseLocaleMock<"en" | "th">(() => "fr");
+    expectTypeOf(createUseLocaleMock<"fr">(() => "fr")).not.toExtend<App["useLocale"]>();
+    expectTypeOf(other).toBeFunction();
+  });
+
   it("keeps its locales typed when called directly", () => {
     const mock = createUseLocaleMock<"en" | "th">("en", (locale) => {
       expectTypeOf(locale).toEqualTypeOf<"en" | "th">();

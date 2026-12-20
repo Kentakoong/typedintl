@@ -156,26 +156,27 @@ In development, typedintl also warns once per message about:
 
 In tests, `createTranslationMock({ namespace: checkout })`, `t.scope(checkout, "payment.card")` on a mock, and `createUseTranslationsMock()` with `useTranslations(checkout)` or `useTranslations(checkout, "payment.card")` accept namespace imports. The mock echoes keys relative to the namespace, or relative to the subtree when one is given (`useTranslations(checkout, "payment.card")("expired")` reads `expired`), and looks fixture `messages` up by that same path; a string scope, `t.scope("payment")`, keeps its prefix. With `{ intl }` it answers with the real messages. `createUseLocaleMock("en")` stands in for `useLocale`. Two limits of the types: where nothing names the locales (the unbound hook, or a mock stored first), an app that does not augment `Register` writes `createUseLocaleMock<Locale>("en")` to have the locale checked, and on TypeScript 5.9 and earlier `createUseTranslationsMock` in a `vi.mock` factory needs its type argument (`createUseTranslationsMock<typeof useTranslations>()`) or `{ intl }`. `createTypedTranslationMock<typeof checkout>()` is typed by the namespace's words. `echoNamespaces()` from `@typedintl/core/testing` is a `namespaces()` source whose messages are their own dotted paths, for a real `defineI18n` instance that renders keys. `formErrors(checkout, "payment.errors")` from `@typedintl/core/forms` encodes error codes relative to that subtree, for the translator `useTranslations(checkout, "payment.errors")` returns.
 
-A test that changes the mocked locale while it runs reads it in a getter:
+A test that changes the mocked locale while it runs gives `createUseLocaleMock` a function that answers it:
 
 ```ts
-import { createUseLocaleMock } from "@typedintl/core/testing";
 import { vi } from "vitest";
 
 type Locale = "en" | "th";
 const state = vi.hoisted((): { locale: Locale } => ({ locale: "en" }));
 
-vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  get useLocale() {
-    return createUseLocaleMock<Locale>(state.locale);
-  },
-}));
+vi.mock(import("@typedintl/core/providers/react"), async (importOriginal) => {
+  // Imported inside the factory: `vi.mock` runs before the file's own imports.
+  const { createUseLocaleMock } = await import("@typedintl/core/testing");
+  return {
+    ...(await importOriginal()),
+    useLocale: createUseLocaleMock<Locale>(() => state.locale),
+  };
+});
 
 // In a test: state.locale = "th", then render again.
 ```
 
-A wrapper function (`useLocale: () => createUseLocaleMock<Locale>(state.locale)()`) fits a bound hook (`createReactIntl`, `defineI18n`) only: the unbound `useLocale<TLocale>()` has a type parameter, and a function with one signature does not fit it.
+The function is called each time a component calls the hook. It fits the unbound `useLocale<TLocale>()` and a bound hook (`createReactIntl`, `defineI18n`, `createNextIntl`) alike, and `setLocale` stays the same function between renders. A getter (`get useLocale() { return createUseLocaleMock<Locale>(state.locale); }`) still works, but each read of it is a new mock.
 
 A test that renders the real instance through `act` (Testing Library's `render`) with fake timers should load its words the way the app does: `await i18n.preload("en", { namespaces: [checkout] })` before it renders, for every namespace a route or a lazy chunk would have loaded. The plugin starts a lazy chunk's words beside its `import()` in builds and in the browser, not under Vitest, so the test names them; the development warning "started loading during render" lists any it missed. A namespace that loads while a component renders suspends it, and two things follow under fake timers. The load reads real files, so the fake clock runs on while the screen shows the Suspense fallback. Then `useTranslations` keeps passing that load's settled promise to React's `use()`, and under `act` React treats any promise passed to `use()` as one still waiting: a render that time slicing cut short (a transition or `useDeferredValue`, with the fake clock moved on) never finishes, and the screen stops updating. Browsers are not affected.
 
