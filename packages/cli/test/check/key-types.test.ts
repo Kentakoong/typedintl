@@ -384,151 +384,158 @@ const UNTYPED = [
 const dynamic = (diagnostics: readonly Diagnostic[]): string =>
   diagnostics.find((d) => d.rule === "dynamic-key")?.message ?? "";
 
-describe.each(COMPILERS)("keys built from variables, read with $name", ({ name, module }) => {
-  let root: string;
+// A compiler loads in each test, slowly under coverage on a CI runner.
+const TIMEOUT = 60_000;
 
-  const write = (dir: string, tree: Tree): void => {
-    for (const [file, lines] of Object.entries(tree)) {
-      const full = path.join(root, dir, file);
-      mkdirSync(path.dirname(full), { recursive: true });
-      writeFileSync(full, `${lines.join("\n")}\n`);
-    }
-  };
+describe.each(COMPILERS)(
+  "keys built from variables, read with $name",
+  { timeout: TIMEOUT },
+  ({ name, module }) => {
+    let root: string;
 
-  const check = async (dir: string, overrides: Partial<CliConfigInput> = {}) => {
-    const sources = createDiskSourceProvider(path.join(root, dir));
-    const config = await loadCliConfig(sources);
-    const debug: string[] = [];
-    const notices: string[] = [];
-    const result = await checkProject(
-      sources,
-      { ...config, ...overrides },
-      {
-        onDebug: (message) => {
-          debug.push(message);
+    const write = (dir: string, tree: Tree): void => {
+      for (const [file, lines] of Object.entries(tree)) {
+        const full = path.join(root, dir, file);
+        mkdirSync(path.dirname(full), { recursive: true });
+        writeFileSync(full, `${lines.join("\n")}\n`);
+      }
+    };
+
+    const check = async (dir: string, overrides: Partial<CliConfigInput> = {}) => {
+      const sources = createDiskSourceProvider(path.join(root, dir));
+      const config = await loadCliConfig(sources);
+      const debug: string[] = [];
+      const notices: string[] = [];
+      const result = await checkProject(
+        sources,
+        { ...config, ...overrides },
+        {
+          onDebug: (message) => {
+            debug.push(message);
+          },
+          onNotice: (message) => {
+            notices.push(message);
+          },
         },
-        onNotice: (message) => {
-          notices.push(message);
-        },
-      },
-    );
-    return { result, debug, notices };
-  };
+      );
+      return { result, debug, notices };
+    };
 
-  beforeAll(() => {
-    root = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-key-types-")));
-    // The projects resolve this compiler as their own `typescript`.
-    mkdirSync(path.join(root, "node_modules/@typedintl"), { recursive: true });
-    // And the built `@typedintl/core`, for its real translator types.
-    symlinkSync(
-      path.dirname(require.resolve("@typedintl/core/package.json")),
-      path.join(root, "node_modules/@typedintl/core"),
-      "junction",
-    );
-    symlinkSync(
-      path.dirname(require.resolve(`${module}/package.json`)),
-      path.join(root, "node_modules/typescript"),
-      "junction",
-    );
-    for (const [mode, tree] of Object.entries(MODES)) write(mode, tree);
-    write("broken", { ...MODES["vitest"], ...EXTRAS });
-    write("workspace", WORKSPACE);
-    write("namespaces", NAMESPACES);
-    write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
-  });
-
-  afterAll(() => {
-    rmSync(root, { recursive: true, force: true });
-  });
-
-  it.each(Object.keys(MODES))("resolves each form of key in a %s project", async (mode) => {
-    const { result, debug } = await check(mode);
-    expect(summary(result.diagnostics)).toEqual(TYPED);
-    expect(debug.join("\n")).toContain(`(${name})`);
-  });
-
-  it("reports what 0.5.0 does with `keyTypes: false`, and loads no compiler", async () => {
-    const { result, debug, notices } = await check("node", { keyTypes: false });
-    expect(summary(result.diagnostics)).toEqual(UNTYPED);
-    expect(debug.join("\n")).not.toContain("Key types");
-    expect(notices).toEqual([]);
-    // The hint names the types only when they were read.
-    const hint = "type the variable as a union of keys";
-    expect(dynamic(result.diagnostics)).not.toContain(hint);
-    expect(dynamic((await check("node")).result.diagnostics)).toContain(hint);
-  });
-
-  it("keeps `dynamicPrefixes` working, and names the entries the types make redundant", async () => {
-    const { result } = await check("node", {
-      dynamicPrefixes: ["features.", "options.", "errors", "status."],
+    beforeAll(() => {
+      root = realpathSync(mkdtempSync(path.join(tmpdir(), "typedintl-key-types-")));
+      // The projects resolve this compiler as their own `typescript`.
+      mkdirSync(path.join(root, "node_modules/@typedintl"), { recursive: true });
+      // And the built `@typedintl/core`, for its real translator types.
+      symlinkSync(
+        path.dirname(require.resolve("@typedintl/core/package.json")),
+        path.join(root, "node_modules/@typedintl/core"),
+        "junction",
+      );
+      symlinkSync(
+        path.dirname(require.resolve(`${module}/package.json`)),
+        path.join(root, "node_modules/typescript"),
+        "junction",
+      );
+      for (const [mode, tree] of Object.entries(MODES)) write(mode, tree);
+      write("broken", { ...MODES["vitest"], ...EXTRAS });
+      write("workspace", WORKSPACE);
+      write("namespaces", NAMESPACES);
+      write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
     });
-    expect(summary(result.diagnostics)).toEqual([
-      "info:dynamic-key:",
-      "info:dynamic-key:",
-      // Every key under `options.` is read by type; the other entries still cover a key.
-      "info:redundant-dynamic-prefix:options.",
-      "info:unused-dynamic-key:tone.flat",
-    ]);
-  });
 
-  it("reports a key the types allow and the catalog lacks, as an error", async () => {
-    const { result } = await check("broken");
-    // A rule of its own, so an app can set it apart from the keys written out in calls.
-    expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
-      { rule: "undefined-typed-key", key: "nav.missing", file: "src/broken.ts", line: 6 },
-    ]);
-    const scoped = await check("broken", { rules: { "undefined-typed-key": "info" } });
-    expect(scoped.result.passed).toBe(true);
-    // Without the types the same project has no error: `nav.` is a prefix.
-    const untyped = await check("broken", { keyTypes: false });
-    expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-  });
+    afterAll(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
 
-  it("reads a named tsconfig (`tsconfig`), and falls back when it is missing", async () => {
-    const named = await check("vite", { tsconfig: "tsconfig.app.json" });
-    expect(summary(named.result.diagnostics)).toEqual(TYPED);
-    expect(named.notices).toEqual([]);
-    const missing = await check("vite", { tsconfig: "tsconfig.none.json" });
-    expect(summary(missing.result.diagnostics)).toEqual(UNTYPED);
-    // Said once, whatever the verbosity: the types the config asks for were not read.
-    expect(missing.notices).toHaveLength(1);
-    expect(missing.notices[0]).toContain("tsconfig.none.json");
-  });
+    it.each(Object.keys(MODES))("resolves each form of key in a %s project", async (mode) => {
+      const { result, debug } = await check(mode);
+      expect(summary(result.diagnostics)).toEqual(TYPED);
+      expect(debug.join("\n")).toContain(`(${name})`);
+    });
 
-  it("resolves keys read through a namespace translator (useTranslations, getTranslations)", async () => {
-    const { result } = await check("namespaces");
-    expect(summary(result.diagnostics)).toEqual([
-      // `t(anyKey)` reads no key of the namespace in particular.
-      "info:dynamic-key:",
-      // `status.${status}` on the namespace: the types never give `archived`.
-      "info:unused-dynamic-key:home.status.archived",
-    ]);
-    // Without the types, the union key and the const object's keys are not followed.
-    const untyped = await check("namespaces", { keyTypes: false });
-    expect(summary(untyped.result.diagnostics)).toEqual([
-      "info:dynamic-key:",
-      "info:dynamic-key:",
-      "info:dynamic-key:",
-      "warning:unused-key:home.features.search.title",
-      "warning:unused-key:home.features.share.title",
-      "warning:unused-key:home.nav.about",
-      "warning:unused-key:home.nav.home",
-    ]);
-  });
+    it("reports what 0.5.0 does with `keyTypes: false`, and loads no compiler", async () => {
+      const { result, debug, notices } = await check("node", { keyTypes: false });
+      expect(summary(result.diagnostics)).toEqual(UNTYPED);
+      expect(debug.join("\n")).not.toContain("Key types");
+      expect(notices).toEqual([]);
+      // The hint names the types only when they were read.
+      const hint = "type the variable as a union of keys";
+      expect(dynamic(result.diagnostics)).not.toContain(hint);
+      expect(dynamic((await check("node")).result.diagnostics)).toContain(hint);
+    });
 
-  it("reports a key of a namespace the types allow and its words lack", async () => {
-    const { result } = await check("namespace-bug");
-    expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
-      { rule: "undefined-typed-key", key: "home.nav.missing", file: "src/broken.ts", line: 7 },
-    ]);
-    const untyped = await check("namespace-bug", { keyTypes: false });
-    expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-  });
+    it("keeps `dynamicPrefixes` working, and names the entries the types make redundant", async () => {
+      const { result } = await check("node", {
+        dynamicPrefixes: ["features.", "options.", "errors", "status."],
+      });
+      expect(summary(result.diagnostics)).toEqual([
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        // Every key under `options.` is read by type; the other entries still cover a key.
+        "info:redundant-dynamic-prefix:options.",
+        "info:unused-dynamic-key:tone.flat",
+      ]);
+    });
 
-  it("resolves keys across the packages of a workspace, each by its own tsconfig", async () => {
-    const result = await checkWorkspace(createDiskSourceProvider(path.join(root, "workspace")));
-    expect(result.packages.map((pkg) => pkg.dir)).toEqual(["apps/admin", "apps/web"]);
-    // `Plan` comes from another package: `plan.team` is the one key it never gives.
-    expect(summary(result.diagnostics)).toEqual(["info:unused-dynamic-key:plan.team"]);
-  });
-});
+    it("reports a key the types allow and the catalog lacks, as an error", async () => {
+      const { result } = await check("broken");
+      // A rule of its own, so an app can set it apart from the keys written out in calls.
+      expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
+        { rule: "undefined-typed-key", key: "nav.missing", file: "src/broken.ts", line: 6 },
+      ]);
+      const scoped = await check("broken", { rules: { "undefined-typed-key": "info" } });
+      expect(scoped.result.passed).toBe(true);
+      // Without the types the same project has no error: `nav.` is a prefix.
+      const untyped = await check("broken", { keyTypes: false });
+      expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    });
+
+    it("reads a named tsconfig (`tsconfig`), and falls back when it is missing", async () => {
+      const named = await check("vite", { tsconfig: "tsconfig.app.json" });
+      expect(summary(named.result.diagnostics)).toEqual(TYPED);
+      expect(named.notices).toEqual([]);
+      const missing = await check("vite", { tsconfig: "tsconfig.none.json" });
+      expect(summary(missing.result.diagnostics)).toEqual(UNTYPED);
+      // Said once, whatever the verbosity: the types the config asks for were not read.
+      expect(missing.notices).toHaveLength(1);
+      expect(missing.notices[0]).toContain("tsconfig.none.json");
+    });
+
+    it("resolves keys read through a namespace translator (useTranslations, getTranslations)", async () => {
+      const { result } = await check("namespaces");
+      expect(summary(result.diagnostics)).toEqual([
+        // `t(anyKey)` reads no key of the namespace in particular.
+        "info:dynamic-key:",
+        // `status.${status}` on the namespace: the types never give `archived`.
+        "info:unused-dynamic-key:home.status.archived",
+      ]);
+      // Without the types, the union key and the const object's keys are not followed.
+      const untyped = await check("namespaces", { keyTypes: false });
+      expect(summary(untyped.result.diagnostics)).toEqual([
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        "info:dynamic-key:",
+        "warning:unused-key:home.features.search.title",
+        "warning:unused-key:home.features.share.title",
+        "warning:unused-key:home.nav.about",
+        "warning:unused-key:home.nav.home",
+      ]);
+    });
+
+    it("reports a key of a namespace the types allow and its words lack", async () => {
+      const { result } = await check("namespace-bug");
+      expect(result.diagnostics.filter((d) => d.severity === "error")).toMatchObject([
+        { rule: "undefined-typed-key", key: "home.nav.missing", file: "src/broken.ts", line: 7 },
+      ]);
+      const untyped = await check("namespace-bug", { keyTypes: false });
+      expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    });
+
+    it("resolves keys across the packages of a workspace, each by its own tsconfig", async () => {
+      const result = await checkWorkspace(createDiskSourceProvider(path.join(root, "workspace")));
+      expect(result.packages.map((pkg) => pkg.dir)).toEqual(["apps/admin", "apps/web"]);
+      // `Plan` comes from another package: `plan.team` is the one key it never gives.
+      expect(summary(result.diagnostics)).toEqual(["info:unused-dynamic-key:plan.team"]);
+    });
+  },
+);
