@@ -146,30 +146,72 @@ function findingsOf(result: unknown): CheckFinding[] {
   return list.flatMap((item): CheckFinding[] => {
     if (typeof item === "string") return item.length > 0 ? [{ message: item }] : [];
     if (typeof item === "object" && item !== null && "message" in item) {
-      const { message, severity } = item as { message: unknown; severity?: unknown };
+      const { message, severity, match } = item as {
+        message: unknown;
+        severity?: unknown;
+        match?: unknown;
+      };
       if (typeof message !== "string") return [];
       return [
-        severity === "error" || severity === "warning" || severity === "info"
-          ? { message, severity }
-          : { message },
+        {
+          message,
+          ...(severity === "error" || severity === "warning" || severity === "info"
+            ? { severity }
+            : undefined),
+          ...(typeof match === "string" ? { match } : undefined),
+        },
       ];
     }
     return [];
   });
 }
 
+/** One key glob of a custom rule's `allow` entry, and whether it let a finding through. */
+interface AllowGlob {
+  readonly glob: string;
+  readonly test: ReturnType<typeof keyPatterns>;
+  used: boolean;
+}
+
 /** One custom rule in a check: its severity, and whether it stopped (it threw, or was async). */
 interface PreparedRule {
   readonly rule: CustomCheckRule;
   readonly severity: "error" | "warning" | "info";
+  readonly allow: readonly {
+    readonly matches: readonly string[] | undefined;
+    readonly globs: readonly AllowGlob[];
+  }[];
   stopped: boolean;
 }
 
 function prepareCustomRules(config: CliConfig, rules: readonly CustomCheckRule[]): PreparedRule[] {
   return rules.flatMap((rule) => {
     const severity = rule.severity ?? "error";
-    return isRuleOff(config, rule.id, severity) ? [] : [{ rule, severity, stopped: false }];
+    if (isRuleOff(config, rule.id, severity)) return [];
+    const allow = (rule.allow ?? []).map((entry) => ({
+      matches: entry.matches,
+      globs: entry.keys.map((glob) => ({ glob, test: keyPatterns([glob]), used: false })),
+    }));
+    return [{ rule, severity, allow, stopped: false }];
   });
+}
+
+/**
+ * Whether an `allow` entry lets `finding` at `key` through. Every key glob that does is marked
+ * used, so each one is told apart from a stale one.
+ */
+function allowed(prepared: PreparedRule, key: string, finding: CheckFinding): boolean {
+  let through = false;
+  for (const { matches, globs } of prepared.allow) {
+    if (matches !== undefined && (finding.match === undefined || !matches.includes(finding.match)))
+      continue;
+    for (const entry of globs) {
+      if (entry.test.matches(key) === undefined) continue;
+      entry.used = true;
+      through = true;
+    }
+  }
+  return through;
 }
 
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
@@ -234,6 +276,12 @@ function spacingStyleOf(
   return typeof style === "string" ? style : DEFAULT_SPACING_STYLE;
 }
 
+/** A key pattern list's test, when the list is given. */
+const patternsOf = (
+  patterns: readonly string[] | undefined,
+): ReturnType<typeof keyPatterns> | undefined =>
+  patterns === undefined ? undefined : keyPatterns(patterns);
+
 const LOCALE_CODE_RE = /^[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})*$/u;
 
 const localKey = (key: string, namespace: string | undefined): string =>
@@ -248,12 +296,14 @@ type Options<TRule extends Parameters<typeof getRuleOptions>[1]> = ReturnType<
 /** The text rules of one check, with what each reads from the config, read once. */
 class TextRuleRunner implements TextRules {
   readonly #input: TextRuleInput;
-  readonly #handFormatted: boolean;
+  readonly #handFormatted: Options<"hand-formatted-value"> | undefined;
+  readonly #handFormattedIgnore: ReturnType<typeof keyPatterns> | undefined;
   readonly #untranslated: Options<"untranslated"> | undefined;
   readonly #untranslatedKeys: ReturnType<typeof keyPatterns> | undefined;
   readonly #untranslatedAllow: ReadonlySet<string>;
   readonly #endonyms = new Map<string, ReadonlySet<string>>();
   readonly #spacing: Options<"cjk-latin-spacing"> | undefined;
+  readonly #spacingIgnore: ReturnType<typeof keyPatterns> | undefined;
   readonly #keyCase: Options<"key-case"> | undefined;
   readonly #keyCaseIgnore: ReturnType<typeof keyPatterns> | undefined;
   readonly #namespaceSize: Options<"namespace-size"> | undefined;
@@ -268,7 +318,10 @@ class TextRuleRunner implements TextRules {
     const on = (rule: CheckRuleId, severity: RuleSeverity): boolean =>
       !isRuleOff(config, rule, severity);
     this.#input = input;
-    this.#handFormatted = on("hand-formatted-value", "info");
+    this.#handFormatted = on("hand-formatted-value", "info")
+      ? getRuleOptions(config, "hand-formatted-value")
+      : undefined;
+    this.#handFormattedIgnore = patternsOf(this.#handFormatted?.ignore);
     this.#untranslated = on("untranslated", "info")
       ? getRuleOptions(config, "untranslated")
       : undefined;
@@ -278,6 +331,7 @@ class TextRuleRunner implements TextRules {
     this.#spacing = on("cjk-latin-spacing", "off")
       ? getRuleOptions(config, "cjk-latin-spacing")
       : undefined;
+    this.#spacingIgnore = patternsOf(this.#spacing?.ignore);
     this.#keyCase = on("key-case", "off") ? getRuleOptions(config, "key-case") : undefined;
     const ignore = this.#keyCase?.ignore;
     this.#keyCaseIgnore = ignore === undefined ? undefined : keyPatterns(ignore);
@@ -292,7 +346,7 @@ class TextRuleRunner implements TextRules {
   /** Whether any rule reads messages. */
   get readsMessages(): boolean {
     return (
-      this.#handFormatted ||
+      this.#handFormatted !== undefined ||
       this.#untranslated !== undefined ||
       this.#spacing !== undefined ||
       this.#keyCase !== undefined ||
@@ -327,6 +381,7 @@ class TextRuleRunner implements TextRules {
     this.#reportNamespaceSizes();
     if (!this.#staleEntries) return;
     this.#reportStaleRuleEntries();
+    this.#reportStaleAllowEntries();
     this.#reportStaleIgnoreUnused();
     this.#reportStaleDynamicPrefixes();
   }
@@ -387,9 +442,24 @@ class TextRuleRunner implements TextRules {
   }
 
   #checkHandFormatted(site: TextSite, view: MessageView): void {
-    // A translation copies its default message: report the default locale's only.
-    if (!this.#handFormatted || site.locale !== this.#input.config.defaultLocale) return;
-    for (const finding of handFormattedValues(view.runs, view.argKinds(), site.locale)) {
+    const options = this.#handFormatted;
+    if (options === undefined) return;
+    // A translation copies its default message: the default locale's only, unless listed.
+    const { locales } = options;
+    if (
+      locales === undefined
+        ? site.locale !== this.#input.config.defaultLocale
+        : !localeMatches(site.locale, locales)
+    )
+      return;
+    if (this.#handFormattedIgnore?.matches(site.key) !== undefined) return;
+    const found = handFormattedValues(
+      view.runs,
+      view.argKinds(),
+      site.locale,
+      options.pluralUnits === true,
+    );
+    for (const finding of found) {
       this.#emit("hand-formatted-value", "info", {
         locale: site.locale,
         key: site.key,
@@ -404,7 +474,9 @@ class TextRuleRunner implements TextRules {
     if (spacing === undefined) return;
     const style = spacingStyleOf(site.locale, spacing);
     if (style === undefined) return;
-    for (const fault of spacingFaults(view.runs, style, spacing.allow ?? [])) {
+    if (this.#spacingIgnore?.matches(site.key) !== undefined) return;
+    const faults = spacingFaults(view.runs, style, spacing.allow ?? [], spacing.latinArgs ?? []);
+    for (const fault of faults) {
       this.#emit("cjk-latin-spacing", "off", {
         locale: site.locale,
         key: site.key,
@@ -481,6 +553,7 @@ class TextRuleRunner implements TextRules {
         continue;
       }
       for (const finding of findingsOf(result)) {
+        if (prepared.allow.length > 0 && allowed(prepared, site.key, finding)) continue;
         this.#emit(rule.id, finding.severity ?? prepared.severity, {
           ...where,
           message: `"${site.key}" (${site.locale}): ${finding.message}`,
@@ -507,17 +580,42 @@ class TextRuleRunner implements TextRules {
     this.#emit("stale-config-entry", "info", { message });
   }
 
-  /** `untranslated` key globs that match no key. */
+  /**
+   * Key globs of rule options that match no key: `untranslated` keys, `hand-formatted-value` and
+   * `cjk-latin-spacing` ignore.
+   */
   #reportStaleRuleEntries(): void {
-    const keys = this.#untranslated?.keys ?? [];
     const baseKeys = [...(this.#input.baseCatalog?.leaves.keys() ?? [])];
-    for (const pattern of keys) {
-      if (this.#untranslatedKeys?.used.has(pattern) === true) continue;
-      const test = keyPatterns([pattern]);
-      if (baseKeys.some((key) => test.matches(key) !== undefined)) continue;
-      this.#stale(
-        `The "keys" entry "${pattern}" of rule "untranslated" matches no key: remove it.`,
-      );
+    const lists = [
+      ["keys", "untranslated", this.#untranslated?.keys, this.#untranslatedKeys],
+      ["ignore", "hand-formatted-value", this.#handFormatted?.ignore, this.#handFormattedIgnore],
+      ["ignore", "cjk-latin-spacing", this.#spacing?.ignore, this.#spacingIgnore],
+    ] as const;
+    for (const [option, rule, patterns, seen] of lists) {
+      for (const pattern of patterns ?? []) {
+        if (seen?.used.has(pattern) === true) continue;
+        const test = keyPatterns([pattern]);
+        if (baseKeys.some((key) => test.matches(key) !== undefined)) continue;
+        this.#stale(
+          `The "${option}" entry "${pattern}" of rule "${rule}" matches no key: remove it.`,
+        );
+      }
+    }
+  }
+
+  /** Custom rule `allow` key globs that let no finding through. */
+  #reportStaleAllowEntries(): void {
+    for (const prepared of this.#customRules) {
+      // A rule that stopped did not read every message: its entries are not judged.
+      if (prepared.stopped) continue;
+      for (const { globs } of prepared.allow) {
+        for (const { glob, used } of globs) {
+          if (used) continue;
+          this.#stale(
+            `The "allow" entry "${glob}" of rule "${prepared.rule.id}" lets no finding through: remove it.`,
+          );
+        }
+      }
     }
   }
 

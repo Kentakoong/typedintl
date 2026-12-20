@@ -139,7 +139,7 @@ const WORD_BEFORE_RE = /(?![ºª])\p{L}[ \u00A0]?$/u;
 
 /**
  * Words after a number that are no counted noun: units (`{size} MB`), and words that qualify the
- * number or the list (`{n} more`, `{n} or less`, `{n} done`).
+ * number or the list (`{n} more`, `{n} or less`, `{n} in stock`, `{n} new`).
  */
 const NOT_A_NOUN = new Set([
   // Time units: hand-formatted-value reports them (format them as units).
@@ -148,8 +148,15 @@ const NOT_A_NOUN = new Set([
   "hrs",
   "min",
   "mins",
+  "minute",
+  "minutes",
+  "hour",
+  "hours",
   "sec",
   "secs",
+  "second",
+  "seconds",
+  "percent",
   "mb",
   "kb",
   "gb",
@@ -173,12 +180,41 @@ const NOT_A_NOUN = new Set([
   "of",
   "and",
   "to",
+  "in",
+  "on",
+  "at",
+  "per",
+  "out",
+  "left",
   "found",
   "done",
   "failed",
   "active",
   "off",
+  "new",
+  "unread",
+  "open",
+  "complete",
+  "incomplete",
+  "unpaid",
+  "overdue",
+  "due",
+  "total",
+  "online",
+  "offline",
+  "available",
+  "remaining",
 ]);
+
+/**
+ * An English participle (`selected`, `trialing`, `outdated`): it says what the counted things
+ * are, so it takes no plural. Read in English only: Dutch and Swedish nouns end in `-ing` too.
+ */
+const PARTICIPLE_RE = /^[a-z]{3,}(?:ed|ing)$/u;
+
+/** Whether `word`, after a number in `locale`, is an English participle rather than a noun. */
+export const isParticipleAfter = (locale: string, word: string): boolean =>
+  languageOf(locale) === "en" && PARTICIPLE_RE.test(word);
 
 /** Parts that print a value, so a word between two of them is a joiner (`{n} of {total}`). */
 const isValuePart = (part: IRPart | undefined): boolean =>
@@ -192,15 +228,16 @@ interface WalkOptions {
   readonly inPlural: boolean;
 }
 
-function wordAfter(parts: readonly IRPart[], index: number): boolean {
+/** The counted word right after the value, if there is one. */
+function wordAfter(parts: readonly IRPart[], index: number): string | undefined {
   const next = parts[index + 1];
-  if (next?.type !== "text") return false;
+  if (next?.type !== "text") return undefined;
   const word = WORD_AFTER_RE.exec(next.value);
-  if (word === null) return false;
-  if (NOT_A_NOUN.has((word[1] ?? "").toLowerCase())) return false;
+  const text = word?.[1];
+  if (word === null || text === undefined || NOT_A_NOUN.has(text.toLowerCase())) return undefined;
   // "{n} of {total}": a word with a value right behind it is a joiner, not a counted noun.
   const rest = next.value.slice(word[0].length);
-  return !(/^[ \u00A0]*$/u.test(rest) && isValuePart(parts[index + 2]));
+  return /^[ \u00A0]*$/u.test(rest) && isValuePart(parts[index + 2]) ? undefined : text;
 }
 
 function wordBefore(parts: readonly IRPart[], index: number): boolean {
@@ -208,7 +245,13 @@ function wordBefore(parts: readonly IRPart[], index: number): boolean {
   return prev?.type === "text" && WORD_BEFORE_RE.test(prev.value);
 }
 
-function collectBesideWord(parts: readonly IRPart[], opts: WalkOptions, out: Set<string>): void {
+/** A plain value beside a word: its name, and the word after it (`""` for a word before it). */
+export interface BareCount {
+  readonly name: string;
+  readonly word: string;
+}
+
+function collectBesideWord(parts: readonly IRPart[], opts: WalkOptions, out: BareCount[]): void {
   parts.forEach((part, index) => {
     if (part.type === "match") {
       if (part.kind === "select" || opts.inPlural) {
@@ -224,7 +267,9 @@ function collectBesideWord(parts: readonly IRPart[], opts: WalkOptions, out: Set
       part.type === "var" ||
       (part.type === "format" && part.kind === "number" && (part.style ?? "") === "");
     if (!plainNumber) return;
-    if (wordAfter(parts, index) || (opts.before && wordBefore(parts, index))) out.add(part.name);
+    const after = wordAfter(parts, index);
+    if (after !== undefined) out.push({ name: part.name, word: after });
+    else if (opts.before && wordBefore(parts, index)) out.push({ name: part.name, word: "" });
   });
 }
 
@@ -243,23 +288,27 @@ function pluralNamesIn(parts: readonly IRPart[], out: Set<string>): void {
  * qualifiers of `NOT_A_NOUN`. A word after a `:` or `,` is a label, not beside the value.
  */
 export function plainArgsBesideWord(parts: readonly IRPart[]): ReadonlySet<string> {
-  const out = new Set<string>();
+  const out: BareCount[] = [];
   collectBesideWord(parts, { before: true, inPlural: true }, out);
-  return out;
+  return new Set(out.map(({ name }) => name));
 }
 
 /**
- * Names of count-like arguments (`count`, `max`, `min`, `total`, `n`, `num`, `fooCount`) a
- * message prints as a plain number with a word right after them (`{count} items`, `Up to {max}
- * characters`). Not read: the word before a number (`Page {n}`), plural and selectordinal
+ * Count-like arguments (`count`, `max`, `min`, `total`, `n`, `num`, `fooCount`) a message prints
+ * as a plain number with a word right after them (`{count} items`, `Up to {max} characters`),
+ * each with that word. Not read: the word before a number (`Page {n}`), plural and selectordinal
  * branches, and an argument that has a `plural` or `selectordinal` anywhere in the message.
  */
-export function bareCountArgs(parts: readonly IRPart[]): readonly string[] {
-  const found = new Set<string>();
+export function bareCountArgs(parts: readonly IRPart[]): readonly BareCount[] {
+  const found: BareCount[] = [];
   collectBesideWord(parts, { before: false, inPlural: false }, found);
-  const names = [...found].filter((name) => COUNT_NAME_RE.test(name));
-  if (names.length === 0) return [];
+  const counts = found.filter(({ name }) => COUNT_NAME_RE.test(name));
+  if (counts.length === 0) return [];
   const plural = new Set<string>();
   pluralNamesIn(parts, plural);
-  return names.filter((name) => !plural.has(name));
+  return counts.filter(({ name }) => !plural.has(name));
 }
+
+/** The names of `counts` read as counted nouns in `locale` (English participles left out). */
+export const countedNames = (counts: readonly BareCount[], locale: string): Set<string> =>
+  new Set(counts.filter(({ word }) => !isParticipleAfter(locale, word)).map(({ name }) => name));

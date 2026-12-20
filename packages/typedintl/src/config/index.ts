@@ -104,6 +104,14 @@ export interface CjkLatinSpacingOptions {
   readonly locales?: readonly string[] | undefined;
   /** Substrings that are never reported (`"Wi-Fi接続"`, a fixed term). */
   readonly allow?: readonly string[] | undefined;
+  /**
+   * Arguments whose value is always a Latin word (a product name, a code, an address:
+   * `"appName"`, `"currency"`, `"url"`): spaced like a Latin word, so under `"words"` they take
+   * a space (`{appName} の`) where other arguments take none.
+   */
+  readonly latinArgs?: readonly string[] | undefined;
+  /** Key globs never reported (`"legal.terms.*"`); each must match a key, or `stale-config-entry` reports it. */
+  readonly ignore?: readonly string[] | undefined;
 }
 
 /** A spacing style of `cjk-latin-spacing`. */
@@ -117,6 +125,23 @@ export interface KeyCaseOptions {
   readonly ignore?: readonly string[] | undefined;
 }
 
+/** Options of `hand-formatted-value`. */
+export interface HandFormattedValueOptions {
+  /**
+   * Locales read, by language (`"th"` covers `th-TH`). A translation usually copies its default
+   * message, so only the default locale is read unless a language with patterns of its own is
+   * listed. @default [the default locale]
+   */
+  readonly locales?: readonly string[] | undefined;
+  /**
+   * Also report a unit or a relative time a plural branch spells out (`# minutes`, `# days ago`),
+   * for a project that passes every duration and relative time formatted. @default false
+   */
+  readonly pluralUnits?: boolean | undefined;
+  /** Key globs never reported; each must match a key, or `stale-config-entry` reports it. */
+  readonly ignore?: readonly string[] | undefined;
+}
+
 /** Options of `namespace-size`. */
 export interface NamespaceSizeOptions {
   /** Most messages a namespace (or, without namespaces, a catalog file) may hold. @default 300 */
@@ -126,6 +151,7 @@ export interface NamespaceSizeOptions {
 /** The options a built-in rule takes, as the second item of its `rules` entry. */
 export interface CheckRuleOptions {
   readonly untranslated: UntranslatedOptions;
+  readonly "hand-formatted-value": HandFormattedValueOptions;
   readonly "cjk-latin-spacing": CjkLatinSpacingOptions;
   readonly "key-case": KeyCaseOptions;
   readonly "namespace-size": NamespaceSizeOptions;
@@ -191,6 +217,25 @@ export interface CheckMessage {
 export interface CheckFinding {
   readonly message: string;
   readonly severity?: "error" | "warning" | "info" | undefined;
+  /** What the finding is about (`"Stripe"`): an `allow` entry with `matches` allows only these. */
+  readonly match?: string | undefined;
+}
+
+/**
+ * One entry of a custom rule's `allow` list: findings it lets through, and why. An entry whose key
+ * glob lets no finding through any more is reported by `stale-config-entry`, so the list never
+ * outlives the copy.
+ */
+export interface CustomRuleAllowance {
+  /**
+   * Keys the entry allows findings at, as `ignoreUnused` reads them: an exact key, a prefix ending
+   * in `.` or `*`, or a glob.
+   */
+  readonly keys: readonly string[];
+  /** The finding `match`es it allows (`["Stripe"]`); without it, every finding at those keys. */
+  readonly matches?: readonly string[] | undefined;
+  /** Why these findings are right; required. */
+  readonly reason: string;
 }
 
 /** What a custom rule's `check` returns: no finding, one, or several. */
@@ -231,6 +276,8 @@ export interface CustomCheckRule {
   readonly severity?: "error" | "warning" | "info" | undefined;
   /** Locales checked, by language (`"de"` covers `de-AT`); default every locale. */
   readonly locales?: readonly string[] | undefined;
+  /** Findings let through, each with its keys and reason (see {@link CustomRuleAllowance}). */
+  readonly allow?: readonly CustomRuleAllowance[] | undefined;
   /**
    * Reads one message and returns its findings, synchronously. A rule that throws is reported
    * once, at the first message it threw on, and does not run again in that check.

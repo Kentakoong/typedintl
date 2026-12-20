@@ -351,6 +351,78 @@ describe("count-without-plural", () => {
     const result = await run({ en: { k: "{count} items" } }, ["k"], { syntax: "simple" });
     expect(sites(result, "count-without-plural")).toEqual([]);
   });
+
+  // A real app's catalogs with the rule on: the words after a count that never inflect.
+  it("skips English participles, adjectives, prepositions and percent after a count", async () => {
+    const messages = [
+      "{count} outdated",
+      "{count} missing",
+      "{count} trialing",
+      "{count} unpaid",
+      "{count} paused",
+      "{count} in stock",
+      "{count} new",
+      "{max, number} selected, the most one change gives",
+      "{count, number} skipped: {reason}",
+      "{done} of {total} uploaded",
+      "{completed} of {total} complete",
+      "from {min, number} to {max, number} percent",
+      "drafts up to {max, number} at a time",
+      "{count} minutes",
+    ];
+    const found = await Promise.all(messages.map((message) => bare(message, ["en"])));
+    expect(found).toEqual(messages.map(() => []));
+    // A counted noun still is one, as the app's own character-count test reads it.
+    const nouns = [
+      "Use {max} characters or fewer.",
+      "Use {max, number} characters or fewer.",
+      "Add up to {max, number} tax IDs.",
+      "Your access to {count} courses ends soon",
+    ];
+    const counted = await Promise.all(nouns.map((message) => bare(message, ["en"])));
+    expect(counted).toEqual(nouns.map(() => ["en:k"]));
+    expect(
+      await bare(
+        "{max, plural, one {Use # character or fewer.} other {Use # characters or fewer.}}",
+        ["en"],
+      ),
+    ).toEqual([]);
+  });
+
+  it("reads -ed and -ing as a participle in English only", async () => {
+    const dutch = await run({ nl: { k: "{count} bestelling" } }, ["k"], {
+      ...ON,
+      defaultLocale: "nl",
+    });
+    expect(sites(dutch, "count-without-plural")).toEqual(["nl:k"]);
+  });
+
+  it("reports a translation only where its default message prints a counted noun", async () => {
+    const run3 = async (en: string, de: string, fr: string): Promise<string[]> =>
+      sites(
+        await run({ en: { k: en }, de: { k: de }, fr: { k: fr } }, ["k"], ON),
+        "count-without-plural",
+      );
+    expect(await run3("{count} selected", "{count} ausgewählt", "{count} sélectionnés")).toEqual(
+      [],
+    );
+    expect(
+      await run3(
+        "Enter {min, number} or more.",
+        "Geben Sie {min, number} oder mehr ein.",
+        "Saisissez {min, number} ou plus.",
+      ),
+    ).toEqual([]);
+    expect(await run3("Files: {count}", "{count} Dateien", "{count} fichiers")).toEqual([]);
+    expect(await run3("{count} files", "{count} Dateien", "{count} fichiers")).toEqual([
+      "de:k",
+      "en:k",
+      "fr:k",
+    ]);
+    // With no default message to follow, a translation is read on its own.
+    const alone = await run({ en: { other: "x" }, de: { k: "{count} Dateien" } }, ["k"], ON);
+    expect(sites(alone, "count-without-plural")).toEqual(["de:k"]);
+  });
 });
 
 const parity = async (en: string, translation: string, locales = LOCALES): Promise<string[]> => {

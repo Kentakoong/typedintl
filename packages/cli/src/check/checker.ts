@@ -36,10 +36,12 @@ import {
 } from "./error-rules.js";
 import {
   bareCountArgs,
+  countedNames,
   coveredByExactCases,
   localePluralCategories,
   singularAfterNumbers,
   plainArgsBesideWord,
+  type BareCount,
 } from "./plural-categories.js";
 import {
   loadProjectInputs,
@@ -76,7 +78,7 @@ interface ParsedMessageMeta {
   readonly tags: ReadonlySet<string>;
   readonly pluralCases: readonly PluralNode[];
   /** Arguments printed as a plain number beside a word, with no plural (ICU messages only). */
-  readonly bareCounts?: readonly string[] | undefined;
+  readonly bareCounts?: readonly BareCount[] | undefined;
   /** Arguments printed as a plain value next to a word (ICU messages only). */
   readonly besideWord?: ReadonlySet<string> | undefined;
   /** The parsed message (ICU messages only). */
@@ -829,21 +831,40 @@ function analyzeIcuLeaf(
 }
 
 /**
+ * The counts a message of `locale` prints bare beside a noun. A translation follows its default
+ * message (`base`): an argument the default pluralises is `plural-parity`'s, and a count that
+ * reads as no noun there (`{count} selected`) is no noun in the translation either.
+ */
+function bareCountNames(
+  meta: ParsedMessageMeta,
+  locale: string,
+  base: ParsedMessageMeta | undefined,
+  defaultLocale: string,
+): string[] {
+  const names = [...countedNames(meta.bareCounts ?? [], locale)];
+  if (base === undefined) return names;
+  const pluralised = new Set(base.pluralCases.map((node) => node.name));
+  const counted = countedNames(base.bareCounts ?? [], defaultLocale);
+  return names.filter((name) => !pluralised.has(name) && counted.has(name));
+}
+
+/**
  * `count-without-plural`: a count printed as a plain number in a locale with several categories.
- * Off unless configured. An argument the default locale pluralises is `plural-parity`'s.
+ * Off unless configured.
  */
 function checkBareCounts(
   ctx: CheckContext,
   parsedByLocale: ReadonlyMap<string, ReadonlyMap<string, ParsedMessageMeta>>,
 ): void {
   if (isRuleOff(ctx.config, "count-without-plural", "off")) return;
-  const base = parsedByLocale.get(ctx.config.defaultLocale);
+  const { defaultLocale } = ctx.config;
+  const base = parsedByLocale.get(defaultLocale);
   for (const locale of ctx.locales) {
     const info = localePluralCategories(locale, "cardinal");
     if (!info.known || info.categories.length < 2 || singularAfterNumbers(locale)) continue;
     for (const [key, meta] of parsedByLocale.get(locale) ?? []) {
-      const pluralised = new Set(base?.get(key)?.pluralCases.map((node) => node.name));
-      const names = (meta.bareCounts ?? []).filter((name) => !pluralised.has(name));
+      const baseMeta = locale === defaultLocale ? undefined : base?.get(key);
+      const names = bareCountNames(meta, locale, baseMeta, defaultLocale);
       const leaf = ctx.catalogs.get(locale)?.leaves.get(key);
       if (names.length === 0 || leaf === undefined) continue;
       ctx.emit("count-without-plural", "off", {
