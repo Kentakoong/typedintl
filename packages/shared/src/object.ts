@@ -201,3 +201,22 @@ export function mergeObj(
 export const UNCHECKED_PARAMS: unique symbol = /* @__PURE__ */ Symbol.for(
   "typedintl.uncheckedParams",
 );
+
+/** How many {@link quietly} calls are running: renders checking a message report nothing. */
+let quiet = 0;
+
+/** Whether a {@link quietly} call is running. */
+export const isQuiet = (): boolean => quiet > 0;
+
+/**
+ * Runs `run` (synchronous) with `t()` reporting no misses: the error client renders a message
+ * several times to tell what it depends on, and only the render it keeps may report.
+ */
+export function quietly<TResult>(run: () => TResult): TResult {
+  quiet++;
+  try {
+    return run();
+  } finally {
+    quiet--;
+  }
+}

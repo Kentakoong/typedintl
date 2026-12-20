@@ -15,6 +15,8 @@ export {
   str,
   toFiniteNumber,
   UNCHECKED_PARAMS,
+  isQuiet,
+  quietly,
 } from "./object.js";
 export {
   formatPath,

@@ -1,4 +1,4 @@
-import { isObj } from "@typedintl/shared";
+import { isObj, own } from "@typedintl/shared";
 import { bytes, currencyName, duration, formatDateTime, money, plainDate } from "../formatters.js";
 import { matchesParam } from "./decode.js";
 import type {
@@ -215,8 +215,8 @@ const FIXED: ReadonlySet<string> = /* @__PURE__ */ new Set([
  * type when there is one (a list's joins its formatted items, in `formatList`).
  */
 function formatValue(def: ParamDef, value: unknown, state: State): unknown {
-  const own = def.type === "list" ? undefined : custom(state, def.type, value);
-  if (own !== undefined) return own;
+  const replaced = def.type === "list" ? undefined : custom(state, def.type, value);
+  if (replaced !== undefined) return replaced;
   return Object.hasOwn(FORMATTERS, def.type) ? FORMATTERS[def.type](def, value, state) : value;
 }
 
@@ -250,7 +250,7 @@ export function formatArgs(
   const absent = new Map<string, ParamDef>();
   const defs = def.params ?? {};
   for (const [name, paramDef] of Object.entries(defs)) {
-    const value = params?.[name];
+    const value = own(params, name);
     const count = name + COUNT_SUFFIX;
     const counted = paramDef.type === "list" && !Object.hasOwn(defs, count);
     if (value === undefined) {

@@ -2,6 +2,7 @@ import {
   DEFAULT_CACHE_SIZE,
   isFn,
   isObj,
+  isQuiet,
   isSafeKey,
   isSafeTree,
   mergeObj,
@@ -462,7 +463,7 @@ const createLookups = (deps: EngineDeps): Omit<Engine, "formatEntry"> => {
 
   const reportMissing = (key: string, detail?: Partial<MissingTranslationEvent>) => {
     const event: MissingTranslationEvent = { locale: getLocale(), key, ...detail };
-    onMissing?.(event);
+    if (!isQuiet()) onMissing?.(event);
     return event;
   };
 

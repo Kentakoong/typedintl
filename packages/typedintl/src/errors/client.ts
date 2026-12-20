@@ -1,4 +1,4 @@
-import { isFn, isObj, remapPath } from "@typedintl/shared";
+import { isFn, isObj, own, quietly, remapPath } from "@typedintl/shared";
 import type { ApiFieldErrorInput } from "../forms/types.js";
 import {
   codeDef,
@@ -140,7 +140,7 @@ function contextFor(env: Env): ContextArgs | undefined {
   const given: Record<string, unknown> = {};
   const invalid: string[] = [];
   for (const [name, def] of Object.entries(defs)) {
-    const value = values[name];
+    const value = own(values, name);
     if (value === undefined || !matchesParam(env.registry, def, value)) invalid.push(name);
     else if (!formatted.absent.has(name)) given[name] = formatted.args[name];
   }
@@ -172,7 +172,7 @@ function probeSets(
     [...defs].map(([name, def]) => {
       const set = probes(env, def);
       // With the current value too, a select case only it picks is seen.
-      return [name, current === undefined ? set : [current[name], ...set]];
+      return [name, current === undefined ? set : [own(current, name), ...set]];
     }),
   );
 }
@@ -201,18 +201,21 @@ function unprinted(
   };
   const absent = { ...values };
   for (const [name] of sets) delete absent[name];
-  const first = show(absent);
-  if (first === undefined) return undefined;
-  for (let index = 0; index < rounds; index++) {
-    const text = show({
-      ...values,
-      ...Object.fromEntries(
-        sets.map(([name, set]) => [name, set[Math.min(index, set.length - 1)]]),
-      ),
-    });
-    if (text !== first) return undefined;
-  }
-  return first;
+  // Probe renders are checks: they report nothing.
+  return quietly(() => {
+    const first = show(absent);
+    if (first === undefined) return undefined;
+    for (let index = 0; index < rounds; index++) {
+      const text = show({
+        ...values,
+        ...Object.fromEntries(
+          sets.map(([name, set]) => [name, set[Math.min(index, set.length - 1)]]),
+        ),
+      });
+      if (text !== first) return undefined;
+    }
+    return first;
+  });
 }
 
 /** What `key` renders with, or `undefined` when it prints an enum value without a label. */
@@ -263,7 +266,7 @@ function valueless(
 ): Map<string, ParamDef | undefined> {
   const unknown = new Map<string, ParamDef | undefined>();
   for (const [name, def] of params?.absent ?? []) {
-    if (values[name] === undefined) unknown.set(name, def);
+    if (own(values, name) === undefined) unknown.set(name, def);
   }
   for (const name of context?.missing ?? []) unknown.set(name, env.registry.context?.[name]);
   return unknown;
@@ -324,8 +327,8 @@ function contextUsed(
  */
 function enumLabel(env: Env, enumName: string, value: string): string | undefined {
   const base = `enums.${enumName}.`;
-  const own = find(env, base + value);
-  if (own !== undefined) return translate(env, own.key);
+  const named = find(env, base + value);
+  if (named !== undefined) return translate(env, named.key);
   const other = find(env, `${base}_other`);
   if (other !== undefined) return translate(env, other.key, { value });
   return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
@@ -601,13 +604,13 @@ function createTranslator(env: Env): Translator {
   const translator = (key: string, params?: Readonly<Record<string, unknown>>): string => {
     const code = codeFromKey(env, key);
     if (code === undefined) {
-      const own = params === undefined ? undefined : { ...params };
+      const given = params === undefined ? undefined : { ...params };
       // Error-namespace keys (a generic message from `toFormErrors`) get the context params too;
       // one that uses a context param the context lacks renders nothing, never a `{placeholder}`.
       const inErrors = env.namespaces.some((namespace) => key.startsWith(`${namespace}.`));
       return inErrors
-        ? (renderKey(env, key, own && { args: own }, contextFor(env))?.text ?? "")
-        : translate(env, key, own);
+        ? (renderKey(env, key, given && { args: given }, contextFor(env))?.text ?? "")
+        : translate(env, key, given);
     }
     const decoded = decodeCode(env, code, params);
     return renderMessage(env, { kind: decoded.kind, code, params: decoded.params });

@@ -1,4 +1,4 @@
-import { isObj, isSafeKey } from "@typedintl/shared";
+import { isObj, isSafeKey, own } from "@typedintl/shared";
 import type { CodeDef, ParamDef, ParamType, RegistryLike } from "./types.js";
 
 /** RFC 3339 UTC timestamp; the date part is checked by `isValidDate`. Hours 00-23, no leap second. */
@@ -175,7 +175,7 @@ export function decodeParams(
   const source = isObj(raw) ? raw : {};
   for (const [name, paramDef] of Object.entries(def.params ?? {})) {
     if (!isSafeKey(name)) continue;
-    const value = source[name];
+    const value = own(source, name);
     if (value === undefined || value === null) {
       if (!isOptionalParam(paramDef)) invalid.push(name);
       continue;

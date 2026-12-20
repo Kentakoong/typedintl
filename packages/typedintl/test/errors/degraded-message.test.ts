@@ -27,6 +27,12 @@ const registry = defineErrors({
     "room.date_fmt": { status: 409, params: { v: p.string() }, title: "Date room" },
     "room.cost": { status: 409, params: { n: p.number() }, title: "Cost room" },
     "room.mix": { status: 409, params: { note: p.string(), tag: p.string() } },
+    "room.proto": { status: 409, params: { toString: p.string() }, title: "Proto room" },
+    "room.proto_print": {
+      status: 409,
+      params: { valueOf: p.string() },
+      title: "Proto print room",
+    },
     "room.nomsg": { status: 409, params: { v: p.string() }, title: "No message" },
   },
 });
@@ -59,6 +65,8 @@ const catalog = errorMessages(
     date_fmt: { message: "On {v}.", title: "Date room" },
     cost: { message: "Cost {n, number}.", title: "Cost room" },
     mix: { message: "{tag, select, x {X} other {Fixed.}}" },
+    proto: { message: "{toString, select, a {A} other {Fixed.}}", title: "Proto room" },
+    proto_print: { message: "Room {valueOf}.", title: "Proto print room" },
     nomsg: { message: "Has {v}.", title: "No message" },
   },
   enums: { size: { small: "small", large: "large" } },
@@ -76,9 +84,12 @@ const loose = {
   room: { ...catalog.room, date_fmt: { message: "On {v, date, short}.", title: "Date room" } },
 };
 
-function setup() {
+function setup(misses: unknown[] = []) {
   const issues: ErrorClientIssue[] = [];
   const intl = createIntl({
+    onMissing: (event) => {
+      misses.push(event);
+    },
     defaultLocale: "en",
     locales: { en: { errors: loose as never } },
     syntax: icuSyntax,
@@ -217,5 +228,23 @@ describe("degraded problems render their own message", () => {
     expect(issues).toContainEqual(
       expect.objectContaining({ kind: "missing-message", code: "room.nomsg" }),
     );
+  });
+
+  it("treats a missing param named like an Object.prototype member as missing", () => {
+    const { errors } = setup();
+    expect(errors.message(errors.from({ code: "room.proto", status: 409 }))).toBe("Fixed.");
+    expect(errors.message(errors.from({ code: "room.proto_print", status: 409 }))).toBe(
+      "Proto print room",
+    );
+  });
+
+  it("reports nothing for its probe renders", () => {
+    const misses: unknown[] = [];
+    const { errors } = setup(misses);
+    for (const code of ["room.print", "room.fixed", "room.flag", "room.cost", "room.date_fmt"]) {
+      errors.message(errors.from({ code, status: 409 }));
+      errors.present(errors.from({ code, status: 409 }));
+    }
+    expect(misses).toEqual([]);
   });
 });

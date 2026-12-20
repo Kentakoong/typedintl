@@ -63,7 +63,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4583 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4704 B + 1%.
     // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 5296 B + 1%.
-    maxGzipBytes: 5350,
+    // +~15 B: probe renders of the error client report nothing (a shared `quietly` guard on `onMissing`). Measured 5363 B + 1%.
+    maxGzipBytes: 5420,
   },
   {
     name: "typedintl (defineI18n)",
@@ -309,7 +310,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4799 B + 1%.
     // 0.6.0, +~480 B: the miss recorder under `createTestIntl` (`strict`, `verify()`, typed events, `MissError`). Measured 5372 B + 1%.
     // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 5958 B + 1%.
-    maxGzipBytes: 6020,
+    // +~5 B: the quiet guard on `onMissing` (see createIntl). Measured 6022 B + 1%.
+    maxGzipBytes: 6085,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -533,7 +535,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~130 B: a formatter's `null` hides only that param, unknown time zones, wider context probes.
     // -~45 B: an unknown time zone is retried without it, instead of a cache of known zones.
     // +~45 B: a degraded problem's own message, and a render without the probed params (measured 19182 B).
-    maxGzipBytes: 19215,
+    // +~35 B: probe renders report nothing, and params named like `Object.prototype` members count as missing. Measured 19217 B.
+    maxGzipBytes: 19255,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -567,7 +570,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // and `contextUsed` probes a number's `=0` case and the current value's select case.
     // -~40 B: an unknown time zone is retried without it, instead of a cache of known zones.
     // +~45 B: a degraded problem's own message, and a render without the probed params (measured 7849 B).
-    maxGzipBytes: 7880,
+    // +~10 B: same (see core/errors). Measured 7890 B.
+    maxGzipBytes: 7925,
   },
   {
     name: "typedintl/errors (contract)",
@@ -745,7 +749,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~105 B: per-param `null` from a formatter, unknown time zones, wider probes (see client).
     // -~45 B: unknown time zones retried without the zone (see the client budget).
     // +~40 B: a degraded problem's own message, and a render without the probed params (see client).
-    maxGzipBytes: 7920,
+    // +~15 B: same. Measured 7934 B.
+    maxGzipBytes: 7970,
   },
 ];
 
