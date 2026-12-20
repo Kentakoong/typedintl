@@ -1,0 +1,9 @@
+{
+  "title": "Paiement",
+  "total": "Total : {amount}",
+  "items_one": "{count} article",
+  "items_other": "{count} articles",
+  "payment": {
+    "card": { "label": "Numéro de carte", "expired": "Expirée il y a {days} jours" }
+  }
+}

@@ -154,6 +154,22 @@ In development, typedintl also warns once per message about:
 - a key the locale lacks, which makes the browser download a fallback locale's whole namespace (translate it, or set `preloadFallbacks`);
 - `i18n.preload(locale)` under `namespaces()` without `{ namespaces }`, which loads nothing.
 
+Build scripts and test helpers that need one locale's words of a namespace read them from the files, with no parser: the main language is `defaultWords(checkout)`, and any other language's file default-exports its words as a plain object, so `import()` returns them. Plain Node 24 runs the `.ts` file as it is (the type-only imports are erased); a JSON file needs the import attribute.
+
+```ts nocheck
+// scripts/export-words.ts: node scripts/export-words.ts
+import { defaultWords } from "@typedintl/core";
+import checkout from "#locales/checkout";
+
+const en = defaultWords(checkout); // the main language: { title: "Checkout", ... }
+const { default: th } = await import("../src/locales/th/checkout.ts"); // another language's words
+const { default: de } = await import("../src/locales/de/checkout.json", {
+  with: { type: "json" },
+});
+```
+
+A file holds only its own words: a key it leaves out, and a language with no file (that `import()` rejects), are the parent's or the main language's, so merge them in the script where that matters. There is no helper for this on purpose: the file's default export is the documented shape of a language file, and a function that found the file would have to know where each app keeps them.
+
 In tests, `createTranslationMock({ namespace: checkout })`, `t.scope(checkout, "payment.card")` on a mock, and `createUseTranslationsMock()` with `useTranslations(checkout)` or `useTranslations(checkout, "payment.card")` accept namespace imports. The mock echoes keys relative to the namespace, or relative to the subtree when one is given (`useTranslations(checkout, "payment.card")("expired")` reads `expired`), and looks fixture `messages` up by that same path; a string scope, `t.scope("payment")`, keeps its prefix. With `{ intl }` it answers with the real messages. `createUseLocaleMock("en")` stands in for `useLocale`. Two limits of the types: where nothing names the locales (the unbound hook, or a mock stored first), an app that does not augment `Register` writes `createUseLocaleMock<Locale>("en")` to have the locale checked, and on TypeScript 5.9 and earlier `createUseTranslationsMock` in a `vi.mock` factory needs its type argument (`createUseTranslationsMock<typeof useTranslations>()`) or `{ intl }`. `createTypedTranslationMock<typeof checkout>()` is typed by the namespace's words. `echoNamespaces()` from `@typedintl/core/testing` is a `namespaces()` source whose messages are their own dotted paths, for a real `defineI18n` instance that renders keys. `formErrors(checkout, "payment.errors")` from `@typedintl/core/forms` encodes error codes relative to that subtree, for the translator `useTranslations(checkout, "payment.errors")` returns.
 
 A test that changes the mocked locale while it runs reads it in a getter:
