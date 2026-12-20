@@ -35,6 +35,7 @@ declare const __TYPEDINTL_DEV__: boolean | undefined;
 
 type Catalog = Record<string, unknown>;
 type Params = Record<string, unknown> | undefined;
+type CheckOptions = Parameters<typeof createCheckedFormat>[0];
 /** Shape a lookup must find: `t()` wants a string, `t.list()` an array, `t.map()` an object. */
 type Expect = (value: unknown) => boolean;
 
@@ -252,11 +253,12 @@ function contain<TResult>(
   };
 }
 
-/** An instance's `missing`: a function contained (see `contain`), else the option or the default. */
-function missingBehavior(missing: MissingBehavior | undefined): MissingBehavior {
-  return typeof missing === "function"
-    ? contain(missing, "missing")
-    : (missing ?? defaultMissing());
+/**
+ * An instance's `missing`: a function contained (see `contain`), else the option; `undefined` for
+ * the default, read at the first miss (reading `process.env` costs ~0.2 µs in Node).
+ */
+function missingBehavior(missing: MissingBehavior | undefined): MissingBehavior | undefined {
+  return typeof missing === "function" ? contain(missing, "missing") : missing;
 }
 
 /**
@@ -307,11 +309,12 @@ interface EngineDeps {
   readonly getLocale: () => string;
   readonly chainFor: (locale: string) => readonly string[];
   readonly onMissing: ((event: MissingTranslationEvent) => void) | undefined;
-  readonly missing: MissingBehavior;
+  /** `undefined`: the default (see `defaultMissing`). */
+  readonly missing: MissingBehavior | undefined;
   /** Passed to the adapter's `format`; one object per view, so formatting allocates nothing. */
   readonly context: FormatContext | undefined;
-  /** `strictParams`; set only outside production (production builds never read it). */
-  readonly strictParams?: StrictParams | undefined;
+  /** The param check, with the `strictParams` option; set only outside production. */
+  readonly checked?: ((options: Omit<CheckOptions, "strict">) => TryFormat) | undefined;
 }
 
 /**
@@ -358,24 +361,20 @@ function createTryFormat(
 }
 
 /**
- * An engine's `tryFormat`, checking params outside production. The guard
- * is inline, so production builds fold it and drop the check with its module; every guard of the
- * check has this form:
+ * An engine's `tryFormat`, checking params outside production: `deps.checked` is the check, set
+ * by {@link withParamCheck} (once per instance: reading `process.env` costs ~0.2 µs in Node, a
+ * read per view made a third of `createIntl`). Its guard is inline, so production builds fold it
+ * and drop the check with its module; every guard of the check has this form:
  * - `__TYPEDINTL_DEV__` is the Vite plugin's mark of a dev server, whose browser code reads
  *   `process.env.NODE_ENV` (replaced) with no `process`.
  * - Deno runs as production: its `process.env` throws without `--allow-env`. No `try`: Rollup
  *   (Vite 7 and older) keeps all code inside one, so the check would ship.
  */
 function createFormats(deps: EngineDeps, reportMissing: ReportMissing): TryFormat {
-  const { syntax, context, onMissing } = deps;
-  if (
-    ((typeof process === "object" && typeof Deno !== "object") ||
-      typeof __TYPEDINTL_DEV__ === "boolean") &&
-    process.env.NODE_ENV !== "production"
-  ) {
-    return createCheckedFormat({
+  const { syntax, context, onMissing, checked } = deps;
+  if (checked !== undefined) {
+    return checked({
       syntax,
-      strict: deps.strictParams ?? "warn",
       report: reportMissing,
       reportsEvents: onMissing !== undefined,
       make: (report) => createTryFormat(syntax, context, report),
@@ -440,7 +439,8 @@ const createEngine = (deps: EngineDeps): Engine => {
 };
 
 const createLookups = (deps: EngineDeps): Omit<Engine, "formatEntry"> => {
-  const { catalogs, syntax, getLocale, chainFor, onMissing, missing } = deps;
+  const { catalogs, syntax, getLocale, chainFor, onMissing } = deps;
+  let { missing } = deps;
 
   const reportMissing = (key: string, detail?: Partial<MissingTranslationEvent>) => {
     const event: MissingTranslationEvent = { locale: getLocale(), key, ...detail };
@@ -479,6 +479,7 @@ const createLookups = (deps: EngineDeps): Omit<Engine, "formatEntry"> => {
     isStr(valueIn(locale, key, params, false));
 
   const missingValue = (key: string): string => {
+    missing ??= defaultMissing();
     if (silent) return missing === "empty" ? "" : key;
     return resolveMissing(missing, reportMissing(key));
   };
@@ -948,14 +949,17 @@ function createView<TLocale extends string>(
     subscribe: deps.subscribe,
   };
   // Non-enumerable internal hooks: the `onMissing` reporter for `@typedintl/core/errors`, `pin` and
-  // `withTimeZone`.
-  return Object.defineProperties(instance, {
-    [REPORT_MISSING]: { value: engine.reportMissing },
-    [PIN_LOCALE]: { value: pin },
-    [WITH_TIME_ZONE]: { value: withTimeZone },
-    [NAMESPACE_KEY]: { value: deps.keyOfNamespace },
-  });
+  // `withTimeZone`. One `defineProperty` each: `defineProperties` takes V8 about twice as long,
+  // a third of `createIntl`.
+  hide(instance, REPORT_MISSING, engine.reportMissing);
+  hide(instance, PIN_LOCALE, pin);
+  hide(instance, WITH_TIME_ZONE, withTimeZone);
+  return hide(instance, NAMESPACE_KEY, deps.keyOfNamespace);
 }
+
+/** `target` with a non-enumerable, read-only `key`. */
+const hide = <TTarget extends object>(target: TTarget, key: symbol, value: unknown): TTarget =>
+  Object.defineProperty(target, key, { value });
 
 /** `viewOf` over `deps`: one view per pinned locale and time zone, created on first use. */
 function createViewCache<TLocale extends string>(
@@ -1043,10 +1047,10 @@ export function createIntl<
 }
 
 /**
- * `deps` with the param check's option, only outside production: production builds carry no
- * trace of it (the guard of `createFormats`).
+ * `deps` with the param check and its option, only outside production: production builds carry
+ * no trace of them (see `createFormats`).
  */
-function withStrictParams<TDeps extends object>(
+function withParamCheck<TDeps extends object>(
   deps: TDeps,
   options: { readonly strictParams?: StrictParams | undefined },
 ): TDeps {
@@ -1055,7 +1059,10 @@ function withStrictParams<TDeps extends object>(
       typeof __TYPEDINTL_DEV__ === "boolean") &&
     process.env.NODE_ENV !== "production"
   ) {
-    Object.assign(deps, { strictParams: options.strictParams });
+    Object.assign(deps, {
+      checked: (check: Omit<CheckOptions, "strict">) =>
+        createCheckedFormat({ ...check, strict: options.strictParams ?? "warn" }),
+    });
   }
   return deps;
 }
@@ -1133,7 +1140,7 @@ export function createIntlWith<
 
   const keyOfNamespace = createNamespaceKeyOf(catalogs, done, locales, defaultLocale);
 
-  const engine: ViewDeps<TLocale>["engine"] = withStrictParams(
+  const engine: ViewDeps<TLocale>["engine"] = withParamCheck(
     { catalogs, syntax, chainFor, onMissing, missing },
     options,
   );
