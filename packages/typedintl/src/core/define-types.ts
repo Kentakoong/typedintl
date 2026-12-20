@@ -178,6 +178,28 @@ export interface PersistOptions {
   readonly key?: string | undefined;
   /** Cookie lifetime in seconds (cookie storage only). @default 31536000 (one year) */
   readonly maxAge?: number | undefined;
+  /**
+   * Cookie `Domain`, e.g. `".example.com"` to share the choice with subdomains (cookie storage
+   * only). Use the server's value, so both write the same cookie.
+   * @default undefined (this host only)
+   */
+  readonly domain?: string | undefined;
+  /** Cookie `Path` (cookie storage only). @default "/" */
+  readonly path?: string | undefined;
+  /** Add the cookie's `Secure` attribute (cookie storage only). @default false */
+  readonly secure?: boolean | undefined;
+  /**
+   * Cookie `SameSite` attribute (cookie storage only); `"None"` needs `secure`.
+   * @default "Lax"
+   */
+  readonly sameSite?: "Lax" | "Strict" | "None" | undefined;
+  /**
+   * Apply a locale change made in another tab of the site to this one: every change after
+   * `ready()` is announced over a `BroadcastChannel`, and the other tabs that called `ready()`
+   * switch to it (loading its words). Nothing happens where `BroadcastChannel` is missing.
+   * @default false
+   */
+  readonly sync?: boolean | undefined;
 }
 
 /** `"localStorage"`, `"cookie"`, options, or `false` to keep the choice in memory only. */

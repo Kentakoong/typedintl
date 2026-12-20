@@ -40,11 +40,14 @@ const createStore = (persist: PersistOption | undefined): LocaleStore | undefine
   const options = typeof persist === "object" ? persist : { storage: persist };
   const key = options.key ?? "locale";
   if (options.storage === "cookie") {
-    const maxAge = Math.trunc(options.maxAge ?? ONE_YEAR);
+    const { domain, secure, sameSite = "Lax", path = "/" } = options;
+    const attributes = `; path=${path}; max-age=${Math.trunc(options.maxAge ?? ONE_YEAR)}${
+      domain === undefined ? "" : `; domain=${domain}`
+    }${secure === true ? "; secure" : ""}; samesite=${sameSite}`;
     return {
       read: guarded(() => readCookie(key)),
       write: guarded((locale: string) => {
-        document.cookie = `${key}=${encodeURIComponent(locale)}; path=/; max-age=${maxAge}; samesite=lax`;
+        document.cookie = `${key}=${encodeURIComponent(locale)}${attributes}`;
       }),
     };
   }
@@ -148,7 +151,9 @@ const reportLoadError: LoadErrorHandler = (error, { locale }) => {
 
 /**
  * `ready()`: pick the initial locale (stored, else `navigator.languages`, else default) and
- * activate it, then persist it and sync `<html lang>` on every locale change. When the initial
+ * activate it, then persist it and sync `<html lang>` on every locale change. With
+ * `persist: { sync: true }`, every change is announced to the site's other tabs
+ * (`BroadcastChannel`), which switch to it. When the initial
  * locale fails to load, the failure is reported, the active (default) locale stays, the promise
  * still resolves, and the next call tries again.
  */
@@ -159,12 +164,39 @@ export function createReady(
 ): () => Promise<void> {
   let started: Promise<void> | undefined;
   let store: LocaleStore | undefined;
+  let channel: BroadcastChannel | undefined;
   let synced: string | undefined;
+  let following = false;
   const sync = (locale: string): void => {
-    if (locale === synced) return;
+    if (following || locale === synced) return;
     synced = locale;
     store?.write(locale);
+    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
+    channel?.postMessage(locale);
     document.documentElement.lang = locale;
+  };
+  /**
+   * Another tab switched to `locale` and stored it: follow without storing or announcing anything
+   * (the switch notifies with the old locale too, while the words load).
+   */
+  const follow = async (locale: unknown): Promise<void> => {
+    if (typeof locale !== "string" || !target.locales.includes(locale)) return;
+    following = true;
+    try {
+      await target.setLocale(locale);
+    } catch (error) {
+      onLoadError(error, { locale });
+    }
+    following = false;
+    synced = target.getLocale();
+    document.documentElement.lang = synced;
+  };
+  const listen = (): void => {
+    if (typeof persist !== "object" || persist.sync !== true) return;
+    channel = guarded(() => new BroadcastChannel(`typedintl:${persist.key ?? "locale"}`))();
+    channel?.addEventListener("message", (event: MessageEvent<unknown>) => {
+      void follow(event.data);
+    });
   };
   let initial: string | undefined;
   const pickInitial = (): string => {
@@ -180,6 +212,7 @@ export function createReady(
       store = createStore(persist);
       initial = pickInitial();
       target.subscribe(sync);
+      listen();
     }
     try {
       await target.setLocale(initial);
