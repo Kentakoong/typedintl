@@ -327,10 +327,13 @@ export function handFormattedValues(
         `a range ${quoted(text)} built from two values: pass one value formatted as a range (Intl.DateTimeFormat formatRange)`,
       );
     }
+    // A word after a formatted number (`{n, number} minutes`) is left to the message's author.
     // A plural branch agrees an English unit word with its count: reported on request only.
     // An abbreviation, or a Thai word, agrees with no count, so it is read after `#` too.
-    const read = (match: RegExpMatchArray): boolean =>
-      pluralUnits || match[1] !== "#" || THAI_RE.test(match[0]);
+    const read = ({ 0: text, 1: name = "" }: RegExpMatchArray): boolean =>
+      name === "#"
+        ? pluralUnits || THAI_RE.test(text)
+        : [...(argKinds.get(name) ?? [])].every((kind) => kind === "plain");
     const unit = (match: RegExpMatchArray): string =>
       `a unit written after a number, ${quoted(match[0])}: format it with {${match[1] ?? ""}, number, ::unit/…} or pass a formatted duration`;
     for (const match of run.matchAll(UNIT_AFTER_ARG_RE)) found.push(unit(match));

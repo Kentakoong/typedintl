@@ -307,6 +307,8 @@ describe("hand-formatted-value", () => {
         "{count} items",
         "{count} messages",
         "{figure} classroom minutes",
+        "Create an account in {minutes, number} minutes",
+        "{count, number} days ago",
         "{height}p",
         "{rate}×",
         "© {year} {organization}",
