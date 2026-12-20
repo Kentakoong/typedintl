@@ -1,3 +1,4 @@
+import { assertLocaleCookie } from "./cookie-attributes.js";
 import type { PersistOption } from "./define-types.js";
 
 /** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
@@ -40,11 +41,14 @@ const createStore = (persist: PersistOption | undefined): LocaleStore | undefine
   const options = typeof persist === "object" ? persist : { storage: persist };
   const key = options.key ?? "locale";
   if (options.storage === "cookie") {
-    const maxAge = Math.trunc(options.maxAge ?? ONE_YEAR);
+    const { domain, secure, sameSite = "Lax", path = "/" } = options;
+    const attributes = `; path=${path}; max-age=${Math.trunc(options.maxAge ?? ONE_YEAR)}${
+      domain === undefined ? "" : `; domain=${domain}`
+    }${secure === true ? "; secure" : ""}; samesite=${sameSite}`;
     return {
       read: guarded(() => readCookie(key)),
       write: guarded((locale: string) => {
-        document.cookie = `${key}=${encodeURIComponent(locale)}; path=/; max-age=${maxAge}; samesite=lax`;
+        document.cookie = `${key}=${encodeURIComponent(locale)}${attributes}`;
       }),
     };
   }
@@ -94,12 +98,22 @@ const lookup = (tag: string, same: readonly string[]): string | undefined => {
  * an exact match, then a truncated one (`de-CH` → `de`), then a later language's exact variant of
  * the same script, then the closest locale (same likely region, then `defaultLocale`, then
  * declaration order). Navigator tags are already canonical, so they are compared ignoring case.
+ * A bare language after a regional tag of the same language reads in that tag's script
+ * (`zh-TW, zh` is Traditional Chinese twice): the same rule as `withEchoScripts` in
+ * `server/detect.ts`, which `matchLocale` applies. Change both together.
  */
 function matchBrowserLocale(
-  preferred: readonly string[],
+  languages: readonly string[],
   locales: readonly string[],
   defaultLocale: string,
 ): string | undefined {
+  const preferred = languages.map((tag, at) => {
+    const regional = tag.includes("-")
+      ? undefined
+      : languages.slice(0, at).find((other) => other.startsWith(`${tag}-`));
+    const script = regional === undefined ? undefined : likely(regional)?.script;
+    return script === undefined || script === likely(tag)?.script ? tag : `${tag}-${script}`;
+  });
   const infos = locales.map((locale) => likely(locale));
   for (const [index, tag] of preferred.entries()) {
     const want = likely(tag);
@@ -142,12 +156,25 @@ const reportLoadError: LoadErrorHandler = (error, { locale }) => {
  * activate it, then persist it and sync `<html lang>` on every locale change. When the initial
  * locale fails to load, the failure is reported, the active (default) locale stays, the promise
  * still resolves, and the next call tries again.
+ *
+ * It does not look at a locale the page was rendered or hydrated in: an app whose URL names the
+ * locale (server rendering, path routing) does not call it.
+ *
+ * @throws TypeError at setup for a `persist` cookie that is not valid, as the server presets do.
  */
 export function createReady(
   target: ReadyTarget,
   persist: PersistOption | undefined,
   onLoadError: LoadErrorHandler = reportLoadError,
 ): () => Promise<void> {
+  if (typeof persist === "object" && persist.storage === "cookie") {
+    const { key = "locale", maxAge } = persist;
+    assertLocaleCookie({
+      ...persist,
+      name: key,
+      maxAge: maxAge === undefined ? maxAge : Math.trunc(maxAge),
+    });
+  }
   let started: Promise<void> | undefined;
   let store: LocaleStore | undefined;
   let synced: string | undefined;

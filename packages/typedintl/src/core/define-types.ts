@@ -178,6 +178,23 @@ export interface PersistOptions {
   readonly key?: string | undefined;
   /** Cookie lifetime in seconds (cookie storage only). @default 31536000 (one year) */
   readonly maxAge?: number | undefined;
+  /**
+   * Cookie `Domain`, e.g. `".example.com"` to share the choice with subdomains (cookie storage
+   * only). Use the server's value, so both write the same cookie.
+   * @default undefined (this host only)
+   */
+  readonly domain?: string | undefined;
+  /** Cookie `Path` (cookie storage only). @default "/" */
+  readonly path?: string | undefined;
+  /** Add the cookie's `Secure` attribute (cookie storage only). @default false */
+  readonly secure?: boolean | undefined;
+  /**
+   * Cookie `SameSite` attribute (cookie storage only). `"None"` needs `secure: true`: browsers
+   * reject the cookie otherwise, so `defineI18n` throws a `TypeError`, as the server presets do for
+   * a name, path or domain that is not valid in a cookie.
+   * @default "Lax"
+   */
+  readonly sameSite?: "Lax" | "Strict" | "None" | undefined;
 }
 
 /** `"localStorage"`, `"cookie"`, options, or `false` to keep the choice in memory only. */
@@ -469,7 +486,12 @@ export interface I18nBase<
    * the initial locale fails to load it reports through `onLoadError`, keeps the default locale
    * and still resolves; the next call retries.
    *
+   * It ignores the locale the page was rendered or hydrated in, and switches to the stored or
+   * browser one: an app whose URL names the locale (server rendering, path routing) does not
+   * call it.
+   *
    * @returns Resolves when the initial locale is active.
+   * @throws TypeError (from `defineI18n`, at setup) for a `persist` cookie that is not valid.
    */
   ready(this: void): Promise<void>;
 }

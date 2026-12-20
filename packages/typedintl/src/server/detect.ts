@@ -36,6 +36,12 @@ export interface DetectLocaleConfig<TLocale extends string = string> {
    */
   pathname?: string | undefined;
   /**
+   * Path the app is served under, e.g. `"/admin"`: the locale is the first segment after it
+   * (`/admin/th/courses` names `th`), and a path outside it names no locale.
+   * @default "" (the site root)
+   */
+  basePath?: string | undefined;
+  /**
    * Skip detection from the first path segment.
    * @default false
    */
@@ -210,12 +216,30 @@ function closestLocale(
   return best;
 }
 
+/**
+ * Reads a bare language in the script of an earlier tag of the same language: browsers add `zh`
+ * after `zh-TW` (`zh-TW,zh;q=0.9`), and that `zh` means Traditional Chinese, not the Simplified
+ * Chinese `zh` alone stands for. `zh-TW,zh` becomes `zh-TW,zh-Hant`; `en-GB,en` stays.
+ * `matchBrowserLocale` in `core/persist.ts` applies the same rule for `ready()` (core does not
+ * bundle this module): change both together.
+ */
+const withEchoScripts = (requested: readonly string[]): string[] =>
+  requested.map((tag, at) => {
+    // Canonical tags: a bare language is lower case, and so is the language of a regional tag.
+    const regional = tag.includes("-")
+      ? undefined
+      : requested.slice(0, at).find((other) => other.startsWith(`${tag}-`));
+    const script = regional === undefined ? undefined : getLocaleInfo(regional).script;
+    return script === undefined || script === getLocaleInfo(tag).script ? tag : `${tag}-${script}`;
+  });
+
 /** Negotiate canonical requested tags (in preference order) against the index. */
 function negotiate(
-  requested: readonly string[],
+  preferred: readonly string[],
   entries: readonly LocaleIndexEntry[],
   defaultLocale: string,
 ): number {
+  const requested = withEchoScripts(preferred);
   // Skip languages with no supported locale before paying for `Intl.Locale#maximize`.
   const relevant = requested.filter((tag) => {
     const dashIdx = tag.indexOf("-");
@@ -252,7 +276,10 @@ function negotiateOne(
 /**
  * Negotiates preferred locale tags (best first, e.g. `navigator.languages`) against the supported
  * locales with the same rules as `Accept-Language` detection: exact match, truncation (`de-AT` →
- * `de`), then the closest same-language, same-script locale. Invalid tags are skipped.
+ * `de`), then the closest same-language, same-script locale. Invalid tags are skipped. A bare
+ * language after a regional tag of the same language reads in that tag's script, so `zh-TW, zh`
+ * (what browsers send) picks a Traditional Chinese locale (`zh-TW`, `zh-HK`, `zh-Hant`) or none,
+ * never a Simplified one.
  *
  * @param preferred - Preferred tags, best first.
  * @param locales - Supported locales.
@@ -388,22 +415,50 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
   return dedupeByLocale(parsed);
 }
 
-/** First path segment of the request URL (or of `explicitPathname`), e.g. `fr` for `/fr/about`. */
-function getPathFirstSegment(request: Request, explicitPathname?: string): string | undefined {
-  let pathname = explicitPathname;
-  if (pathname === undefined) {
-    try {
-      pathname = new URL(request.url, "http://localhost").pathname;
-    } catch {
-      return undefined;
-    }
-  }
-  const trimmed = pathname.startsWith("/") ? pathname.slice(1) : pathname;
-  if (trimmed.length === 0) {
+/** `basePath` as `/a/b`: one leading slash, no trailing one; `""` for the site root. */
+export function normalizeBasePath(basePath: string | undefined): string {
+  const trimmed = (basePath ?? "").trim().replaceAll(/^\/+|\/+$/gu, "");
+  return trimmed.length === 0 ? "" : `/${trimmed}`;
+}
+
+/**
+ * `pathname` without the normalized `base`: `/` for the base itself, `undefined` for a path
+ * outside it (`/admins` is not under `/admin`).
+ */
+export function stripBase(pathname: string, base: string): string | undefined {
+  if (base.length === 0) return pathname;
+  if (pathname === base) return "/";
+  return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
+}
+
+/**
+ * The request's pathname (or `explicitPathname`, with a leading slash added when it has none);
+ * `undefined` when the URL does not parse.
+ */
+export function requestPathname(request: Request, explicitPathname?: string): string | undefined {
+  if (explicitPathname !== undefined)
+    return explicitPathname.startsWith("/") ? explicitPathname : `/${explicitPathname}`;
+  try {
+    return new URL(request.url, "http://localhost").pathname;
+  } catch {
     return undefined;
   }
+}
+
+/** First segment of a pathname, e.g. `fr` for `/fr/about`; `undefined` for `/` or `""`. */
+export function firstSegment(pathname: string): string | undefined {
+  const trimmed = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  if (trimmed.length === 0) return undefined;
   const slashIdx = trimmed.indexOf("/");
   return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+}
+
+/** First path segment after the base path, e.g. `fr` for `/fr/about`. */
+function getPathFirstSegment(request: Request, config: DetectLocaleConfig): string | undefined {
+  const pathname = requestPathname(request, config.pathname);
+  if (pathname === undefined) return undefined;
+  const inner = stripBase(pathname, normalizeBasePath(config.basePath));
+  return inner === undefined ? undefined : firstSegment(inner);
 }
 
 /** Reads one cookie; own-property check plus `isSafeKey` stop `__proto__`-style names from hitting the prototype. */
@@ -431,12 +486,24 @@ function negotiateValue(
   return value == null || value.length === 0 ? -1 : negotiateOne(value, entries, defaultLocale);
 }
 
-/** Index of the locale named exactly (case-insensitively) by the first path segment, or -1: `/en-route` is not `en`. */
-function pathIndex(request: Request, config: DetectLocaleConfig, index: LocaleIndex): number {
-  if (config.ignorePath === true) return -1;
-  const segment = getPathFirstSegment(request, config.pathname);
+/**
+ * Index in `locales` of the locale a path segment names exactly, ignoring case, or -1: `/en-route`
+ * is not `en`.
+ */
+export function segmentLocaleIndex(
+  segment: string | undefined,
+  locales: readonly string[],
+): number {
   const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
-  return canonical === undefined ? -1 : lookupLocale(canonical, index.entries, false);
+  return canonical === undefined
+    ? -1
+    : lookupLocale(canonical, getLocaleIndex(locales).entries, false);
+}
+
+/** Index of the locale named by the first path segment after the base path, or -1. */
+function pathIndex(request: Request, config: DetectLocaleConfig): number {
+  if (config.ignorePath === true) return -1;
+  return segmentLocaleIndex(getPathFirstSegment(request, config), config.locales);
 }
 
 /** Index of the locale stored in the locale cookie, or -1. */
@@ -493,7 +560,7 @@ export function detectLocaleDetails<const TLocale extends string = string>(
   let found = negotiateValue(config.preferred, index.entries, defaultLocale);
   if (found === -1) {
     source = "path";
-    found = pathIndex(request, config, index);
+    found = pathIndex(request, config);
   }
   if (found === -1) {
     source = "cookie";

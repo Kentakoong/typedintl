@@ -1,0 +1,9 @@
+---
+"@typedintl/core": minor
+---
+
+The locale cookie and the other tabs:
+
+- New `clearLocaleCookie(options)` and `serializeLocaleCookie(locale, options)` from `@typedintl/core/server` build the `Set-Cookie` value that deletes or writes the locale cookie, with its name, `domain`, `path`, `secure`, `sameSite` and `maxAge`, for a response the presets do not write (sign-out, a server function that switches the locale).
+- `persist` (cookie storage) takes `domain`, `path`, `secure` and `sameSite`, so the browser writes the same cookie as the server. `defineI18n` checks them as the server does: `sameSite: "None"` without `secure: true`, or a name, path or domain not valid in a cookie, throws a `TypeError`.
+- New subpath `@typedintl/core/tabs` with `syncTabs(i18n, options?)`: a locale the user picks in one tab applies to the site's other tabs, over a `BroadcastChannel`. It announces only the user's changes (none before the page's first click or key press, so the locale `ready()` picks or the page is hydrated in never switches another tab), never re-announces a locale it followed, and returns `close()`. `defineI18n` does not include it.

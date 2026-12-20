@@ -80,7 +80,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~350 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7258 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7474 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 7649 B + 1%.
-    maxGzipBytes: 7730,
+    // +~370 B: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B; `syncTabs` is not here, it has its own subpath). Measured 8110 B + 1%.
+    maxGzipBytes: 8200,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -97,7 +98,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, -~27 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 8027 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 8197 B + 1%.
     // 0.6.0, +~665 B: the `createIntl` additions (~145 B), and the new exports `createMissingReporter` (~460 B) and `escapingSyntax` (~60 B with the core bundled). Measured 8891 B + 1%.
-    maxGzipBytes: 8980,
+    // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 9264 B + 1%.
+    maxGzipBytes: 9360,
   },
   {
     // An opt-in `onMissing`: bundled only by an app that imports it.
@@ -126,6 +128,13 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 120,
   },
   {
+    // `syncTabs`: kept out of `defineI18n`, so an app that does not sync tabs pays nothing.
+    name: "@typedintl/core/tabs",
+    entry: "packages/typedintl/dist/tabs/index.js",
+    // Measured 435 B + 1%.
+    maxGzipBytes: 440,
+  },
+  {
     name: "@typedintl/core/intl",
     entry: "packages/typedintl/dist/intl/index.js",
     // Includes `selectPlural` (~230 B): cached `Intl.PluralRules` with memoized counts.
@@ -135,14 +144,16 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
-    maxGzipBytes: 3360,
+    // +~1 KB: `resolveLocaleRoute` (base path, redirect, ignored paths and files), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware` (not asked for ignored paths), `serializeLocaleCookie`, `clearLocaleCookie`, the `SameSite=None` check, and the `zh-TW, zh` script rule. Measured 4329 B + 1%.
+    maxGzipBytes: 4380,
     allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
-    maxGzipBytes: 3110,
+    // +~1 KB: routing (`resolveLocaleRoute`), `preferred` (not asked for ignored paths), the cookie check at setup, and the `zh-TW, zh` script rule. Measured 4110 B + 1%.
+    maxGzipBytes: 4160,
     allowImports: ["node:*"],
   },
   {
@@ -287,7 +298,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, -~30 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 7485 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7658 B + 1%.
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 7879 B + 1%.
-    maxGzipBytes: 7960,
+    // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 8251 B + 1%.
+    maxGzipBytes: 8340,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -295,7 +307,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/seo/index.js",
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
     // table size, and decoded comparison of non-ASCII pathnames.
-    maxGzipBytes: 3810,
+    // +~120 B: `getLocaleName` (a locale's name in its own language, one `Intl.DisplayNames` per language). Measured 3930 B + 1%.
+    maxGzipBytes: 3970,
   },
   {
     name: "@typedintl/core/providers/next/client",
@@ -348,7 +361,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // `reportError` with the locale and namespaces, and hydration goes on). Measured 4763 B + 1%.
     // 0.4.0, +~180 B: `routeChunks(router)` (the route chunks a page's hints come from). Measured 4941 B + 1%.
     // 0.4.0 review, +~45 B: the set reads the chunks of `namespacePreloadLinks`' `routes` from this router. Measured 4986 B, within the budget.
-    maxGzipBytes: 5000,
+    // +~1.5 KB: routing (`resolveLocaleRoute`; esbuild inlines the dynamic import, so this counts the chunk only an app with `redirect` or `preferred` loads), `preferred`, the server-route exemption, the locale sent across hydration, and the `zh-TW, zh` script rule. Measured 6445 B + 1%.
+    maxGzipBytes: 6510,
     allowImports: ["node:*"],
   },
   {
@@ -369,7 +383,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~155 B: words a Next.js route carried load with no request (and warn of no render-time load), and a load's fulfilled promise for a render React replays. Measured 9911 B + 1%.
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10071 B + 1%.
     // 0.6.0, +~150 B: the `createIntl` additions. Measured 10284 B + 1%.
-    maxGzipBytes: 10400,
+    // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10665 B + 1%.
+    maxGzipBytes: 10780,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -403,7 +418,8 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/providers/next/proxy",
     entry: "packages/typedintl/dist/providers/next/proxy.js",
-    maxGzipBytes: 3410,
+    // +~550 B: `preferred` (with its cookie, `no-store` and `Vary`), `ignoredPaths`, `no-store` on negotiated redirects, the cookie check at setup, and the `zh-TW, zh` script rule. Measured 3922 B + 1%.
+    maxGzipBytes: 3970,
     allowImports: ["node:*"],
   },
   {
@@ -552,7 +568,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, -~77 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 10112 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10283 B + 1%.
     // 0.6.0, +~225 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10483 B + 1%.
-    maxGzipBytes: 10610,
+    // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10852 B + 1%.
+    maxGzipBytes: 10970,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -578,7 +595,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, -~82 B: development warnings no longer leave code behind in production (the render-load warning, the `errors` and undeclared-locale checks). Measured 10730 B + 1%.
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10899 B + 1%.
     // 0.6.0, +~230 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 11111 B + 1%.
-    maxGzipBytes: 11245,
+    // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 11482 B + 1%.
+    maxGzipBytes: 11600,
   },
   {
     name: "app: errors client + bindErrors",
@@ -624,7 +642,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/server",
     what: () =>
-      "`detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
+      "`detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
     gzip: (size) => size("@typedintl/core/server"),
   },
   {
@@ -635,8 +653,14 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "@typedintl/core/seo",
-    what: () => "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`",
+    what: () =>
+      "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`",
     gzip: (size) => size("@typedintl/core/seo"),
+  },
+  {
+    path: "@typedintl/core/tabs",
+    what: () => "`syncTabs`: a locale the user picks in one tab applies to the site's other tabs",
+    gzip: (size) => size("@typedintl/core/tabs"),
   },
   {
     path: "@typedintl/core/syntax/icu",
