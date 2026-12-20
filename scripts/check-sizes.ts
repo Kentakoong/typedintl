@@ -486,7 +486,15 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/index.js",
     // +~530 B: context params, error namespace lists and `messageKey` (see the client budget).
     // +~210 B: enum params a message only selects on, list counts and `formatters`.
-    maxGzipBytes: 18290,
+    // +~225 B: the code-list extension readers `codeFromLegacyNumber` and `codeListField`. Measured 18498 B + 1%.
+    maxGzipBytes: 18683,
+  },
+  {
+    name: "typedintl/errors (code-list extensions)",
+    entry: "packages/typedintl/dist/errors/index.js",
+    exports: ["codeFromLegacyNumber", "codeListField"],
+    // Measured 414 B + 1%: `isObj` is shared with the rest of the subpath.
+    maxGzipBytes: 419,
   },
   {
     name: "typedintl/errors (1 adapter)",

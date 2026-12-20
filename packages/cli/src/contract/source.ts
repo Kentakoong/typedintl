@@ -1,22 +1,27 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { toRegistryJson } from "@typedintl/core/errors";
+import { isObj } from "@typedintl/shared";
 import { loadRegistryFile } from "../codegen/generate.js";
 import { resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import { importCodeListV3, isCodeListV3 } from "./import-registry.js";
 
-/** Run a command without a shell; rejects with its error (stderr included) on failure. */
-function run(
-  file: string,
-  args: readonly string[],
-  options: { readonly timeout?: number; readonly env?: NodeJS.ProcessEnv } = {},
-): Promise<void> {
+interface RunOptions {
+  readonly timeout?: number | undefined;
+  readonly env?: NodeJS.ProcessEnv | undefined;
+  /** Largest stdout accepted. @default 1 MB */
+  readonly maxBuffer?: number | undefined;
+}
+
+/** Run a command without a shell; resolves with its stdout, rejects with stderr on failure. */
+function run(file: string, args: readonly string[], options: RunOptions = {}): Promise<string> {
+  const { maxBuffer = 1024 * 1024, ...rest } = options;
   return new Promise((resolve, reject) => {
-    execFile(file, args, { ...options, maxBuffer: 1024 * 1024 }, (error, _stdout, stderr) => {
-      if (error === null) resolve();
+    execFile(file, args, { ...rest, maxBuffer }, (error, stdout, stderr) => {
+      if (error === null) resolve(stdout);
       else reject(new Error(`${error.message.trim()} ${stderr.trim()}`.trim(), { cause: error }));
     });
   });
@@ -35,6 +40,12 @@ export interface RegistrySourceOptions {
   readonly sourceFormat?: RegistrySourceFormat | undefined;
   /** Receives the lossy mappings of a converted (code-list-v3) source. */
   readonly onWarning?: ((message: string) => void) | undefined;
+  /**
+   * Contract version of a converted code-list source (`--contract-version`): the code-list
+   * `version` is its schema version, so without `contractVersion` in the source the converted
+   * registry has none of its own (see {@link LoadedRegistrySource.versioned}).
+   */
+  readonly contractVersion?: string | undefined;
   /** `fetch` implementation. @default globalThis.fetch */
   readonly fetch?: typeof fetch | undefined;
   /** Largest accepted registry, in bytes. @default 10 MB */
@@ -45,7 +56,10 @@ export interface RegistrySourceOptions {
 
 /** A registry read from a path, an HTTPS URL or a git repository. */
 export interface LoadedRegistrySource {
-  /** The source as written (`--from`), recorded in the lock. */
+  /**
+   * The source to record in the lock: as written (`--from`), except a local checkout with an
+   * https-reachable `origin`, recorded as that remote (`git+https://...#<ref>:<path>`).
+   */
   readonly spec: string;
   /** The parsed registry, not yet validated. */
   readonly raw: unknown;
@@ -56,7 +70,19 @@ export interface LoadedRegistrySource {
   readonly text: string;
   /** Format the source was read as; for `code-list-v3`, `raw` and `text` are the conversion. */
   readonly format: "typedintl" | "code-list-v3";
+  /** The commit a git source resolved to (its ref, or the default branch). */
+  readonly commit?: string | undefined;
+  /** The source file as read, before any conversion; absent for a registry module. */
+  readonly sourceText?: string | undefined;
+  /**
+   * `false` for a converted code list with no contract version of its own (no `contractVersion`
+   * and no {@link RegistrySourceOptions.contractVersion}): its `version` is a placeholder.
+   */
+  readonly versioned: boolean;
 }
+
+/** What {@link readSource} reads, before any conversion. */
+type ReadSource = Omit<LoadedRegistrySource, "format" | "versioned">;
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -66,6 +92,7 @@ const REDIRECT_MIN = 300;
 const REDIRECT_MAX = 399;
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:\/\//u;
 const GIT_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+const COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const BACKSLASH_RE = /\\/gu;
 
 /** `true` when `spec` is a URL (`https://`, `git+https://`, ...) rather than a path. */
@@ -155,17 +182,20 @@ async function fetchHttps(spec: string, options: RegistrySourceOptions): Promise
 
 /** A `git+https://host/repo.git#[ref:]path/in/repo.json` source. */
 export interface GitSource {
-  /** Repository URL passed to `git clone`. */
+  /** Repository URL passed to `git clone` (a local checkout: its path, as written). */
   readonly repo: string;
-  /** Branch or tag, when given. */
+  /** Branch, tag or commit SHA, when given. */
   readonly ref: string | undefined;
   /** File path inside the repository. */
   readonly file: string;
 }
 
+/** `true` for a full commit SHA (40 hex digits, or 64 in a SHA-256 repository). */
+const isCommitSha = (ref: string): boolean => COMMIT_RE.test(ref);
+
 /**
  * Parse a `git+https://host/org/repo.git#path/to/registry.json` source (optionally
- * `#<ref>:<path>` for a branch or tag).
+ * `#<ref>:<path>` for a branch, a tag or a full commit SHA).
  *
  * @param spec - The source.
  * @returns Its repository, ref and file.
@@ -174,17 +204,22 @@ export interface GitSource {
 export function parseGitSource(spec: string): GitSource {
   const hash = spec.indexOf("#");
   const repo = spec.slice("git+".length, hash < 0 ? undefined : hash);
+  const url = URL.canParse(repo) ? new URL(repo) : undefined;
+  if (url?.protocol !== "https:") {
+    throw new Error(`"${spec}" must be git+https://<host>/<repo>#<path> (only https is allowed).`);
+  }
+  assertNoCredentials(url, spec);
+  return { repo: url.href, ...parseFragment(spec, hash) };
+}
+
+/** The `[ref:]path` after the `#` of a git source. */
+function parseFragment(spec: string, hash: number): Omit<GitSource, "repo"> {
   let fragment = "";
   try {
     fragment = hash < 0 ? "" : decodeURIComponent(spec.slice(hash + 1));
   } catch {
     throw new Error(`"${spec}" has a malformed %-escape in its #<path>.`);
   }
-  const url = URL.canParse(repo) ? new URL(repo) : undefined;
-  if (url?.protocol !== "https:") {
-    throw new Error(`"${spec}" must be git+https://<host>/<repo>#<path> (only https is allowed).`);
-  }
-  assertNoCredentials(url, spec);
   const colon = fragment.indexOf(":");
   const ref = colon < 0 ? undefined : fragment.slice(0, colon);
   const file = (colon < 0 ? fragment : fragment.slice(colon + 1)).replaceAll(BACKSLASH_RE, "/");
@@ -198,16 +233,36 @@ export function parseGitSource(spec: string): GitSource {
     throw new Error(`"${spec}" needs a file path inside the repository after "#".`);
   }
   if (ref !== undefined && !GIT_REF_RE.test(ref)) {
-    throw new Error(`"${spec}": "${ref}" is not a branch or tag name.`);
+    throw new Error(`"${spec}": "${ref}" is not a branch, tag or commit.`);
   }
-  return { repo: url.href, ref, file };
+  return { ref, file };
 }
 
-async function git(args: readonly string[], options: RegistrySourceOptions): Promise<void> {
-  await run("git", ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", ...args], {
-    timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-  });
+/**
+ * Run git with https as the only transport, no prompts, and no repository-configured fsmonitor
+ * (a local checkout's config must not run commands).
+ */
+function git(
+  args: readonly string[],
+  options: RegistrySourceOptions & { readonly maxBuffer?: number | undefined },
+): Promise<string> {
+  return run(
+    "git",
+    [
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      "protocol.https.allow=always",
+      "-c",
+      "core.fsmonitor=false",
+      ...args,
+    ],
+    {
+      timeout: options.timeoutMs ?? GIT_TIMEOUT_MS,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      maxBuffer: options.maxBuffer,
+    },
+  );
 }
 
 async function assertGitAvailable(): Promise<void> {
@@ -215,19 +270,66 @@ async function assertGitAvailable(): Promise<void> {
     await run("git", ["--version"]);
   } catch (error) {
     throw new Error(
-      "git+https sources need git on the PATH. Install git, or pull from an https URL or a path.",
+      "git sources need git on the PATH. Install git, or pull from an https URL or a path.",
       { cause: error },
     );
   }
 }
 
-/** Shallow, sparse clone of one file into a temp directory; returns its content. */
-async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<string> {
+/** A committed file and the commit it was read from. */
+interface CommittedFile {
+  readonly text: string;
+  readonly commit: string;
+}
+
+/**
+ * Read `file` (from the repository root) as committed at `rev`: never the working tree. Refuses a
+ * symlink, a directory and a file over the size limit.
+ */
+async function readCommitted(
+  dir: string,
+  rev: string,
+  file: string,
+  options: RegistrySourceOptions,
+): Promise<CommittedFile> {
+  let commit: string;
+  try {
+    commit = (
+      await git(["-C", dir, "rev-parse", "--verify", "--quiet", `${rev}^{commit}`], options)
+    ).trim();
+  } catch (error) {
+    throw new Error(`"${rev}" is not a branch, tag or commit of the repository.`, { cause: error });
+  }
+  const entry = await git(["-C", dir, "ls-tree", "--full-tree", "-z", commit, "--", file], options);
+  const [mode = "", type = "", object = ""] = (entry.split("\t", 1)[0] ?? "").split(" ");
+  if (entry.length === 0) throw new Error(`${file} is not in commit ${commit}.`);
+  if (mode === "120000") throw new Error(`${file} is a symlink in commit ${commit}.`);
+  if (type !== "blob") throw new Error(`${file} is not a file in commit ${commit}.`);
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  let text: string;
+  try {
+    text = await git(["-C", dir, "cat-file", "blob", object], { ...options, maxBuffer: maxBytes });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (reason.includes("maxBuffer")) {
+      throw new Error(`It is larger than ${maxBytes} bytes.`, { cause: error });
+    }
+    throw error;
+  }
+  return { text, commit };
+}
+
+/**
+ * Shallow clone without blobs into a temp directory (then fetch a pinned commit), and read the
+ * one file from it; its blob is the only one fetched.
+ */
+async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<CommittedFile> {
   const source = parseGitSource(spec);
   await assertGitAvailable();
   const dir = await mkdtemp(path.join(tmpdir(), "typedintl-contract-"));
   try {
-    const branch = source.ref === undefined ? [] : ["--branch", source.ref];
+    const pinned = source.ref !== undefined && isCommitSha(source.ref);
+    const branch = source.ref === undefined || pinned ? [] : ["--branch", source.ref];
     await git(
       [
         "clone",
@@ -235,7 +337,6 @@ async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<s
         "--depth",
         "1",
         "--filter=blob:none",
-        "--sparse",
         "--no-checkout",
         ...branch,
         "--",
@@ -244,18 +345,9 @@ async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<s
       ],
       options,
     );
-    await git(["-C", dir, "sparse-checkout", "set", "--no-cone", `/${source.file}`], options);
-    await git(["-C", dir, "checkout", "--quiet"], options);
-    const file = path.join(dir, source.file);
-    const [realDir, realFile] = await Promise.all([realpath(dir), realpath(file)]);
-    if (!realFile.startsWith(`${realDir}${path.sep}`)) {
-      throw new Error(`"${spec}": ${source.file} resolves outside the repository.`);
-    }
-    const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
-    if ((await stat(realFile)).size > maxBytes) {
-      throw new Error(`Registry "${spec}" is larger than ${maxBytes} bytes.`);
-    }
-    return await readFile(realFile, "utf8");
+    if (pinned)
+      await git(["-C", dir, "fetch", "--quiet", "--depth", "1", "origin", source.ref], options);
+    return await readCommitted(dir, pinned ? source.ref : "HEAD", source.file, options);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`Cannot read "${spec}": ${reason}`, { cause: error });
@@ -264,18 +356,104 @@ async function fetchGit(spec: string, options: RegistrySourceOptions): Promise<s
   }
 }
 
-/** Convert a code-list v3 source (explicit, or detected with `auto`) to the canonical registry. */
-function convertSource(
-  loaded: Omit<LoadedRegistrySource, "format">,
+/** `true` for a local checkout source: a path with a `#[ref:]path` (`../api#main:errors.json`). */
+const isLocalGitSpec = (spec: string): boolean => !isUrlSpec(spec) && spec.includes("#");
+
+const SCP_RE = /^[\w.-]+@([\w.-]+):(?!\/\/)(.+)$/u;
+
+/**
+ * `origin` of a checkout as an https URL without credentials: an https URL as is, an ssh one
+ * (`git@host:org/repo.git`, `ssh://git@host/org/repo.git`) on the same host and path. `undefined`
+ * when there is none, or it is another transport.
+ */
+async function httpsOrigin(
+  dir: string,
   options: RegistrySourceOptions,
-): LoadedRegistrySource {
+): Promise<string | undefined> {
+  let origin: string;
+  try {
+    origin = (await git(["-C", dir, "remote", "get-url", "origin"], options)).trim();
+  } catch {
+    return undefined;
+  }
+  const scp = SCP_RE.exec(origin);
+  const candidate = scp === null ? origin : `https://${scp[1] ?? ""}/${scp[2] ?? ""}`;
+  if (!URL.canParse(candidate)) return undefined;
+  const url = new URL(candidate);
+  if (url.protocol !== "https:" && url.protocol !== "ssh:") return undefined;
+  const https = new URL(`https://${url.hostname}${url.pathname}`);
+  return https.pathname.length > 1 ? https.href : undefined;
+}
+
+/**
+ * A file committed in a local checkout (`<repo path>#[ref:]path`), read with git from the commit
+ * the ref resolves to (default `HEAD`), never from the working tree. Recorded as its `origin`
+ * (`git+https://...#[ref:]path`) when that is reachable over https, so the lock names no path of
+ * this machine.
+ */
+async function readLocalGit(
+  sources: SourceProvider,
+  spec: string,
+  options: RegistrySourceOptions,
+): Promise<ReadSource> {
+  const hash = spec.indexOf("#");
+  const repo = spec.slice(0, hash).replaceAll(BACKSLASH_RE, "/");
+  const { ref, file } = parseFragment(spec, hash);
+  if (sources.root === undefined) {
+    throw new Error(`"${spec}": a local repository source needs a project on disk.`);
+  }
+  await assertGitAvailable();
+  const dir = path.resolve(sources.root, repo);
+  let top: string;
+  try {
+    top = (await git(["-C", dir, "rev-parse", "--show-toplevel"], options)).trim();
+  } catch (error) {
+    throw new Error(`"${spec}": ${repo} is not a git repository.`, { cause: error });
+  }
+  const [realTop, realDir] = await Promise.all([realpath(top), realpath(dir)]);
+  if (realTop !== realDir) {
+    throw new Error(`"${spec}": ${repo} is inside the repository ${top}; name its top directory.`);
+  }
+  let committed: CommittedFile;
+  try {
+    committed = await readCommitted(dir, ref ?? "HEAD", file, options);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot read "${spec}": ${reason}`, { cause: error });
+  }
+  const origin = await httpsOrigin(dir, options);
+  const fragment = spec.slice(hash + 1);
+  const recorded = origin === undefined ? `${repo}#${fragment}` : `git+${origin}#${fragment}`;
+  return {
+    spec: recorded,
+    text: committed.text,
+    raw: parseJson(committed.text, spec),
+    commit: committed.commit,
+    sourceText: committed.text,
+  };
+}
+
+/** What a registry file looks like, for a JSON file that is neither kind. */
+const NOT_A_REGISTRY =
+  'expected a typedintl registry ({ "name", "version", "domains", "codes": { "<code>": { ... } } }) or a code-list v3 registry ({ "version": 3, "codes": [{ "code": "<code>", ... }] }). A registry that exists only as code must export it as JSON first.';
+
+/** Convert a code-list v3 source (explicit, or detected with `auto`) to the canonical registry. */
+function convertSource(loaded: ReadSource, options: RegistrySourceOptions): LoadedRegistrySource {
   const format = options.sourceFormat ?? "auto";
   if (format === "typedintl" || (format === "auto" && !isCodeListV3(loaded.raw))) {
-    return { ...loaded, format: "typedintl" };
+    if (!isObj(loaded.raw) || !Object.hasOwn(loaded.raw, "codes")) {
+      throw new Error(`${loaded.spec} is not an error registry: ${NOT_A_REGISTRY}`);
+    }
+    if (options.contractVersion !== undefined) {
+      throw new Error(
+        `--contract-version applies to a converted code-list source; ${loaded.spec} is a typedintl registry, which carries its own version.`,
+      );
+    }
+    return { ...loaded, format: "typedintl", versioned: true };
   }
   let result: ReturnType<typeof importCodeListV3>;
   try {
-    result = importCodeListV3(loaded.raw);
+    result = importCodeListV3(loaded.raw, { version: options.contractVersion });
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     throw new Error(`Registry "${loaded.spec}" is not a code-list-v3 registry: ${reason}`, {
@@ -284,10 +462,11 @@ function convertSource(
   }
   for (const warning of result.warnings) options.onWarning?.(`${loaded.spec}: ${warning}`);
   return {
-    spec: loaded.spec,
+    ...loaded,
     raw: result.registry,
     text: `${JSON.stringify(result.registry, null, 2)}\n`,
     format: "code-list-v3",
+    versioned: result.versioned,
   };
 }
 
@@ -295,22 +474,23 @@ async function readSource(
   sources: SourceProvider,
   spec: string,
   options: RegistrySourceOptions,
-): Promise<Omit<LoadedRegistrySource, "format">> {
+): Promise<ReadSource> {
   if (spec.startsWith("https://")) {
     const text = await fetchHttps(spec, options);
-    return { spec, text, raw: parseJson(text, spec) };
+    return { spec, text, raw: parseJson(text, spec), sourceText: text };
   }
   if (spec.startsWith("git+")) {
-    const text = await fetchGit(spec, options);
-    return { spec, text, raw: parseJson(text, spec) };
+    const { text, commit } = await fetchGit(spec, options);
+    return { spec, text, raw: parseJson(text, spec), commit, sourceText: text };
   }
   if (isUrlSpec(spec)) {
     throw new Error(`Unsupported source "${spec}". Use a path, an https:// URL or git+https://.`);
   }
+  if (isLocalGitSpec(spec)) return readLocalGit(sources, spec, options);
   const file = spec.replaceAll(BACKSLASH_RE, "/");
   if (file.endsWith(".json")) {
     const text = await sources.readFile(await resolveProjectFile(sources, file, "Registry"));
-    return { spec: file, text, raw: parseJson(text, file) };
+    return { spec: file, text, raw: parseJson(text, file), sourceText: text };
   }
   const raw = await loadRegistryFile(sources, file);
   return { spec: file, raw, text: `${JSON.stringify(toRegistryJson(raw), null, 2)}\n` };
@@ -318,10 +498,12 @@ async function readSource(
 
 /**
  * Read a registry from a project path (`.json` copied as is, or a module registry), an `https://`
- * URL (redirects only to https, size limit, timeout) or `git+https://host/repo.git#[ref:]path`
- * (a shallow sparse clone; needs git). Paths must resolve inside the workspace root unless
- * `--allow-outside-root` is set. A code-list v3 registry (`sourceFormat: "code-list-v3"`, or
- * detected with the default `"auto"`) is converted to the canonical registry first.
+ * URL (redirects only to https, size limit, timeout), `git+https://host/repo.git#[ref:]path` (a
+ * shallow clone without blobs; the ref is a branch, a tag or a full commit SHA; needs git) or a
+ * local checkout, `<repo path>#[ref:]path` (the committed file, never the working tree). Paths
+ * must resolve inside the workspace root unless `--allow-outside-root` is set. A code-list v3
+ * registry (`sourceFormat: "code-list-v3"`, or detected with the default `"auto"`) is converted
+ * to the canonical registry first.
  *
  * @param sources - Project file access.
  * @param spec - Path or URL.

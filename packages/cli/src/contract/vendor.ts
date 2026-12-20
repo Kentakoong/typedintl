@@ -10,8 +10,8 @@ import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
 import { isGoPackageName } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
-import { diffRegistries, type RegistryDiff } from "./diff.js";
-import { fileHash, normalizeEol, registryHash } from "./registry-hash.js";
+import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
+import { fileHash, normalizeEol, registryHash, textSha256 } from "./registry-hash.js";
 import {
   isUrlSpec,
   loadRegistrySource,
@@ -21,16 +21,36 @@ import {
 
 /** `errors.registry.lock.json`: where a vendored registry came from and what it hashed to. */
 export interface ContractLock {
-  /** The `--from` source: a path, an https URL or a git+https URL. */
+  /**
+   * The `--from` source: a path, an https URL or a git+https URL (a local checkout is recorded as
+   * its https `origin` when it has one).
+   */
   readonly source: string;
+  /** The commit a git source resolved to when pulled; `pull --frozen` refuses another. */
+  readonly commit?: string | undefined;
   /** Format of `source` when it is not a typedintl registry (it was converted when pulled). */
   readonly sourceFormat?: "code-list-v3" | undefined;
+  /**
+   * SHA-256 (hex) of the source file as fetched, before any conversion: the same digest as the
+   * source's own `sha256sum`. Absent for a registry module.
+   */
+  readonly sourceSha256?: string | undefined;
+  /** Where `--keep-source` vendored the source file byte for byte; checked against `sourceSha256`. */
+  readonly sourceFile?: string | undefined;
   /** Registry `name`. */
   readonly name: string;
   /** Registry `version`. */
   readonly version: string;
-  /** {@link registryHash} of the vendored registry. */
+  /**
+   * {@link registryHash} of the vendored registry: the contract hash, of its wire contract only
+   * (no titles, descriptions or extensions), as in the headers of generated files.
+   */
   readonly sha256: string;
+  /**
+   * SHA-256 (hex) of the vendored registry file, line endings normalized: every byte of it,
+   * titles and extensions included. `contract check` fails on any edit.
+   */
+  readonly fileSha256?: string | undefined;
   /** The `--gen` targets; `contract check` regenerates each and compares every file it produces. */
   readonly targets: readonly LockTarget[];
   /** Every generated file (runtime files included) and the `sha256:<hex>` of its content. */
@@ -72,8 +92,15 @@ function parseLock(text: string, file: string): ContractLock {
   }
   const generated = isObj(raw["generated"]) ? raw["generated"] : {};
   const targets: unknown[] = Array.isArray(raw["targets"]) ? raw["targets"] : [];
+  const optional = (key: string): string | undefined =>
+    typeof raw[key] === "string" ? raw[key] : undefined;
   return {
     source: String(raw["source"]),
+    commit: optional("commit"),
+    sourceFormat: raw["sourceFormat"] === "code-list-v3" ? "code-list-v3" : undefined,
+    sourceSha256: optional("sourceSha256"),
+    sourceFile: optional("sourceFile"),
+    fileSha256: optional("fileSha256"),
     name: String(raw["name"]),
     version: String(raw["version"]),
     sha256: String(raw["sha256"]),
@@ -210,6 +237,12 @@ export interface PullOptions extends RegistrySourceOptions {
    * `sha256:` prefix is allowed): nothing is written.
    */
   readonly expectSha256?: string | undefined;
+  /**
+   * Also vendor the source file byte for byte at this path (`--keep-source`), next to the
+   * converted registry: the lock records it as `sourceFile`, and `contract check` holds it to
+   * `sourceSha256`. Needs a source read as a file (not a registry module).
+   */
+  readonly keepSource?: string | undefined;
 }
 
 /** Result of {@link pullContract}. */
@@ -236,10 +269,21 @@ function resolveFrom(
 }
 
 const SHA256_PREFIX_RE = /^sha256:/iu;
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+
+/** What a pull would vendor, as the pins compare it. */
+interface Pulled {
+  /** {@link registryHash}. */
+  readonly hash: string;
+  /** SHA-256 of the file to vendor. */
+  readonly fileSha256: string;
+  /** The commit a git source resolved to. */
+  readonly commit: string | undefined;
+}
 
 /** Why the pulled registry is refused under `frozen` / `expectSha256`, if it is. */
 function pinIssues(
-  hash: string,
+  pulled: Pulled,
   options: PullOptions,
   pinned: {
     readonly lock: ContractLock | undefined;
@@ -248,6 +292,7 @@ function pinIssues(
   },
 ): RegistryIssue[] {
   const issues: RegistryIssue[] = [];
+  const { hash } = pulled;
   const expected = options.expectSha256?.replace(SHA256_PREFIX_RE, "").toLowerCase();
   if (expected !== undefined && expected !== hash) {
     issues.push({
@@ -255,13 +300,66 @@ function pinIssues(
       message: `${pinned.spec} has sha256 ${hash}, not the expected ${expected} (--expect-sha256). Nothing was written.`,
     });
   }
-  if (options.frozen === true && pinned.lock !== undefined && pinned.lock.sha256 !== hash) {
+  const { lock, lockFile, spec } = pinned;
+  if (options.frozen !== true || lock === undefined) return issues;
+  if (lock.commit !== undefined && pulled.commit !== undefined && lock.commit !== pulled.commit) {
+    issues.push({
+      path: "commit",
+      message: `${spec} resolved to commit ${pulled.commit}, but ${lockFile} pins ${lock.commit} (--frozen). Nothing was written; pin the commit in the source (#<sha>:<path>), or pull without --frozen to update the lock.`,
+    });
+  }
+  if (lock.sha256 !== hash) {
     issues.push({
       path: "sha256",
-      message: `${pinned.spec} has sha256 ${hash}, but ${pinned.lockFile} pins ${pinned.lock.sha256} (--frozen). Nothing was written; pull without --frozen to update the lock.`,
+      message: `${spec} has sha256 ${hash}, but ${lockFile} pins ${lock.sha256} (--frozen). Nothing was written; pull without --frozen to update the lock.`,
+    });
+  } else if (lock.fileSha256 !== undefined && lock.fileSha256 !== pulled.fileSha256) {
+    issues.push({
+      path: "fileSha256",
+      message: `${spec} would vendor a file with sha256 ${pulled.fileSha256}, but ${lockFile} pins ${lock.fileSha256} (--frozen): its titles, descriptions, extensions or formatting changed. Nothing was written; pull without --frozen to update the lock.`,
     });
   }
   return issues;
+}
+
+/** `version` raised by the strictest class of change, as semver (and, before 1.0.0, one place lower) asks. */
+function bumpVersion(version: string, level: ChangeClass | "none"): string {
+  const match = SEMVER_RE.exec(version);
+  const [major, minor, patch] = [1, 2, 3].map((index) => Number(match?.[index] ?? 0));
+  if (major === undefined || minor === undefined || patch === undefined) return version;
+  const preStable = major === 0;
+  if (level === "major" || level === "forbidden") {
+    return preStable ? `0.${minor + 1}.0` : `${major + 1}.0.0`;
+  }
+  if (level === "minor") return preStable ? `0.${minor}.${patch + 1}` : `${major}.${minor + 1}.0`;
+  if (level === "patch") return `${major}.${minor}.${patch + 1}`;
+  return version;
+}
+
+/**
+ * A converted code list without a contract version of its own gets one derived from the vendored
+ * copy it replaces: that copy's version, raised by the class of the changes since (`1.0.0` for the
+ * first pull). Pulling the same source again keeps the version.
+ */
+function withDerivedVersion(loaded: LoadedRegistrySource, previous: unknown): LoadedRegistrySource {
+  if (loaded.versioned || !isObj(loaded.raw)) return loaded;
+  const prior = isObj(previous) ? previous["version"] : undefined;
+  let version = "1.0.0";
+  if (typeof prior === "string" && SEMVER_RE.test(prior)) {
+    version = bumpVersion(prior, diffRegistries(previous, { ...loaded.raw, version: prior }).level);
+  }
+  const raw = { ...loaded.raw, version };
+  return { ...loaded, raw, text: `${JSON.stringify(raw, null, 2)}\n` };
+}
+
+/** The vendored registry, parsed; `undefined` when it is missing, unreadable or not JSON. */
+async function readVendored(sources: SourceProvider, file: string): Promise<unknown> {
+  try {
+    const text = await readOptional(sources, file, "Registry");
+    return text === undefined ? undefined : JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -334,9 +432,13 @@ async function generateTargets(
 }
 
 /**
- * `typedintl contract pull`: copy or fetch a registry, validate it, vendor it at `out`, generate
- * the `gen` targets from it and write the lock (`source`, `name`, `version`, `sha256`,
- * `generated`). Nothing is written when the registry is invalid.
+ * `typedintl contract pull`: copy or fetch a registry, validate it, vendor it at `out` (and the
+ * source file as is at `keepSource`), generate the `gen` targets from it and write the lock
+ * (`source`, the `commit` a git source resolved to, `sourceSha256` of the source file, `name`,
+ * `version`, the contract hash `sha256`, `fileSha256` of the vendored file, `generated`). A
+ * converted code list without a contract version gets `contractVersion`, else the vendored copy's
+ * version raised by the class of the changes since. Nothing is written when the registry is
+ * invalid or a pin refuses it.
  *
  * @param sources - Project file access (writes go through it).
  * @param options - Source, output paths, generators and network limits.
@@ -348,25 +450,30 @@ export async function pullContract(
 ): Promise<PullResult> {
   const out = options.out ?? DEFAULT_REGISTRY_FILE;
   const lockFile = options.lock ?? DEFAULT_LOCK_FILE;
+  const { keepSource } = options;
   const previous = await readPreviousLock(sources, lockFile, options.frozen === true);
-  const loaded = await loadRegistrySource(
-    sources,
-    resolveFrom(options, previous, lockFile),
-    options,
-  );
+  const loaded = await loadForPull(sources, options, { previous, lockFile, out });
   const json = toRegistryJson(loaded.raw);
   const issues = registryIssues(loaded.raw, json);
   if (issues.length > 0) return { issues, lock: undefined, codes: 0, written: [] };
   const hash = registryHash(loaded.raw);
-  const refused = pinIssues(hash, options, { lock: previous, lockFile, spec: loaded.spec });
+  const fileSha256 = textSha256(normalizeEol(loaded.text));
+  const refused = pinIssues({ hash, fileSha256, commit: loaded.commit }, options, {
+    lock: previous,
+    lockFile,
+    spec: loaded.spec,
+  });
   if (refused.length > 0) return { issues: refused, lock: undefined, codes: 0, written: [] };
   // Generate everything in memory first, then refuse before writing anything when any output
-  // (registry, lock, generated and runtime files) is a symlink or resolves outside the workspace.
+  // (registry, kept source, lock, generated and runtime files) is a symlink or resolves outside
+  // the workspace.
   const targets = lockTargets(options.gen, previous);
   const outputs = await generateTargets({ file: out, text: loaded.text }, targets);
-  const written = [out, lockFile, ...outputs.keys()];
+  const kept = keepSource === undefined ? [] : [keepSource];
+  const written = [out, ...kept, lockFile, ...outputs.keys()];
   await Promise.all(written.map((file) => checkProjectOutput(sources, file)));
   await sources.writeFile(out, loaded.text);
+  if (keepSource !== undefined) await sources.writeFile(keepSource, loaded.sourceText ?? "");
   const generated: Record<string, string> = {};
   for (const [file, content] of outputs) {
     // oxlint-disable-next-line no-await-in-loop -- Generated files are written one by one.
@@ -374,11 +481,11 @@ export async function pullContract(
     generated[file] = fileHash(content);
   }
   const lock: ContractLock = {
-    source: loaded.spec,
-    ...(loaded.format === "code-list-v3" ? { sourceFormat: loaded.format } : {}),
+    ...sourceFields(loaded, keepSource),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
     sha256: hash,
+    fileSha256,
     targets,
     generated: Object.fromEntries(
       // Code-unit order (the keys are unique), never localeCompare: the lock must not depend on
@@ -388,7 +495,49 @@ export async function pullContract(
   };
   await sources.writeFile(lockFile, `${JSON.stringify(lock, null, 2)}\n`);
   const codes = isObj(json["codes"]) ? Object.keys(json["codes"]).length : 0;
-  return { issues, lock, codes, written: [out, ...Object.keys(generated), lockFile] };
+  return { issues, lock, codes, written: [out, ...kept, ...Object.keys(generated), lockFile] };
+}
+
+/**
+ * The registry a pull vendors: read from `--from` (else the lock's source), checked against
+ * `--keep-source` and `--contract-version`, with a derived version when it has none of its own.
+ */
+async function loadForPull(
+  sources: SourceProvider,
+  options: PullOptions,
+  files: {
+    readonly previous: ContractLock | undefined;
+    readonly lockFile: string;
+    readonly out: string;
+  },
+): Promise<LoadedRegistrySource> {
+  const { contractVersion, keepSource } = options;
+  if (contractVersion !== undefined && !SEMVER_RE.test(contractVersion)) {
+    throw new Error(`--contract-version "${contractVersion}" is not a semver version (1.2.0).`);
+  }
+  const from = resolveFrom(options, files.previous, files.lockFile);
+  const loaded = await loadRegistrySource(sources, from, options);
+  if (keepSource !== undefined && loaded.sourceText === undefined) {
+    throw new Error(
+      `--keep-source needs a source read as a file; ${loaded.spec} is a registry module.`,
+    );
+  }
+  if (loaded.versioned) return loaded;
+  return withDerivedVersion(loaded, await readVendored(sources, files.out));
+}
+
+/** The lock fields that say where the registry came from, in lock order. */
+function sourceFields(
+  loaded: LoadedRegistrySource,
+  keepSource: string | undefined,
+): Pick<ContractLock, "source" | "commit" | "sourceFormat" | "sourceSha256" | "sourceFile"> {
+  return {
+    source: loaded.spec,
+    ...(loaded.commit === undefined ? {} : { commit: loaded.commit }),
+    ...(loaded.format === "code-list-v3" ? { sourceFormat: loaded.format } : {}),
+    ...(loaded.sourceText === undefined ? {} : { sourceSha256: textSha256(loaded.sourceText) }),
+    ...(keepSource === undefined ? {} : { sourceFile: keepSource }),
+  };
 }
 
 /** Rule ids of `typedintl contract check` findings. */
@@ -505,7 +654,10 @@ async function againstSource(
   lock: ContractLock,
 ): Promise<string | undefined> {
   if (options.against !== undefined) return options.against;
-  if (lock.source.length === 0 || isUrlSpec(lock.source)) return undefined;
+  // Neither a URL nor a local checkout (`<repo>#<ref>:<path>`) is read implicitly.
+  if (lock.source.length === 0 || isUrlSpec(lock.source) || lock.source.includes("#")) {
+    return undefined;
+  }
   try {
     await sources.readFile(await resolveProjectFile(sources, lock.source, "Source"));
     return lock.source;
@@ -518,7 +670,7 @@ async function checkAgainst(
   sources: SourceProvider,
   compared: {
     readonly vendored: unknown;
-    readonly vendoredHash: string;
+    readonly registryText: string;
     readonly lock: ContractLock;
   },
   options: ContractCheckOptions & { readonly out: string },
@@ -526,7 +678,9 @@ async function checkAgainst(
 ): Promise<Pick<ContractCheckResult, "diff" | "against">> {
   const against = await againstSource(sources, options, compared.lock);
   if (against === undefined) return { diff: undefined };
-  const source: LoadedRegistrySource = await loadRegistrySource(sources, against, options);
+  const { vendored } = compared;
+  // What a pull would vendor now: a version derived as the pull derives it.
+  const source = withDerivedVersion(await loadRegistrySource(sources, against, options), vendored);
   const invalid = registryIssues(source.raw, toRegistryJson(source.raw));
   if (invalid.length > 0) {
     // A diff of what the projection could read would hide the broken parts.
@@ -539,34 +693,87 @@ async function checkAgainst(
     }
     return { diff: undefined, against };
   }
-  const { vendored } = compared;
-  const diff = diffRegistries(vendored, source.raw);
-  // Drift is a different registryHash with a classified change or a new version between the
-  // canonical forms (anything else, such as a reordered set, is no drift); documentation-only
-  // differences are informational.
-  const versionChanged = diff.fromVersion !== diff.toVersion;
-  if (diff.changes.length === 0 && !versionChanged) return { diff: undefined, against };
-  if (registryHash(source.raw) === compared.vendoredHash) {
-    return { diff: diff.changes.length > 0 ? diff : undefined, against };
+  // Drift is any difference from the file a pull would write: a classified change (titles and
+  // extensions included), a new version, or formatting and order.
+  if (normalizeEol(source.text) === normalizeEol(compared.registryText)) {
+    return { diff: undefined, against };
   }
-  const what =
-    diff.changes.length > 0
-      ? `${diff.changes.length} change(s), ${diff.level}`
-      : `version ${diff.fromVersion} -> ${diff.toVersion}, no contract changes`;
+  const diff = diffRegistries(vendored, source.raw);
+  let what = "formatting or order only";
+  if (diff.changes.length > 0) what = `${diff.changes.length} change(s), ${diff.level}`;
+  else if (diff.fromVersion !== diff.toVersion) {
+    what = `version ${diff.fromVersion} -> ${diff.toVersion}, no contract changes`;
+  }
   report({
     rule: "contract-drift",
     file: options.out,
     message: `${options.out} differs from ${against} (${what}). Run "typedintl contract pull --from ${against}".`,
   });
-  return { diff, against };
+  return { diff: diff.changes.length > 0 ? diff : undefined, against };
+}
+
+/** Findings for the file `--keep-source` vendored next to the registry. */
+async function checkKeptSource(
+  sources: SourceProvider,
+  lock: ContractLock,
+  lockFile: string,
+  report: (finding: ContractFinding) => void,
+): Promise<void> {
+  const file = lock.sourceFile;
+  if (file === undefined) return;
+  const text = await readOptional(sources, file, "Source");
+  if (text === undefined) {
+    report({
+      rule: "contract-registry-missing",
+      file,
+      message: `${file} is missing. Run "typedintl contract pull".`,
+    });
+  } else if (textSha256(text) !== lock.sourceSha256) {
+    report({
+      rule: "contract-hash-mismatch",
+      file,
+      message: `${file} does not match the sourceSha256 in ${lockFile}: it was edited by hand. Run "typedintl contract pull".`,
+    });
+  }
+}
+
+/** Findings for the vendored file's hashes: every byte, then the contract hash. */
+function checkHashes(
+  vendored: { readonly text: string; readonly hash: string },
+  files: { readonly lock: ContractLock; readonly lockFile: string; readonly out: string },
+  report: (finding: ContractFinding) => void,
+): void {
+  const { lock, lockFile, out } = files;
+  if (lock.fileSha256 === undefined) {
+    report({
+      rule: "contract-lock-mismatch",
+      file: lockFile,
+      message: `${lockFile} has no fileSha256 (typedintl 0.5 and earlier did not record it), so a hand edit of a title or an extension would pass. Run "typedintl contract pull --frozen" to record it.`,
+    });
+  } else if (textSha256(normalizeEol(vendored.text)) !== lock.fileSha256) {
+    report({
+      rule: "contract-hash-mismatch",
+      file: out,
+      message: `${out} does not match the fileSha256 in ${lockFile}: it was edited by hand (a title, an extension or any other byte) or pulled without the lock. Run "typedintl contract pull".`,
+    });
+    return;
+  }
+  if (vendored.hash !== lock.sha256) {
+    report({
+      rule: "contract-hash-mismatch",
+      file: out,
+      message: `${out} does not match the sha256 in ${lockFile}: it was edited by hand or pulled without the lock. Run "typedintl contract pull".`,
+    });
+  }
 }
 
 /**
  * `typedintl contract check`: CI drift check of a vendored registry. Reports a missing lock or
- * registry, an invalid registry, a registry whose hash (or name and version) differs from the lock,
- * generated files that are missing, stale or edited, and a source that differs from the vendored
- * copy (with the classified changes): `against`, or by default the lock's source when it is a
- * local path that exists (network sources need an explicit `against`).
+ * registry, an invalid registry, a registry (or kept source file) that differs from its hash in
+ * the lock by any byte, a name and version that differ from the lock, generated files that are
+ * missing, stale or edited, and a source from which a pull would vendor another file (with the
+ * classified changes): `against`, or by default the lock's source when it is a local path that
+ * exists (network sources and checkouts need an explicit `against`).
  *
  * @param sources - Project file access.
  * @param options - Paths and the optional `against` source.
@@ -622,14 +829,12 @@ export async function checkContract(
     });
   }
   if (findings.length > 0) return { findings, diff: undefined };
-  const vendoredHash = registryHash(vendored);
-  if (vendoredHash !== lock.sha256) {
-    report({
-      rule: "contract-hash-mismatch",
-      file: out,
-      message: `${out} does not match the sha256 in ${lockFile}: it was edited by hand or pulled without the lock. Run "typedintl contract pull".`,
-    });
-  }
+  checkHashes(
+    { text: registryText, hash: registryHash(vendored) },
+    { lock, lockFile, out },
+    report,
+  );
+  await checkKeptSource(sources, lock, lockFile, report);
   if (json["name"] !== lock.name || json["version"] !== lock.version) {
     report({
       rule: "contract-lock-mismatch",
@@ -640,7 +845,7 @@ export async function checkContract(
   await checkGenerated(sources, { lock, lockFile, registryFile: out, registryText }, report);
   const compared = await checkAgainst(
     sources,
-    { vendored, vendoredHash, lock },
+    { vendored, registryText, lock },
     { ...options, out },
     report,
   );
@@ -698,18 +903,7 @@ export function formatContractCheck(
     }
     return lines.join("\n");
   }
-  if (result.findings.length === 0) {
-    const docs =
-      result.diff === undefined
-        ? []
-        : [
-            escapeControls(
-              `Documentation differs from ${result.against ?? "the source"} (informational):`,
-            ),
-            ...formatDiffLines(result.diff),
-          ];
-    return ["Error contract is in sync with its lock.", ...docs].join("\n");
-  }
+  if (result.findings.length === 0) return "Error contract is in sync with its lock.";
   const lines = result.findings.map(
     (finding) => `✖ [${finding.rule}] ${escapeControls(finding.message)}`,
   );
@@ -718,23 +912,52 @@ export function formatContractCheck(
 }
 
 /**
+ * Whether `contract diff --require-bump` fails: on a forbidden change, on a bump smaller than the
+ * changes, and on any change when an input has no contract version (a code list without
+ * `contractVersion`), since no version of it can show a bump.
+ *
+ * @param diff - The classified changes.
+ * @param unversioned - Inputs without a contract version of their own.
+ * @returns `true` when the bump is not covered.
+ */
+export function bumpMissing(diff: RegistryDiff, unversioned: readonly string[]): boolean {
+  if (unversioned.length > 0) return diff.level !== "none";
+  return !diff.bumpOk;
+}
+
+/** Why `--require-bump` fails, if it does. */
+function bumpVerdict(diff: RegistryDiff, unversioned: readonly string[]): string | undefined {
+  if (!bumpMissing(diff, unversioned)) return undefined;
+  if (unversioned.length === 0) {
+    return `version ${diff.fromVersion} -> ${diff.toVersion} is a ${diff.bump} bump, but the changes are ${diff.level}.`;
+  }
+  const which =
+    unversioned.length === 1 ? `${unversioned[0] ?? ""} has` : `${unversioned.join(" and ")} have`;
+  const needed =
+    diff.level === "forbidden"
+      ? "no bump can cover them (forbidden)"
+      : `the changes need a ${diff.level} bump`;
+  return `${which} no contract version (contractVersion): ${needed}. Add contractVersion to the source, or diff the vendored copies, whose versions contract pull derives.`;
+}
+
+/**
  * Render `contract diff` results.
  *
  * @param diff - The classified changes.
  * @param format - `pretty`, `json` or `github`.
  * @param requireBump - Whether the bump is enforced (adds the verdict).
+ * @param unversioned - Inputs without a contract version of their own (code lists without
+ * `contractVersion`): with `requireBump`, any change fails, with the bump it needs.
  * @returns The report.
  */
 export function formatContractDiff(
   diff: RegistryDiff,
   format: ContractFormat,
   requireBump: boolean,
+  unversioned: readonly string[] = [],
 ): string {
   if (format === "json") return JSON.stringify(diff, null, 2);
-  const verdict =
-    requireBump && !diff.bumpOk
-      ? `version ${diff.fromVersion} -> ${diff.toVersion} is a ${diff.bump} bump, but the changes are ${diff.level}.`
-      : undefined;
+  const verdict = requireBump ? bumpVerdict(diff, unversioned) : undefined;
   const forbidden =
     diff.level === "forbidden"
       ? "forbidden changes: codes are never renamed or reused."

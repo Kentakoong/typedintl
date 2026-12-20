@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -162,9 +163,11 @@ describe("typedintl contract pull", () => {
     const lock: unknown = JSON.parse(await read(sources, "errors.registry.lock.json"));
     expect(lock).toEqual({
       source: "upstream/errors.registry.json",
+      sourceSha256: createHash("sha256").update(TEXT).digest("hex"),
       name: "shop-api",
       version: "1.0.0",
       sha256: registryHash(REGISTRY),
+      fileSha256: createHash("sha256").update(TEXT).digest("hex"),
       targets: [{ lang: "ts", out: "src/errors.registry.ts" }],
       generated: {
         "src/errors.registry.ts": fileHash(await read(sources, "src/errors.registry.ts")),
@@ -645,19 +648,18 @@ describe("typedintl contract check", () => {
     expect(viaGit).toEqual({ findings: [], diff: undefined });
   });
 
-  it("--against compares by registryHash; documentation differences are informational", async () => {
+  it("--against reports documentation differences as drift: a pull would change the file", async () => {
     const { sources, run, stdout } = await pulled();
     const doc = structuredClone(REGISTRY);
     doc.codes["auth.email_taken"].title = "Retitled";
     doc.codes["auth.email_taken"].params.email.description = "Other";
     await sources.writeFile("upstream/errors.registry.json", JSON.stringify(doc));
     const result = await checkContract(sources, { against: "upstream/errors.registry.json" });
-    expect(result.findings).toEqual([]);
+    expect(result.findings.map((finding) => finding.rule)).toEqual(["contract-drift"]);
     expect(result.diff?.level).toBe("patch");
-    expect(await run("contract", "check", "--against", "upstream/errors.registry.json")).toBe(0);
+    expect(await run("contract", "check", "--against", "upstream/errors.registry.json")).toBe(1);
     const text = stdout.join("\n");
-    expect(text).toContain("Error contract is in sync with its lock.");
-    expect(text).toContain("Documentation differs from upstream/errors.registry.json");
+    expect(text).toContain("2 change(s), patch");
     expect(text).toContain("codes.auth.email_taken.title");
   });
 

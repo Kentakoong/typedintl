@@ -103,6 +103,14 @@ export {
   type RegistryJsonOptions,
 } from "./registry/canonical.js";
 export type { ErrorParamFormatContext, ErrorParamFormatters } from "./registry/format.js";
+export {
+  codeFromLegacyNumber,
+  codeListField,
+  type CodeListFieldName,
+  type CodeListFieldValue,
+  type LegacyNumberCode,
+  type RegistryWithExtensions,
+} from "./registry/code-list.js";
 export { p, type OptionalParam, type Param } from "./registry/param.js";
 export { validationCodes, type ValidationCodes } from "./registry/presets.js";
 export { TRANSPORT_CODES, type TransportCodes } from "./registry/transport.js";

@@ -1,0 +1,205 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { loadRegistrySource, parseGitSource } from "../../src/contract/source.js";
+import { checkContract, pullContract } from "../../src/contract/vendor.js";
+import { createDiskSourceProvider } from "../../src/project/source-provider.js";
+
+const REGISTRY = {
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["auth"],
+  codes: { "auth.email_taken": { status: 409, title: "Email taken" } },
+};
+const text = (registry: object): string => `${JSON.stringify(registry, null, 2)}\n`;
+const FIRST = text(REGISTRY);
+const SECOND = text({
+  ...REGISTRY,
+  version: "1.1.0",
+  codes: { ...REGISTRY.codes, "auth.locked": { status: 423 } },
+});
+const FILE = "contracts/errors.json";
+/** The https URL the test git config rewrites to a local bare repository. */
+const REMOTE = "https://git.example.test/acme/api.git";
+
+const dirs: string[] = [];
+async function temp(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "typedintl-git-source-"));
+  dirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync(
+    "git",
+    ["-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args],
+    { cwd, encoding: "utf8" },
+  ).trim();
+}
+
+let upstream = "";
+let first = "";
+let second = "";
+
+beforeAll(async () => {
+  upstream = await temp();
+  git(upstream, "init", "--quiet", "-b", "main");
+  await mkdir(path.join(upstream, "contracts"));
+  await writeFile(path.join(upstream, FILE), FIRST);
+  git(upstream, "add", ".");
+  git(upstream, "commit", "--quiet", "-m", "first");
+  first = git(upstream, "rev-parse", "HEAD");
+  await writeFile(path.join(upstream, FILE), SECOND);
+  git(upstream, "commit", "--quiet", "-am", "second");
+  second = git(upstream, "rev-parse", "HEAD");
+  // The working tree differs from every commit: a local source reads committed blobs only.
+  await writeFile(path.join(upstream, FILE), "not json");
+
+  const bare = path.join(await temp(), "api.git");
+  git(upstream, "clone", "--quiet", "--bare", upstream, bare);
+  git(bare, "config", "uploadpack.allowFilter", "true");
+  git(bare, "config", "uploadpack.allowAnySHA1InWant", "true");
+  // https://git.example.test/acme/api.git -> the bare repository, over file:// (tests only).
+  const config = path.join(await temp(), "gitconfig");
+  await writeFile(
+    config,
+    `[url "file://${bare}"]\n\tinsteadOf = ${REMOTE}\n[protocol "file"]\n\tallow = always\n`,
+  );
+  vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+  vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+  // The local checkout's origin is the https remote (as written over ssh, as most clones are).
+  git(upstream, "remote", "add", "origin", "git@git.example.test:acme/api.git");
+});
+
+afterAll(async () => {
+  vi.unstubAllEnvs();
+  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function project() {
+  const dir = await temp();
+  await writeFile(path.join(dir, "package.json"), JSON.stringify({ workspaces: [] }));
+  return { dir, sources: createDiskSourceProvider(dir) };
+}
+
+async function lockOf(dir: string): Promise<Record<string, unknown>> {
+  const parsed: unknown = JSON.parse(
+    await readFile(path.join(dir, "errors.registry.lock.json"), "utf8"),
+  );
+  if (typeof parsed !== "object" || parsed === null) throw new TypeError("not a lock");
+  return { ...parsed };
+}
+const sha256 = (value: string): string => createHash("sha256").update(value).digest("hex");
+
+describe("git sources pinned to a commit", () => {
+  it("parses a commit SHA as the ref", () => {
+    expect(parseGitSource(`git+${REMOTE}#${first}:${FILE}`)).toEqual({
+      repo: REMOTE,
+      ref: first,
+      file: FILE,
+    });
+  });
+
+  it("fetches the file at a commit SHA and records the commit in the lock", async () => {
+    const { dir, sources } = await project();
+    const result = await pullContract(sources, { from: `git+${REMOTE}#${first}:${FILE}` });
+    expect(result.issues).toEqual([]);
+    expect(await readFile(path.join(dir, "errors.registry.json"), "utf8")).toBe(FIRST);
+    expect(await lockOf(dir)).toMatchObject({
+      source: `git+${REMOTE}#${first}:${FILE}`,
+      commit: first,
+      sourceSha256: sha256(FIRST),
+      fileSha256: sha256(FIRST),
+    });
+  });
+
+  it("records the commit a branch resolved to, and --frozen refuses a moved commit", async () => {
+    const { dir, sources } = await project();
+    const from = `git+${REMOTE}#main:${FILE}`;
+    const loaded = await loadRegistrySource(sources, from);
+    expect(loaded.commit).toBe(second);
+    await pullContract(sources, { from });
+    expect(await lockOf(dir)).toMatchObject({ source: from, commit: second });
+    expect((await pullContract(sources, { frozen: true })).issues).toEqual([]);
+
+    // The lock pinned another commit of the branch: --frozen refuses, even for the same file.
+    const lock = await lockOf(dir);
+    await writeFile(
+      path.join(dir, "errors.registry.lock.json"),
+      JSON.stringify({ ...lock, commit: first }),
+    );
+    const refused = await pullContract(sources, { frozen: true });
+    expect(refused.issues.map((issue) => issue.path)).toEqual(["commit"]);
+    expect(refused.issues[0]?.message).toContain(`resolved to commit ${second}, but`);
+  });
+
+  it("reports a commit the repository does not have", async () => {
+    const { sources } = await project();
+    const missing = "0".repeat(40);
+    await expect(
+      pullContract(sources, { from: `git+${REMOTE}#${missing}:${FILE}` }),
+    ).rejects.toThrow(/Cannot read .*: /u);
+  });
+});
+
+describe("a local checkout as a source", () => {
+  it("reads the committed blob at a ref, records the commit and the remote, not the path", async () => {
+    const { dir, sources } = await project();
+    const relative = path.relative(dir, upstream).replaceAll("\\", "/");
+    const result = await pullContract(sources, { from: `${relative}#${first}:${FILE}` });
+    expect(result.issues).toEqual([]);
+    // The committed blob, never the working tree (which is not even JSON here).
+    expect(await readFile(path.join(dir, "errors.registry.json"), "utf8")).toBe(FIRST);
+    expect(await lockOf(dir)).toMatchObject({
+      source: `git+${REMOTE}#${first}:${FILE}`,
+      commit: first,
+    });
+
+    await pullContract(sources, { from: `${relative}#main:${FILE}` });
+    expect(await lockOf(dir)).toMatchObject({
+      source: `git+${REMOTE}#main:${FILE}`,
+      commit: second,
+    });
+    // A re-pull reads the lock's source (the remote) and gets the same commit.
+    expect((await pullContract(sources, { frozen: true })).issues).toEqual([]);
+    expect((await checkContract(sources)).findings).toEqual([]);
+  });
+
+  it("keeps the path when the checkout has no https-reachable origin", async () => {
+    const { dir, sources } = await project();
+    const repo = await temp();
+    git(repo, "init", "--quiet", "-b", "main");
+    await writeFile(path.join(repo, "errors.json"), FIRST);
+    git(repo, "add", ".");
+    git(repo, "commit", "--quiet", "-m", "only");
+    const relative = path.relative(dir, repo).replaceAll("\\", "/");
+    await pullContract(sources, { from: `${relative}#main:errors.json` });
+    expect(await lockOf(dir)).toMatchObject({
+      source: `${relative}#main:errors.json`,
+      commit: git(repo, "rev-parse", "HEAD"),
+    });
+  });
+
+  it("refuses a missing file, a symlink and a path that is not a repository", async () => {
+    const { dir, sources } = await project();
+    const relative = path.relative(dir, upstream).replaceAll("\\", "/");
+    await expect(pullContract(sources, { from: `${relative}#main:nope.json` })).rejects.toThrow(
+      /nope\.json is not in commit/u,
+    );
+    const linked = await temp();
+    git(linked, "init", "--quiet", "-b", "main");
+    execFileSync("ln", ["-s", "/etc/hosts", path.join(linked, "errors.json")]);
+    git(linked, "add", ".");
+    git(linked, "commit", "--quiet", "-m", "link");
+    await expect(
+      pullContract(sources, { from: `${path.relative(dir, linked)}#main:errors.json` }),
+    ).rejects.toThrow(/is a symlink/u);
+    const plain = await temp();
+    await expect(
+      pullContract(sources, { from: `${path.relative(dir, plain)}#main:errors.json` }),
+    ).rejects.toThrow(/not a git repository/u);
+  });
+});
