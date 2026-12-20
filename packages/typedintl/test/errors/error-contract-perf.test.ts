@@ -6,7 +6,8 @@ const TSC = fileURLToPath(new URL("../../../../node_modules/typescript/bin/tsc",
 const PROJECT = fileURLToPath(new URL("../fixtures/tsconfig.large-registry.json", import.meta.url));
 /**
  * Budget for the whole program (typedintl sources plus the 900-code registry and catalog). Measured
- * 1.31M (TS 7.0) with leaves-up catalog paths; 1.93M before.
+ * 1.39M (TS 7.0.2, with context params checked in every copy slot); 1.31M with leaves-up catalog
+ * paths before generic copy by status, titles and context checks; 1.93M before leaves-up paths.
  */
 const MAX_INSTANTIATIONS = 1_600_000;
 
