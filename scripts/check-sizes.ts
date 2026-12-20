@@ -145,9 +145,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
     // +~1 KB: `resolveLocaleRoute` (base path, redirect, ignored paths and files), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware` (not asked for ignored paths), `serializeLocaleCookie`, `clearLocaleCookie`, the `SameSite=None` check, and the `zh-TW, zh` script rule. Measured 4329 B + 1%.
-    // 0.6.0, +~25 B: `runWithLocale` exposes the request's locale to a route's reads (the loads the plugin adds before a route's code runs). Measured 3383 B + 1%.
-    // 0.6.0, +~55 B: the request locale's store is one per realm (`Symbol.for`), shared with a route's reads (the loads the plugin adds before a route's code runs). Measured 3413 B, within the budget.
-    maxGzipBytes: 4380,
+    // 0.6.0, +~55 B: the request locale's store is one per realm (`Symbol.for`), shared with a route's reads (the loads the plugin adds before a route's code runs). Measured 4419 B + 1%.
+    maxGzipBytes: 4465,
     allowImports: ["node:*"],
   },
   {
@@ -155,9 +154,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
     // +~1 KB: routing (`resolveLocaleRoute`), `preferred` (not asked for ignored paths), the cookie check at setup, and the `zh-TW, zh` script rule. Measured 4110 B + 1%.
-    // 0.6.0, +~30 B: `runWithLocale` exposes the request's locale to a route's reads. Measured 3142 B + 1%.
-    // 0.6.0, +~55 B: the request locale's store is one per realm, shared with a route's reads. Measured 3167 B, within the budget.
-    maxGzipBytes: 4160,
+    // 0.6.0, +~55 B: the request locale's store is one per realm, shared with a route's reads. Measured 4202 B + 1%.
+    maxGzipBytes: 4245,
     allowImports: ["node:*"],
   },
   {
@@ -367,8 +365,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~180 B: `routeChunks(router)` (the route chunks a page's hints come from). Measured 4941 B + 1%.
     // 0.4.0 review, +~45 B: the set reads the chunks of `namespacePreloadLinks`' `routes` from this router. Measured 4986 B, within the budget.
     // +~1.5 KB: routing (`resolveLocaleRoute`; esbuild inlines the dynamic import, so this counts the chunk only an app with `redirect` or `preferred` loads), `preferred`, the server-route exemption, the locale sent across hydration, and the `zh-TW, zh` script rule. Measured 6445 B + 1%.
-    // 0.6.0, +~25 B: `runWithLocale` (in the lazy chunk) exposes the request's locale to a route's reads. Measured 5024 B + 1%.
-    // 0.6.0, +~60 B: the request locale's store (in the lazy chunk) is one per realm, shared with a route's reads. Measured 5049 B, within the budget.
+    // 0.6.0, +~60 B: the request locale's store (in the lazy chunk) is one per realm, shared with a route's reads. Measured 6496 B, within the budget.
     maxGzipBytes: 6510,
     allowImports: ["node:*"],
   },
@@ -391,10 +388,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10071 B + 1%.
     // 0.6.0, +~150 B: the `createIntl` additions. Measured 10284 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10665 B + 1%.
-    // 0.6.0, +~110 B (before the `createIntl` additions): the store loads a route's reads in the locales the route asks for (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here), a set tells its locales to them, and a render replays on a load another path finished. Measured with the `createIntl` additions below + 1%.
-    // 0.6.0, +~260 B (measured without the `createIntl` additions): the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured MEASURE B + 1%.
-    // 0.6.0, +~190 B: the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured 10475 B + 1%.
-    maxGzipBytes: 10780,
+    // 0.6.0, +~190 B: the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured 10890 B + 1%.
+    maxGzipBytes: 11000,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
