@@ -21,16 +21,12 @@ export {
 
 export {
   applyVaryHeader,
-  clearLocaleCookie,
   createLocaleMiddleware,
   createVaryHeader,
   getRequestLocale,
   runWithLocale,
-  serializeLocaleCookie,
   type LocaleMiddlewareConfig,
   type PreferredLocale,
   type SetLocaleCookieOptions,
   type VaryHeaderOptions,
 } from "./context.js";
-
-export { localeCookie, type LocaleCookie } from "../core/locale-cookie.js";

@@ -1388,6 +1388,8 @@ export interface TranslationFn<
    * Whether a string message exists at `key`, relative to this translator's namespace, in the active
    * locale or its fallback chain: `intl.has` for the joined key. Does not format and does not call
    * `onMissing`. Keys a syntax derives from plural forms exist too (i18next `item` for `item_one`).
+   * It reads the catalogs as they are now, while `t()` keeps what it found per key until a load
+   * changes a catalog: a catalog object changed in place after `createIntl` can make them differ.
    *
    * For a key that arrives at runtime (an error code, a server value) before `t(key)`: a `true`
    * answer narrows `key` to the namespace's keys it can be, so `t(key)` needs no cast, and requires

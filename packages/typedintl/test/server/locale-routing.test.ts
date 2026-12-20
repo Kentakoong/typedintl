@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
-import { defineI18n } from "../../src/core/index.js";
+import { defineI18n, serializeLocaleCookie } from "../../src/core/index.js";
 import { createProxy } from "../../src/providers/next/proxy.js";
 import {
   LOCALE_HEADER,
@@ -12,14 +12,12 @@ import {
 import { defineLocalizedRoutes } from "../../src/seo/index.js";
 import { i18nMiddleware, type HonoContextLike } from "../../src/server/hono/index.js";
 import {
-  clearLocaleCookie,
   createLocaleMiddleware,
   detectLocaleDetails,
   getRequestLocale,
   type IgnoredPaths,
   resolveLocaleRoute,
   runWithLocale,
-  serializeLocaleCookie,
 } from "../../src/server/index.js";
 
 const locales = ["en", "th", "zh-CN"] as const;
@@ -267,10 +265,10 @@ describe("locale cookie helpers", () => {
         sameSite: "None",
       }),
     ).toBe("lang=th; Max-Age=31536000; Domain=.example.com; Path=/; Secure; SameSite=None");
-    expect(clearLocaleCookie({ domain: ".example.com", secure: true, maxAge: 99 })).toBe(
+    expect(serializeLocaleCookie(null, { domain: ".example.com", secure: true, maxAge: 99 })).toBe(
       "locale=; Max-Age=0; Domain=.example.com; Path=/; Secure; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
     );
-    expect(() => clearLocaleCookie({ name: "bad name" })).toThrow(TypeError);
+    expect(() => serializeLocaleCookie(null, { name: "bad name" })).toThrow(TypeError);
   });
 });
 
@@ -743,7 +741,7 @@ describe("routing safety", () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a JS app's value
     const injected = { sameSite: "Lax; Domain=evil.test" } as unknown as { sameSite: "Lax" };
     expect(() => serializeLocaleCookie("th", injected)).toThrow(TypeError);
-    expect(() => clearLocaleCookie(injected)).toThrow(TypeError);
+    expect(() => serializeLocaleCookie(null, injected)).toThrow(TypeError);
     expect(() => createLocaleMiddleware({ ...base, setCookie: injected })).toThrow(TypeError);
     expect(() => i18nMiddleware(i18n, { cookie: injected })).toThrow(TypeError);
     for (const sameSite of ["Lax", "Strict"] as const) {

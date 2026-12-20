@@ -3,12 +3,7 @@ import { serializeCookie, type SetLocaleCookieOptions } from "../core/locale-coo
 import { detectLocaleDetails, type DetectLocaleConfig } from "./detect.js";
 import { type LocaleRoutingOptions, preferredFor, resolveLocaleRoute } from "./route.js";
 
-export {
-  clearLocaleCookie,
-  serializeCookie,
-  serializeLocaleCookie,
-  type SetLocaleCookieOptions,
-} from "../core/locale-cookie.js";
+export { serializeCookie, type SetLocaleCookieOptions } from "../core/locale-cookie.js";
 
 /** Options for building the `Vary` response header. */
 export interface VaryHeaderOptions {

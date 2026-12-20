@@ -185,6 +185,34 @@ describe("deep keys", () => {
   });
 });
 
+describe("a scope with more keys than one memo holds", () => {
+  it("keeps finding what it read while the keys cycle through up to twice the memo bound", () => {
+    const keys = 6000;
+    const reads = new Map<string, number>();
+    const catalog = new Proxy(
+      Object.fromEntries(Array.from({ length: keys }, (_, index) => [`k${index}`, `v${index}`])),
+      {
+        get(target, name, receiver) {
+          if (typeof name === "string" && name.startsWith("k")) {
+            reads.set(name, (reads.get(name) ?? 0) + 1);
+          }
+          return Reflect.get(target, name, receiver) as unknown;
+        },
+      },
+    );
+    const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
+    const call = (index: number): unknown => Reflect.apply(intl.t, undefined, [`k${index}`]);
+    for (let index = 0; index < keys; index++) expect(call(index)).toBe(`v${index}`);
+    reads.clear();
+    for (let round = 0; round < 3; round++) {
+      for (let index = 0; index < keys; index++) expect(call(index)).toBe(`v${index}`);
+    }
+    // Every key was found again from its entry: dropping all entries at the bound read most of
+    // them once per round.
+    expect([...reads.values()].reduce((sum, count) => sum + count, 0)).toBeLessThan(keys / 2);
+  });
+});
+
 /** `t.match` without the catalog's key and value types. */
 const call = (
   intl: { readonly t: { readonly match: (...args: never[]) => unknown } },
