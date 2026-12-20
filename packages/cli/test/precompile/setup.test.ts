@@ -91,6 +91,22 @@ describe("loadBuildSetup", () => {
     );
   });
 
+  it("fails on JSON catalogs in the simple and i18next syntaxes too", async () => {
+    write("ws/json-i18next/locales/en.ts", 'export default { hi: "Hi {{name}}" };\n');
+    write("ws/json-i18next/locales/de.json", '{ "hi": "Hallo {{name}}" }\n');
+    write(
+      "ws/json-i18next/typedintl.config.json",
+      JSON.stringify({
+        locales: ["en", "de"],
+        syntax: "i18next",
+        catalogs: ["locales/*.{ts,json}"],
+      }),
+    );
+    await expect(loadBuildSetup({}, path.join(tmp, "ws/json-i18next"))).rejects.toThrow(
+      "locales/de.json is a JSON catalog",
+    );
+  });
+
   it("ignores JSON that is no catalog, and keeps precompiling", async () => {
     write("ws/json-tooling/locales/en.ts", 'export default { hi: "Hi {name}" };\n');
     write("ws/json-tooling/locales/tsconfig.json", "{}\n");

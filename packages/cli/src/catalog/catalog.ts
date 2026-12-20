@@ -944,8 +944,13 @@ export async function catalogFilesInMergeOrder(
 
 /** A BCP 47-ish language tag (`en`, `pt-BR`, `zh_Hant`). */
 const LOCALE_TAG_RE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/iu;
-/** JSON files that are tooling config, never catalogs (`package.json`, `tsconfig.app.json`, `.eslintrc.json`). */
-const TOOLING_JSON_RE = /(?:^|\/)(?:package|tsconfig[^/]*|composer|\.[^/]*)\.json$/iu;
+/**
+ * JSON files that are tooling config or test data, never catalogs: `package.json`,
+ * `tsconfig.app.json`, `.eslintrc.json`, and anything below a `fixtures`, `mocks` or `tests` folder
+ * (`locales/en/fixtures/sample.json`).
+ */
+const TOOLING_JSON_RE =
+  /(?:^|\/)(?:(?:package|tsconfig[^/]*|composer|\.[^/]*)\.json$|(?:__)?(?:fixtures?|mocks?|tests?)(?:__)?\/)/iu;
 
 /**
  * JSON catalogs where the config looks for catalogs: JSON files its `catalogs` globs match, and with

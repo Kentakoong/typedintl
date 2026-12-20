@@ -10,12 +10,12 @@ import {
   parseModuleCatalog,
   type UnresolvedCatalogValue,
 } from "../catalog/catalog.js";
-import { wordsExpression } from "../catalog/namespace-module.js";
+import { topLevelConsts, wordsExpression } from "../catalog/namespace-module.js";
 import { matchCatalogEntry } from "../catalog/patterns.js";
 import type { CliConfig } from "../project/config.js";
 import { localeSpecifier } from "../project/locale-imports.js";
 import type { SourceProvider } from "../types.js";
-import { mergeWords } from "./merge-words.js";
+import { mergeWords, withoutProtoKeys } from "./merge-words.js";
 import { parse } from "./namespaces/ast.js";
 import { languageFile } from "./namespaces/catalogs.js";
 
@@ -205,7 +205,10 @@ async function languageFileWith(
         `${file} would be a new JavaScript language file, and a language other than the main one is checked with \`satisfies TranslationOf\`, which only TypeScript has: name the catalogs pattern .ts, or create ${file} first.`,
       );
     }
-    const content = languageFile(words, { ...role, specifier: localeSpecifier(role.namespace) });
+    const content = languageFile(withoutProtoKeys(words), {
+      ...role,
+      specifier: localeSpecifier(role.namespace),
+    });
     return { content, changed: true };
   }
   const parsed = parse(file, code);
@@ -217,7 +220,8 @@ async function languageFileWith(
     );
   }
   const current = plainValue(parseModuleCatalog(file, code));
-  const content = mergeWords({ code, file, object, current, imported: words });
+  const consts = topLevelConsts(parsed.program);
+  const content = mergeWords({ code, file, object, consts, current, imported: words });
   return { content, changed: content !== code };
 }
 

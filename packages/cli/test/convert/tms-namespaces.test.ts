@@ -211,10 +211,10 @@ const FR = [
   'const BRAND = "Acme";',
   "",
   "export default {",
+  "\t...shared,",
   "\t// Libellé du bouton",
   "\ttitle: 'Payer',",
   "\tbrand: BRAND,",
-  "\t...shared,",
   '\titems: "{count, plural, one {# article} other {# articles}}", // pluriel',
   "} satisfies TranslationOf<typeof checkout>;",
   "",
@@ -298,11 +298,22 @@ describe("import merges into hand-written language files", () => {
     expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(broken);
   });
 
+  it("refuses a key that a spread of an import later in the object may override", async () => {
+    const late = FR.replace("\t...shared,\n", "").replace("\titems:", "\t...shared,\n\titems:");
+    const { io, memory, stderr } = makeIo(handWritten(late));
+    await memory.writeFile("fr.json", JSON.stringify({ checkout: { title: "Régler" } }));
+    expect(await run(io, ["import", "-f", "json", "--in", "fr.json", "-l", "fr"])).toBe(2);
+    expect(stderr.at(-1)).toContain(
+      '"title" is followed by a spread that supplies (or may supply) it, which wins at runtime',
+    );
+    expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(late);
+  });
+
   it("export warns about values it cannot read without running the module", async () => {
     const { io, memory, stderr } = makeIo(handWritten(FR));
     expect(await run(io, ["export", "-f", "json", "-l", "fr", "--out", "fr.json"])).toBe(0);
     expect(stderr.at(-1)).toContain(
-      "warning: 1 values cannot be read without running their module, so they are not exported: src/locales/fr/checkout.ts:11:5",
+      "warning: 1 values cannot be read without running their module, so they are not exported: src/locales/fr/checkout.ts:8:5",
     );
     expect(JSON.parse(await memory.readFile("fr.json"))).toEqual({
       checkout: {

@@ -363,6 +363,7 @@ describe("checkProject (9-point stateless validator)", () => {
       "locales/tsconfig.json": "{}",
       "locales/package.json": "{}",
       "locales/fixtures/sample.json": '{ "a": 1 }',
+      "locales/en/fixtures/greeting.json": '{ "hi": "Hi" }',
       // Left over from `typedintl migrate --in-place`: its locale has catalog modules.
       "locales/en.json": JSON.stringify({ title: "Title" }),
       "src/app.ts": `t("title");`,
