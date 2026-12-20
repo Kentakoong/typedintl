@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { detectLocaleDetails, type DetectLocaleConfig } from "./detect.js";
+import { type LocaleRoutingOptions, resolveLocaleRoute } from "./route.js";
 
 /** Options for building the `Vary` response header. */
 export interface VaryHeaderOptions {
@@ -58,10 +59,22 @@ export interface SetLocaleCookieOptions {
   secure?: boolean | undefined;
 }
 
+/**
+ * The user's explicit choice (an account's language): a value, or a function of the request that
+ * returns it (it may be async, e.g. to read the session). `null`, `undefined` or a value that is not
+ * a supported locale falls through to the next source.
+ */
+export type PreferredLocale =
+  | string
+  | null
+  | undefined
+  | ((request: Request) => string | null | undefined | PromiseLike<string | null | undefined>);
+
 /** Configuration for {@link createLocaleMiddleware}. */
-export interface LocaleMiddlewareConfig<
-  TLocale extends string = string,
-> extends DetectLocaleConfig<TLocale> {
+export interface LocaleMiddlewareConfig<TLocale extends string = string>
+  extends Omit<DetectLocaleConfig<TLocale>, "preferred">, LocaleRoutingOptions {
+  /** Explicit user choice, checked first: a value or a function of the request. */
+  preferred?: PreferredLocale;
   /**
    * Add a CDN-safe `Vary` header; pass options to customize it, `false` to disable. Only added when
    * the locale was negotiated (cookie, `Accept-Language` or the default), not when the path named
@@ -243,6 +256,81 @@ export function serializeCookie(
   return `${cookie}; SameSite=${options.sameSite ?? "Lax"}`;
 }
 
+/** What {@link createLocaleMiddleware} adds to a page response. */
+interface LocaleHeaders {
+  readonly vary: boolean;
+  readonly cookie: string | undefined;
+  readonly header: string | undefined;
+  readonly locale: string;
+  readonly config: LocaleMiddlewareConfig;
+}
+
+/** `response` with the locale headers; one that needs none, or cannot be rebuilt, as it is. */
+function withLocaleHeaders(response: Response, add: LocaleHeaders): Response {
+  const { vary, cookie, header, config } = add;
+  // `new Response()` accepts statuses 200-599 only: a 101 or an error response stays as it is.
+  if (
+    (!vary && cookie === undefined && header === undefined) ||
+    response.status < 200 ||
+    response.status > 599
+  ) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  if (vary) {
+    applyVaryHeader(headers, {
+      acceptLanguage: config.ignoreAcceptLanguage !== true,
+      cookie: config.ignoreCookie !== true,
+      ...(typeof config.vary === "object" ? config.vary : {}),
+    });
+  }
+  if (header !== undefined) headers.set(header, add.locale);
+  if (cookie !== undefined) headers.append("Set-Cookie", cookie);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+/**
+ * A `Set-Cookie` value that stores `locale` in the locale cookie, for a response the presets do
+ * not write (a server function that switches the locale).
+ *
+ * @param locale - The locale to store.
+ * @param options - Cookie name (default `"locale"`) and attributes (`maxAge`, `domain`, `secure`,
+ * `sameSite`, ...).
+ * @returns The header value.
+ * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
+ * @example
+ * ```ts
+ * headers.append("Set-Cookie", serializeLocaleCookie("th", { maxAge: 31_536_000, secure: true }));
+ * ```
+ */
+export function serializeLocaleCookie(
+  locale: string,
+  options: SetLocaleCookieOptions = {},
+): string {
+  return serializeCookie(options.name ?? "locale", locale, options);
+}
+
+/**
+ * A `Set-Cookie` value that deletes the locale cookie, e.g. on sign-out. Pass the name, `path` and
+ * `domain` it was written with: a cookie is only replaced by one with the same three.
+ *
+ * @param options - Cookie name (default `"locale"`) and attributes; `maxAge` is ignored.
+ * @returns The header value (`Max-Age=0` and an `Expires` in the past).
+ * @throws TypeError for a name, path or domain that is not valid in a cookie.
+ * @example
+ * ```ts
+ * headers.append("Set-Cookie", clearLocaleCookie({ domain: ".example.com", secure: true }));
+ * ```
+ */
+export function clearLocaleCookie(options: SetLocaleCookieOptions = {}): string {
+  const cookie = serializeCookie(options.name ?? "locale", "", { ...options, maxAge: 0 });
+  return `${cookie}; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
+}
+
 /**
  * Creates a WinterCG/Web-Standard middleware wrapper that detects the request
  * locale, executes `next` inside `runWithLocale`, and attaches CDN-safe `Vary`
@@ -252,7 +340,12 @@ export function serializeCookie(
  * (not named by the path), and the cookie only when its value changes. A response that cannot be
  * rebuilt (`101 Switching Protocols`, `Response.error()`) is returned untouched.
  *
- * @param config - Detection config plus `vary`, `setCookie` and `headerName` response options.
+ * With `redirect`, a page request whose path does not name its locale gets a redirect to the URL
+ * that does (see {@link LocaleRoutingOptions}), and `next` is not called; the redirect carries the
+ * `Set-Cookie` the page would have.
+ *
+ * @param config - Detection config, routing (`basePath`, `redirect`, `ignoredPaths`,
+ * `trailingSlash`) and the `vary`, `setCookie` and `headerName` response options.
  * @returns `(request, next) => Promise<Response>`; `next` receives the request and detected locale.
  * @throws TypeError for an invalid `headerName` or cookie name, path, domain or `maxAge`.
  * @example
@@ -283,46 +376,34 @@ export function createLocaleMiddleware<const TLocale extends string = string>(
   // Fail at setup, not on the first request that writes the cookie.
   if (cookieOptions) serializeCookie(cookieName, config.defaultLocale, cookieOptions);
 
+  const { preferred } = config;
   return async (request, next) => {
-    const { locale, source } = detectLocaleDetails(request, config);
-    const response = await runWithLocale(locale, () => next(request, locale));
+    const detection = {
+      ...config,
+      preferred: typeof preferred === "function" ? await preferred(request) : preferred,
+    };
+    const route = config.redirect === true ? resolveLocaleRoute(request, detection) : undefined;
+    const { locale, source } = route ?? detectLocaleDetails(request, detection);
 
     // A locale named by the path does not depend on the request headers, and is no preference to
     // store: the response stays cacheable.
     const fromPath = source === "path";
-    const shouldVary = config.vary !== false && !fromPath;
     const cookie =
       cookieOptions === undefined || fromPath || cookieHoldsLocale(request, cookieName, locale)
         ? undefined
         : serializeCookie(cookieName, locale, cookieOptions);
-    const shouldSetHeader = headerName !== undefined && headerName.length > 0;
-
-    // `new Response()` accepts statuses 200-599 only: a 101 or an error response stays as it is.
-    if (
-      (!shouldVary && cookie === undefined && !shouldSetHeader) ||
-      response.status < 200 ||
-      response.status > 599
-    ) {
-      return response;
+    if (route?.redirect !== undefined) {
+      if (cookie !== undefined) route.redirect.headers.append("Set-Cookie", cookie);
+      return route.redirect;
     }
 
-    const headers = new Headers(response.headers);
-
-    if (shouldVary) {
-      applyVaryHeader(headers, {
-        acceptLanguage: config.ignoreAcceptLanguage !== true,
-        cookie: config.ignoreCookie !== true,
-        ...(typeof config.vary === "object" ? config.vary : {}),
-      });
-    }
-
-    if (shouldSetHeader) headers.set(headerName, locale);
-    if (cookie !== undefined) headers.append("Set-Cookie", cookie);
-
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
+    const response = await runWithLocale(locale, () => next(request, locale));
+    return withLocaleHeaders(response, {
+      vary: config.vary !== false && !fromPath,
+      cookie,
+      header: headerName === undefined || headerName.length === 0 ? undefined : headerName,
+      locale,
+      config,
     });
   };
 }

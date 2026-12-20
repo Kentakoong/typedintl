@@ -44,6 +44,38 @@ test("the server renders the page's words, and the browser hydrates them", async
   await expect(page.getByTestId("order-status")).toHaveText("Unterwegs");
 });
 
+test("a page whose path names no locale redirects to the detected locale's URL", async ({
+  page,
+  request,
+}) => {
+  const negotiated = await request.get("/checkout?step=2", {
+    headers: { "Accept-Language": "de-AT,de;q=0.9" },
+    maxRedirects: 0,
+  });
+  expect(negotiated.status()).toBe(307);
+  expect(new URL(negotiated.headers()["location"] ?? "").pathname).toBe("/de/checkout");
+  expect(negotiated.headers()["location"]).toContain("?step=2");
+  expect(negotiated.headers()["cache-control"]).toBe("no-store");
+  expect(negotiated.headers()["vary"]).toContain("Accept-Language");
+
+  // The cookie wins over Accept-Language, and a locale segment in another case is fixed for good.
+  const fromCookie = await request.get("/", {
+    headers: { Cookie: "locale=de", "Accept-Language": "en" },
+    maxRedirects: 0,
+  });
+  expect(new URL(fromCookie.headers()["location"] ?? "").pathname).toBe("/de");
+  const upper = await request.get("/DE/checkout", { maxRedirects: 0 });
+  expect(upper.status()).toBe(308);
+  expect(new URL(upper.headers()["location"] ?? "").pathname).toBe("/de/checkout");
+
+  // A path that names its locale is served, and the browser lands on the redirect's target.
+  expect((await request.get("/de/checkout", { maxRedirects: 0 })).status()).toBe(200);
+  await page.goto("/checkout");
+  await hydrated(page);
+  await expect(page).toHaveURL(/\/en\/checkout$/u);
+  await expect(page.getByRole("heading", { name: "Checkout" })).toBeVisible();
+});
+
 test("plural, select and rich text in English, and a switch to German that keeps the route", async ({
   page,
 }) => {

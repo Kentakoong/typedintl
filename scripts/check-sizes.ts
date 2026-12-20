@@ -135,14 +135,16 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
-    maxGzipBytes: 3420,
+    // +~800 B: `resolveLocaleRoute` (base path, redirect, ignored paths), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware`, `serializeLocaleCookie` and `clearLocaleCookie`, and the `zh-TW, zh` script rule. Measured 4139 B + 1%.
+    maxGzipBytes: 4180,
     allowImports: ["node:*"],
   },
   {
     name: "@typedintl/core/server/hono",
     entry: "packages/typedintl/dist/server/hono/index.js",
     exports: ["i18nMiddleware"],
-    maxGzipBytes: 3180,
+    // +~780 B: routing (`resolveLocaleRoute`), `preferred` and the `zh-TW, zh` script rule. Measured 3888 B + 1%.
+    maxGzipBytes: 3930,
     allowImports: ["node:*"],
   },
   {
@@ -295,7 +297,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/seo/index.js",
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
     // table size, and decoded comparison of non-ASCII pathnames.
-    maxGzipBytes: 3810,
+    // +~75 B: `getLocaleName` (a locale's name in its own language). Measured 3885 B + 1%.
+    maxGzipBytes: 3925,
   },
   {
     name: "@typedintl/core/providers/next/client",
@@ -348,7 +351,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // `reportError` with the locale and namespaces, and hydration goes on). Measured 4763 B + 1%.
     // 0.4.0, +~180 B: `routeChunks(router)` (the route chunks a page's hints come from). Measured 4941 B + 1%.
     // 0.4.0 review, +~45 B: the set reads the chunks of `namespacePreloadLinks`' `routes` from this router. Measured 4986 B, within the budget.
-    maxGzipBytes: 5110,
+    // +~1.1 KB: routing (`resolveLocaleRoute`, in the lazily imported chunk, so an app without `redirect` never loads it), `preferred`, the locale sent across hydration, and the `zh-TW, zh` script rule. Measured 6129 B + 1%.
+    maxGzipBytes: 6190,
     allowImports: ["node:*"],
   },
   {
@@ -403,7 +407,8 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     name: "@typedintl/core/providers/next/proxy",
     entry: "packages/typedintl/dist/providers/next/proxy.js",
-    maxGzipBytes: 3480,
+    // +~450 B: `preferred`, `ignoredPaths`, `no-store` on personal redirects, and the `zh-TW, zh` script rule. Measured 3822 B + 1%.
+    maxGzipBytes: 3860,
     allowImports: ["node:*"],
   },
   {
@@ -624,7 +629,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/server",
     what: () =>
-      "`detectLocale`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
+      "`detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
     gzip: (size) => size("@typedintl/core/server"),
   },
   {
@@ -635,7 +640,8 @@ const README_ROWS: readonly ReadmeRow[] = [
   },
   {
     path: "@typedintl/core/seo",
-    what: () => "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`",
+    what: () =>
+      "`defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`",
     gzip: (size) => size("@typedintl/core/seo"),
   },
   {

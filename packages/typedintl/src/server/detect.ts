@@ -36,6 +36,12 @@ export interface DetectLocaleConfig<TLocale extends string = string> {
    */
   pathname?: string | undefined;
   /**
+   * Path the app is served under, e.g. `"/staff"`: the locale is the first segment after it
+   * (`/staff/th/courses` names `th`), and a path outside it names no locale.
+   * @default "" (the site root)
+   */
+  basePath?: string | undefined;
+  /**
    * Skip detection from the first path segment.
    * @default false
    */
@@ -407,22 +413,46 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
   return dedupeByLocale(parsed);
 }
 
-/** First path segment of the request URL (or of `explicitPathname`), e.g. `fr` for `/fr/about`. */
-function getPathFirstSegment(request: Request, explicitPathname?: string): string | undefined {
-  let pathname = explicitPathname;
-  if (pathname === undefined) {
-    try {
-      pathname = new URL(request.url, "http://localhost").pathname;
-    } catch {
-      return undefined;
-    }
-  }
-  const trimmed = pathname.startsWith("/") ? pathname.slice(1) : pathname;
-  if (trimmed.length === 0) {
+/** `basePath` as `/a/b`: one leading slash, no trailing one; `""` for the site root. */
+export function normalizeBasePath(basePath: string | undefined): string {
+  const trimmed = (basePath ?? "").trim().replaceAll(/^\/+|\/+$/gu, "");
+  return trimmed.length === 0 ? "" : `/${trimmed}`;
+}
+
+/**
+ * `pathname` without the normalized `base`: `/` for the base itself, `undefined` for a path
+ * outside it (`/staffroom` is not under `/staff`).
+ */
+export function stripBase(pathname: string, base: string): string | undefined {
+  if (base.length === 0) return pathname;
+  if (pathname === base) return "/";
+  return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
+}
+
+/** The request's pathname (or `explicitPathname`); `undefined` when the URL does not parse. */
+export function requestPathname(request: Request, explicitPathname?: string): string | undefined {
+  if (explicitPathname !== undefined) return explicitPathname;
+  try {
+    return new URL(request.url, "http://localhost").pathname;
+  } catch {
     return undefined;
   }
+}
+
+/** First segment of a pathname, e.g. `fr` for `/fr/about`; `undefined` for `/` or `""`. */
+export function firstSegment(pathname: string): string | undefined {
+  const trimmed = pathname.startsWith("/") ? pathname.slice(1) : pathname;
+  if (trimmed.length === 0) return undefined;
   const slashIdx = trimmed.indexOf("/");
   return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
+}
+
+/** First path segment after the base path, e.g. `fr` for `/fr/about`. */
+function getPathFirstSegment(request: Request, config: DetectLocaleConfig): string | undefined {
+  const pathname = requestPathname(request, config.pathname);
+  if (pathname === undefined) return undefined;
+  const inner = stripBase(pathname, normalizeBasePath(config.basePath));
+  return inner === undefined ? undefined : firstSegment(inner);
 }
 
 /** Reads one cookie; own-property check plus `isSafeKey` stop `__proto__`-style names from hitting the prototype. */
@@ -450,12 +480,24 @@ function negotiateValue(
   return value == null || value.length === 0 ? -1 : negotiateOne(value, entries, defaultLocale);
 }
 
-/** Index of the locale named exactly (case-insensitively) by the first path segment, or -1: `/en-route` is not `en`. */
-function pathIndex(request: Request, config: DetectLocaleConfig, index: LocaleIndex): number {
-  if (config.ignorePath === true) return -1;
-  const segment = getPathFirstSegment(request, config.pathname);
+/**
+ * Index in `locales` of the locale a path segment names exactly, ignoring case, or -1: `/en-route`
+ * is not `en`.
+ */
+export function segmentLocaleIndex(
+  segment: string | undefined,
+  locales: readonly string[],
+): number {
   const canonical = segment === undefined ? undefined : canonicalizeLocale(segment);
-  return canonical === undefined ? -1 : lookupLocale(canonical, index.entries, false);
+  return canonical === undefined
+    ? -1
+    : lookupLocale(canonical, getLocaleIndex(locales).entries, false);
+}
+
+/** Index of the locale named by the first path segment after the base path, or -1. */
+function pathIndex(request: Request, config: DetectLocaleConfig): number {
+  if (config.ignorePath === true) return -1;
+  return segmentLocaleIndex(getPathFirstSegment(request, config), config.locales);
 }
 
 /** Index of the locale stored in the locale cookie, or -1. */
@@ -512,7 +554,7 @@ export function detectLocaleDetails<const TLocale extends string = string>(
   let found = negotiateValue(config.preferred, index.entries, defaultLocale);
   if (found === -1) {
     source = "path";
-    found = pathIndex(request, config, index);
+    found = pathIndex(request, config);
   }
   if (found === -1) {
     source = "cookie";

@@ -12,12 +12,23 @@ export {
 } from "./detect.js";
 
 export {
+  resolveLocaleRoute,
+  type IgnoredPaths,
+  type LocaleRoute,
+  type LocaleRouteConfig,
+  type LocaleRoutingOptions,
+} from "./route.js";
+
+export {
   applyVaryHeader,
+  clearLocaleCookie,
   createLocaleMiddleware,
   createVaryHeader,
   getRequestLocale,
   runWithLocale,
+  serializeLocaleCookie,
   type LocaleMiddlewareConfig,
+  type PreferredLocale,
   type SetLocaleCookieOptions,
   type VaryHeaderOptions,
 } from "./context.js";

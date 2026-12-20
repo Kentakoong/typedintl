@@ -6,7 +6,8 @@ import {
   type NamespacePreloader,
   type StreamedNamespaces,
 } from "../../namespace/hydrate.js";
-import { detectLocaleDetails } from "../../server/detect.js";
+import { detectLocaleDetails, type LocaleSource } from "../../server/detect.js";
+import type { LocaleRoutingOptions } from "../../server/route.js";
 
 /**
  * Request header {@link localeFunctionMiddleware} sends with every server function call from the
@@ -23,11 +24,24 @@ export interface LocaleMiddlewareI18n {
 }
 
 /** Options for {@link localeMiddleware}. */
-export interface LocaleMiddlewareOptions {
+export interface LocaleMiddlewareOptions extends Readonly<LocaleRoutingOptions> {
   /** Locale cookie name; `false` ignores cookies. @default "locale" */
   readonly cookie?: string | false | undefined;
-  /** Detect from the first path segment (`/$locale/...` routes). @default true */
+  /**
+   * Detect from the first path segment after `basePath` (`/$locale/...` routes). On with
+   * `redirect`.
+   * @default true
+   */
   readonly path?: boolean | undefined;
+  /**
+   * The user's explicit choice, checked first (an account's language): a function of the request,
+   * which may be async. Return `null` or `undefined` to fall through to the path, the cookie and
+   * `Accept-Language`. A server function call from the browser runs in the locale its page shows
+   * ({@link LOCALE_HEADER}) instead.
+   */
+  readonly preferred?:
+    | ((request: Request) => string | null | undefined | PromiseLike<string | null | undefined>)
+    | undefined;
 }
 
 /** The options a TanStack Start request middleware server function receives (subset). */
@@ -77,12 +91,16 @@ const withVary = async (response: Response, extra: readonly string[]): Promise<R
  *
  * Detection order: for a server function request, the {@link LOCALE_HEADER} that
  * {@link localeFunctionMiddleware} sends (the URL of such a request names no locale); otherwise
- * the first path segment; then the `locale` cookie, `Accept-Language` and the default locale.
- * A locale from the path adds no `Vary`. The server-only code is imported on first request, so
- * the module is safe in the isomorphic `start.ts`.
+ * `preferred(request)`, then the first path segment after `basePath`; then the `locale` cookie,
+ * `Accept-Language` and the default locale. A locale from the path adds no `Vary`. The server-only
+ * code is imported on first request, so the module is safe in the isomorphic `start.ts`.
+ *
+ * With `redirect`, a page request whose path does not name its locale is answered with a redirect
+ * to the URL that does (`/staff/courses` → `/staff/th/courses`), except server function calls and
+ * `ignoredPaths`; see `LocaleRoutingOptions` of `@typedintl/core/server`.
  *
  * @param i18n - The `defineI18n()` result.
- * @param options - Cookie name and path detection.
+ * @param options - Cookie name, path detection, the preferred locale and routing.
  * @returns A request middleware for `createStart`.
  * @example
  * ```ts
@@ -97,22 +115,42 @@ export function localeMiddleware(
   i18n: LocaleMiddlewareI18n,
   options: LocaleMiddlewareOptions = {},
 ): LocaleRequestMiddleware {
-  const { cookie = "locale", path = true } = options;
+  const { cookie = "locale", path = true, preferred, redirect = false } = options;
+  const detection = {
+    locales: i18n.locales,
+    defaultLocale: i18n.defaultLocale,
+    cookieName: cookie === false ? undefined : cookie,
+    ignoreCookie: cookie === false,
+    basePath: options.basePath,
+    ignoredPaths: options.ignoredPaths,
+    trailingSlash: options.trailingSlash,
+  };
   const server = async <TResult extends { readonly response: Response }>({
     request,
     next,
   }: RequestServerOptionsLike<TResult>): Promise<TResult> => {
-    // TanStack's server function fetcher marks its requests with this header.
+    // TanStack's server function fetcher marks its requests with this header. Its URL names no
+    // locale, and it is never redirected.
     const serverFn = request.headers.get("x-tsr-serverfn") === "true";
     const sent = serverFn ? request.headers.get(LOCALE_HEADER) : null;
-    const { locale, source } = detectLocaleDetails(request, {
-      locales: i18n.locales,
-      defaultLocale: i18n.defaultLocale,
-      preferred: sent !== null && i18n.locales.includes(sent) ? sent : undefined,
-      cookieName: cookie === false ? undefined : cookie,
-      ignoreCookie: cookie === false,
-      ignorePath: !path || serverFn,
-    });
+    const config = {
+      ...detection,
+      preferred: sent !== null && i18n.locales.includes(sent) ? sent : await preferred?.(request),
+      ignorePath: serverFn || !(path || redirect),
+    };
+    // The routing code loads on the first request that may be redirected: an app without
+    // `redirect` (and the browser, which imports `start.ts` too) never downloads it.
+    const route: { locale: string; source: LocaleSource; redirect?: Response | undefined } =
+      redirect && !serverFn
+        ? (await import("../../server/route.js")).resolveLocaleRoute(request, {
+            ...config,
+            redirect,
+          })
+        : detectLocaleDetails(request, config);
+    // Start answers a thrown `Response` with it, as it does `throw redirect()`.
+    // oxlint-disable-next-line typescript/only-throw-error -- Start's redirect protocol
+    if (route.redirect !== undefined) throw route.redirect;
+    const { locale, source } = route;
     const [{ runWithLocale }] = await Promise.all([
       import("../../server/context.js"),
       i18n.intl.preloadLocale(locale),
@@ -230,6 +268,8 @@ const ROUTE_CHUNKS = Symbol.for("typedintl.routeChunks");
 
 /** The key of the router's dehydrated state that carries the namespaces. */
 const STATE_KEY = "typedintlNamespaces";
+/** The key of the router's dehydrated state that carries the request's locale. */
+const LOCALE_KEY = "typedintlLocale";
 
 /**
  * What {@link setupNamespaceHydration} needs from a TanStack router, typed structurally so
@@ -279,6 +319,17 @@ export interface NamespaceHydrationOptions {
    * else `console.error`
    */
   readonly onLoadError?: ((error: unknown, failure: NamespaceLoadFailure) => void) | undefined;
+  /**
+   * Send the request's locale with the page, and switch `i18n.intl` to it in the browser before
+   * the page hydrates, so code outside components (a toast, a loader, the locale
+   * `localeFunctionMiddleware` sends) uses it from the start. `true` sends the locale
+   * {@link localeMiddleware} detected (`getRequestLocale()`); a function returns the one to send,
+   * on the server (read from the router's matches, say). A locale the app does not support is not
+   * sent. A failed switch is reported like `onLoadError`'s default and does not stop hydrating.
+   *
+   * @default false
+   */
+  readonly locale?: boolean | (() => string | undefined) | undefined;
 }
 
 /** Reports an error nothing can catch: the runtime's `reportError`, else `console.error`. */
@@ -299,6 +350,30 @@ const reportLoadError = (error: unknown, { locale, namespaces }: NamespaceLoadFa
 
 const ignoreUnpreloaded = (): void => {};
 
+/** The locale to send with the page: `option`'s, else the request's (`localeMiddleware`). */
+async function localeToSend(
+  option: NamespaceHydrationOptions["locale"],
+  i18n: NamespacePreloader,
+): Promise<string | undefined> {
+  if (option === undefined || option === false) return undefined;
+  const locale =
+    option === true ? (await import("../../server/context.js")).getRequestLocale() : option();
+  return i18n.isLocale(locale) ? locale : undefined;
+}
+
+/** Switches the browser's instance to the page's `locale` (reported, never thrown, on failure). */
+async function switchLocale(intl: object, locale: unknown): Promise<void> {
+  const setLocale: unknown = Reflect.get(intl, "setLocale");
+  const getLocale: unknown = Reflect.get(intl, "getLocale");
+  if (typeof locale !== "string" || !isFn(setLocale)) return;
+  if (isFn(getLocale) && Reflect.apply(getLocale, intl, []) === locale) return;
+  try {
+    await Reflect.apply(setLocale, intl, [locale]);
+  } catch (error) {
+    report(`Locale "${locale}" failed to load before hydrating`, error);
+  }
+}
+
 /**
  * Send the namespaces of a request with its page, and load them in the browser before it
  * hydrates (`@typedintl/core/namespace`). Call it in `getRouter()` with the router and the request's
@@ -313,7 +388,8 @@ const ignoreUnpreloaded = (): void => {};
  * cover the page, the promise brings nothing; `onUnpreloaded` hears the others.
  *
  * A namespace that fails to load in the browser does not stop hydration: `onLoadError` reports it
- * and the page hydrates with what loaded.
+ * and the page hydrates with what loaded. With `locale`, the request's locale goes with them and
+ * the browser's `i18n.intl` switches to it before hydrating.
  *
  * @param router - The `createRouter()` result.
  * @param options - The i18n instance, the request's namespace set, and the reporters.
@@ -375,16 +451,25 @@ export function setupNamespaceHydration(
           return late;
         }),
       };
-      return { ...(isObj(base) ? base : undefined), [STATE_KEY]: state };
+      const locale = await localeToSend(options.locale, i18n);
+      return {
+        ...(isObj(base) ? base : undefined),
+        [STATE_KEY]: state,
+        ...(locale === undefined ? undefined : { [LOCALE_KEY]: locale }),
+      };
     };
   } else {
     const own = routerOptions.hydrate;
     routerOptions.hydrate = async (dehydrated: unknown) => {
+      const locale = isObj(dehydrated) ? dehydrated[LOCALE_KEY] : undefined;
       await Promise.all([
         own?.(dehydrated),
         hydrateNamespaces(i18n, isObj(dehydrated) ? dehydrated[STATE_KEY] : undefined, {
           onLoadError,
         }),
+        options.locale !== undefined && options.locale !== false && i18n.isLocale(locale)
+          ? switchLocale(i18n.intl, locale)
+          : undefined,
       ]);
     };
   }

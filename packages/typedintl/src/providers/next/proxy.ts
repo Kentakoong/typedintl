@@ -5,7 +5,8 @@ import {
   serializeCookie,
   type SetLocaleCookieOptions,
 } from "../../server/context.js";
-import { detectLocaleDetails } from "../../server/detect.js";
+import { detectLocaleDetails, matchLocale } from "../../server/detect.js";
+import { type IgnoredPaths, isIgnoredPath } from "../../server/route.js";
 
 const ONE_YEAR = 31_536_000;
 
@@ -18,6 +19,8 @@ const rewrite = (url: URL): Response =>
   new Response(null, { headers: { "x-middleware-rewrite": url.href } });
 const redirect = (url: URL, status: 307 | 308): Response =>
   new Response(null, { status, headers: { Location: url.href } });
+/** What `NextResponse.next()` builds: the request goes on untouched. */
+const passThrough = (): Response => new Response(null, { headers: { "x-middleware-next": "1" } });
 
 /** `path` (with the request's query) as an absolute URL under the `basePath`. */
 const toUrl = (request: ProxyRequest, path: string, trailingSlash: boolean): URL => {
@@ -43,6 +46,64 @@ export type ProxyRequest = Request & {
     | undefined;
 };
 
+/** The locale a URL itself names (if any) and its canonical pathname. */
+function resolveUrl<TLocale extends string>(
+  routes: LocalizedRouteHelpers<TLocale>,
+  byLowerCase: ReadonlyMap<string, TLocale>,
+  pathname: string,
+): { readonly named: TLocale | undefined; readonly canonical: string } {
+  if (routes.prefixMode === "never") {
+    // No URL has a prefix in this mode: one switches the locale and is dropped.
+    const end = pathname.indexOf("/", 1);
+    const prefixed = byLowerCase.get(pathname.slice(1, end === -1 ? undefined : end).toLowerCase());
+    if (prefixed !== undefined) {
+      return {
+        named: prefixed,
+        canonical: routes.match(end === -1 ? "/" : pathname.slice(end)).pathname,
+      };
+    }
+  }
+  const match = routes.match(pathname);
+  return {
+    named: match.localeSource === "none" ? undefined : match.locale,
+    canonical: match.pathname,
+  };
+}
+
+/**
+ * The rewrite to the internal `[locale]` route when `pathname` is the public URL of `canonical` in
+ * `locale`, else the redirect to it. `personal`: the locale came from detection or `preferred`.
+ */
+function respondIn<TLocale extends string>(
+  request: ProxyRequest,
+  routes: LocalizedRouteHelpers<TLocale>,
+  route: {
+    readonly locale: TLocale;
+    readonly canonical: string;
+    readonly pathname: string;
+    readonly personal: boolean;
+    readonly defaultLocale: TLocale;
+  },
+): Response {
+  const { locale, canonical, personal } = route;
+  const target = routes.withLocale.unsafe(canonical, locale);
+  if (target === route.pathname) {
+    const internal = `/${locale}${canonical === "/" ? "" : canonical}`;
+    return rewrite(toUrl(request, internal, routes.trailingSlash));
+  }
+  // Permanent only when the redirect depends on nothing but this URL and the target URL names
+  // the locale itself, so a cached redirect can never skip a needed cookie update.
+  const targetNamesLocale =
+    routes.prefixMode === "always" ||
+    (routes.prefixMode === "as-needed" && locale !== route.defaultLocale);
+  const response = redirect(
+    toUrl(request, target, routes.trailingSlash),
+    !personal && targetNamesLocale ? 308 : 307,
+  );
+  if (personal) response.headers.set("Cache-Control", "no-store");
+  return response;
+}
+
 /** Options for {@link createProxy}. */
 export interface CreateProxyOptions<TLocale extends string> {
   /** Route table (`routes` from `createNextIntl`, or `defineLocalizedRoutes`). */
@@ -62,6 +123,25 @@ export interface CreateProxyOptions<TLocale extends string> {
    * @default true
    */
   readonly localeDetection?: boolean | undefined;
+  /**
+   * The user's explicit choice (an account's language), over the locale a URL names and over
+   * detection: a function of the request, which may be async (the proxy then returns a promise).
+   * A URL in another locale is redirected (`307`, `Cache-Control: no-store`) to the chosen one's.
+   * Return `null` or `undefined` to fall through.
+   */
+  readonly preferred?:
+    | ((
+        request: ProxyRequest,
+      ) => string | null | undefined | PromiseLike<string | null | undefined>)
+    | undefined;
+  /**
+   * Paths the proxy passes through untouched (no rewrite, redirect or cookie), relative to the
+   * `basePath`: a prefix covers itself and everything under it (`"/api"` covers `/api/users`). A
+   * function gets the pathname. The `matcher` of the proxy's `config` does the same before the
+   * proxy runs; this is for paths a matcher cannot express.
+   * @default []
+   */
+  readonly ignoredPaths?: IgnoredPaths | undefined;
 }
 
 /**
@@ -82,7 +162,8 @@ export interface CreateProxyOptions<TLocale extends string> {
  *
  * The cookie is written only when the URL named a locale other than the cookie's. `Vary:
  * Accept-Language, Cookie` is added only to responses that depended on detection, so pages whose URL
- * names the locale stay cacheable. The `basePath` (`nextUrl.basePath`) is kept on every URL. Domain
+ * names the locale stay cacheable, and a redirect that depended on detection or `preferred` also
+ * gets `Cache-Control: no-store`, so no cache hands it to another visitor. The `basePath` (`nextUrl.basePath`) is kept on every URL. Domain
  * routing is not supported.
  *
  * Takes any Fetch `Request` (`NextRequest` is one) and returns a plain `Response` with the headers
@@ -90,8 +171,8 @@ export interface CreateProxyOptions<TLocale extends string> {
  *
  * @param i18n - Anything with `locales` and `defaultLocale`: the `defineI18n()` result (documented
  * form) or `routes` itself (still accepted).
- * @param options - Route table, cookie and detection settings.
- * @returns The `proxy` function.
+ * @param options - Route table, cookie, detection, the preferred locale and ignored paths.
+ * @returns The `proxy` function; it returns a promise only when `preferred` does.
  * @example
  * ```ts
  * // src/proxy.ts
@@ -101,9 +182,17 @@ export interface CreateProxyOptions<TLocale extends string> {
  */
 export function createProxy<TLocale extends string>(
   i18n: { readonly locales: readonly TLocale[]; readonly defaultLocale: NoInfer<TLocale> },
+  options: CreateProxyOptions<NoInfer<TLocale>> & { readonly preferred?: undefined },
+): (request: ProxyRequest) => Response;
+export function createProxy<TLocale extends string>(
+  i18n: { readonly locales: readonly TLocale[]; readonly defaultLocale: NoInfer<TLocale> },
   options: CreateProxyOptions<NoInfer<TLocale>>,
-): (request: ProxyRequest) => Response {
-  const { routes, cookie = "locale", localeDetection = true } = options;
+): (request: ProxyRequest) => Response | Promise<Response>;
+export function createProxy<TLocale extends string>(
+  i18n: { readonly locales: readonly TLocale[]; readonly defaultLocale: NoInfer<TLocale> },
+  options: CreateProxyOptions<NoInfer<TLocale>>,
+): (request: ProxyRequest) => Response | Promise<Response> {
+  const { routes, cookie = "locale", localeDetection = true, preferred, ignoredPaths } = options;
   const { locales, defaultLocale } = i18n;
   const cookieOptions: SetLocaleCookieOptions | undefined =
     cookie === false || !localeDetection
@@ -117,29 +206,6 @@ export function createProxy<TLocale extends string>(
     ignorePath: true,
   };
   const byLowerCase = new Map(locales.map((locale) => [locale.toLowerCase(), locale]));
-  /** The locale the URL itself names (if any) and its canonical pathname. */
-  const resolve = (
-    pathname: string,
-  ): { readonly named: TLocale | undefined; readonly canonical: string } => {
-    if (routes.prefixMode === "never") {
-      // No URL has a prefix in this mode: one switches the locale and is dropped.
-      const end = pathname.indexOf("/", 1);
-      const prefixed = byLowerCase.get(
-        pathname.slice(1, end === -1 ? undefined : end).toLowerCase(),
-      );
-      if (prefixed !== undefined) {
-        return {
-          named: prefixed,
-          canonical: routes.match(end === -1 ? "/" : pathname.slice(end)).pathname,
-        };
-      }
-    }
-    const match = routes.match(pathname);
-    return {
-      named: match.localeSource === "none" ? undefined : match.locale,
-      canonical: match.pathname,
-    };
-  };
 
   /** Adds `Set-Cookie` when the URL named a locale other than the request cookie's. */
   const rememberLocale = (request: Request, response: Response, named: TLocale): void => {
@@ -152,30 +218,35 @@ export function createProxy<TLocale extends string>(
     }
   };
 
-  return (request) => {
+  const respond = (request: ProxyRequest, chosen: string | null | undefined): Response => {
     const { pathname } = request.nextUrl ?? new URL(request.url);
-    const { named, canonical } = resolve(pathname);
-    const negotiated = named === undefined && localeDetection;
+    if (isIgnoredPath(pathname, ignoredPaths)) return passThrough();
+    const { named, canonical } = resolveUrl(routes, byLowerCase, pathname);
+    const wanted = chosen == null ? undefined : matchLocale([chosen], locales, defaultLocale);
+    // The user's choice decides only where it differs from what the URL names.
+    const fromPreferred = wanted === named ? undefined : wanted;
+    const negotiated = fromPreferred === undefined && named === undefined && localeDetection;
     const locale =
-      named ?? (negotiated ? detectLocaleDetails(request, detection).locale : defaultLocale);
-    const target = routes.withLocale.unsafe(canonical, locale);
+      fromPreferred ??
+      named ??
+      (negotiated ? detectLocaleDetails(request, detection).locale : defaultLocale);
+    const response = respondIn(request, routes, {
+      locale,
+      canonical,
+      pathname,
+      personal: negotiated || fromPreferred !== undefined,
+      defaultLocale,
+    });
 
-    let response: Response;
-    if (target === pathname) {
-      const internal = `/${locale}${canonical === "/" ? "" : canonical}`;
-      response = rewrite(toUrl(request, internal, routes.trailingSlash));
-    } else {
-      // Permanent only when the redirect depends on nothing but this URL and the target URL names
-      // the locale itself, so a cached redirect can never skip a needed cookie update.
-      const targetNamesLocale =
-        routes.prefixMode === "always" ||
-        (routes.prefixMode === "as-needed" && locale !== defaultLocale);
-      const status = !negotiated && targetNamesLocale ? 308 : 307;
-      response = redirect(toUrl(request, target, routes.trailingSlash), status);
-    }
-
-    if (named !== undefined) rememberLocale(request, response, named);
+    if (named !== undefined && fromPreferred === undefined)
+      rememberLocale(request, response, named);
     if (negotiated) applyVaryHeader(response.headers, { cookie: cookieOptions !== undefined });
     return response;
+  };
+
+  return (request) => {
+    const chosen = preferred?.(request);
+    if (chosen == null || typeof chosen === "string") return respond(request, chosen);
+    return Promise.resolve(chosen).then((value) => respond(request, value));
   };
 }

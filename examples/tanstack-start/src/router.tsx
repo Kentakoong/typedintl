@@ -12,8 +12,9 @@ export function getRouter() {
   const namespaces = createNamespaceSet(i18n);
   const router = createRouter({ routeTree, context: { namespaces }, scrollRestoration: true });
   // Sends them with the page (what the render adds streams in once it ends), and loads them in
-  // the browser as it hydrates, so it renders what the server did.
-  setupNamespaceHydration(router, { i18n, namespaces });
+  // the browser as it hydrates, so it renders what the server did. `locale: true` sends the
+  // request's locale too, and the browser's `i18n.intl` switches to it before hydrating.
+  setupNamespaceHydration(router, { i18n, namespaces, locale: true });
   return router;
 }
 

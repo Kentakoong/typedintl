@@ -35,6 +35,19 @@ test("the server renders Server and Client Components' words, and the browser hy
   await expect(page.getByTestId("order-status")).toHaveText("Unterwegs");
 });
 
+test("the proxy's redirect from a detected locale is not stored by caches", async ({ request }) => {
+  const detected = await request.get("/checkout", {
+    headers: { "Accept-Language": "de" },
+    maxRedirects: 0,
+  });
+  expect(detected.status()).toBe(307);
+  expect(new URL(detected.headers()["location"] ?? "", "http://localhost").pathname).toBe(
+    "/de/kasse",
+  );
+  expect(detected.headers()["cache-control"]).toBe("no-store");
+  expect(detected.headers()["vary"]).toContain("Accept-Language");
+});
+
 test("plural, select and rich text in English, and a switch to German that keeps the page", async ({
   page,
 }) => {
