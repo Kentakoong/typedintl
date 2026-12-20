@@ -719,7 +719,7 @@ interface Removals {
 
 /** What to do by hand when a key cannot be removed, for the keys a spread may also give. */
 const BY_HAND_WITH_SPREAD =
-  "Remove the key there and from what the spread supplies, then import again.";
+  "Remove the key from what the spread supplies (and from the object, if written there), then import again.";
 
 function refuseRemoval(
   file: string,

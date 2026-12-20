@@ -246,6 +246,32 @@ describe("export and import on TypeScript namespace catalogs", () => {
     expect(stderr.at(-1)).toContain('translates into "pt_PT", not --locale "pt-BR"');
   });
 
+  it("takes a script only into the language file written in it", async () => {
+    const files = project();
+    const { io, memory, stderr } = makeIo(files);
+    await memory.writeFile(
+      "typedintl.config.json",
+      JSON.stringify({ locales: ["en", "zh"], catalogs: "locales/{namespace}/{locale}.ts" }),
+    );
+    await memory.writeFile("locales/checkout/zh.ts", files["locales/checkout/de.ts"] ?? "");
+    expect(
+      await run(io, ["export", "-l", "zh", "--in", "locales/checkout/zh.ts", "--out", "zh.po"]),
+    ).toBe(0);
+    const po = await memory.readFile("zh.po");
+    const as = (tag: string): string =>
+      po.replace(/"Language: [^\\]*\\n"/u, `"Language: ${tag}\\n"`);
+    const into = ["--out", "locales/checkout/zh.ts"];
+    await memory.writeFile("hant.po", as("zh_Hant_TW"));
+    expect(await run(io, ["import", "--in", "hant.po", ...into])).toBe(2);
+    expect(stderr.at(-1)).toContain('translates into "zh_Hant_TW", not "zh"');
+    for (const tag of ["zh_CN", "zh_Hans"]) {
+      // oxlint-disable-next-line no-await-in-loop -- Each file is written, then imported, in order.
+      await memory.writeFile("ok.po", as(tag));
+      // oxlint-disable-next-line no-await-in-loop -- Each file is written, then imported, in order.
+      expect(await run(io, ["import", "--in", "ok.po", ...into])).toBe(0);
+    }
+  });
+
   it("reads the format from the extension of --in, and of export's --out", async () => {
     const files = project();
     const { io, memory, stderr } = makeIo(files);

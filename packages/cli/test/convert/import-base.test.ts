@@ -369,7 +369,7 @@ describe("import --base --prune, review fixes", () => {
     expect(await run(args)).toBe(2);
     const refusal = stderr.at(-1) ?? "";
     expect(refusal).toContain(
-      "Remove the key there and from what the spread supplies, then import again.",
+      "Remove the key from what the spread supplies (and from the object, if written there), then import again.",
     );
     // Follow it: the written key goes, and so does the spread's.
     const after = before

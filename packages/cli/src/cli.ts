@@ -438,9 +438,20 @@ const sameLocale = (one: string, other: string): boolean =>
  * The imported file's declared locale fits the target when they are the same locale, or the target
  * names only a language (`de`) and the file declares a region of it (`de_DE`, `de-AT`).
  */
-const declaredFits = (declared: string, target: string): boolean =>
-  sameLocale(declared, target) ||
-  (!/[-_]/u.test(target) && sameLocale(declared.split(/[-_]/u)[0] ?? declared, target));
+const declaredFits = (declared: string, target: string): boolean => {
+  if (sameLocale(declared, target)) return true;
+  if (/[-_]/u.test(target)) return false;
+  const [language = declared, ...rest] = declared.split(/[-_]/u);
+  if (!sameLocale(language, target)) return false;
+  // A script in the header (`zh_Hant_TW`) must be the one the bare language is written in.
+  const script = rest.find((part) => /^[A-Za-z]{4}$/u.test(part));
+  if (script === undefined) return true;
+  try {
+    return new Intl.Locale(target).maximize().script?.toLowerCase() === script.toLowerCase();
+  } catch {
+    return false;
+  }
+};
 
 /** The format `import` reads `file` as: `--format`, else its extension's; or the error to report. */
 function importFormatOf(
