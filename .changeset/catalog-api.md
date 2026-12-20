@@ -7,7 +7,7 @@
 
 `customRules` names a module of your own message rules, relative to the config (`customRules: "./typedintl.rules.ts"`, an ES or CommonJS module). Only `typedintl check` imports it, so the rules stay out of the app's bundle. A rule is `{ id, severity?, locales?, check }`: `check` is synchronous and gets each message (locale, key, namespace, text, arguments, the default locale's message). Set a rule's `scope/name` in `rules` and `overrides` like a built-in rule; an ID the module does not declare is a config error. A rule that throws or returns a promise is reported once and stops running.
 
-A rule with options takes `[severity, options]` in `rules`; `overrides` set a severity only. New rules, none of them a warning or an error by default, so a project that passes today still passes:
+A rule with options takes `[severity, options]` in `rules`; `overrides` set a severity only. New rules, none of them a warning or an error by default (other rules new in this release can fail a check: see `undefined-typed-key`, `empty-message`, `plural-invalid-category`, `plural-parity` and `zod-check-params`):
 
 - `untranslated` (info): a translation equal to the default locale's text, from two words up, reading each locale's script (kana is Japanese only; Han shared by Chinese and Japanese is skipped); options `allow`, `keys`, `minWords`.
 - `hand-formatted-value` (info): in the default locale, a range of two dates joined by a dash, a currency sign or common code beside an argument, a unit after a number, a literal date, time or grouped number.

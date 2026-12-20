@@ -323,6 +323,29 @@ describe("zod-check-params", () => {
     ).toEqual([]);
   });
 
+  it("reads only calls on a zod schema, not a method of the same name on another object", () => {
+    expect(
+      scan(
+        [
+          "api.max(10, { params: { a: 1 } });",
+          "range.min(0, { params });",
+          "builder.string({ params: { a: 1 } }).email({ params });",
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+    // A schema held in a name, or read off one, is still zod's.
+    expect(
+      scan(
+        [
+          "const name = z.string().trim();",
+          "name.max(5, { params: { max: 5 } });",
+          "const form = z.object({ name });",
+          "form.shape.name.min(1, { params });",
+        ].join("\n"),
+      ),
+    ).toEqual(["max:3", "min:5"]);
+  });
+
   it("is a warning of check, off like any rule", async () => {
     const sources = createMemorySourceProvider({
       "locales/en/common.ts": "export default { hi: 'Hi' };",

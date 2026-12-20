@@ -45,7 +45,7 @@ const severities = (result: CheckResult, rule: string): string[] => [
 ];
 
 describe("empty-message", () => {
-  it("is an error for an empty or whitespace-only translation in any locale", async () => {
+  it("reports an empty or whitespace-only translation in any locale", async () => {
     const catalogs: Catalogs = {};
     for (const locale of LOCALES) {
       catalogs[locale] = { empty: "", blank: " \t\n", ok: "Fine" };
@@ -54,8 +54,7 @@ describe("empty-message", () => {
     expect(sites(result, "empty-message")).toEqual(
       LOCALES.flatMap((locale) => [`${locale}:blank`, `${locale}:empty`]).toSorted(),
     );
-    expect(severities(result, "empty-message")).toEqual(["error"]);
-    expect(result.passed).toBe(false);
+    expect(severities(result, "empty-message")).toEqual(["warning"]);
   });
 
   it("reports only the locale that is empty, and honours rules: off", async () => {
@@ -82,6 +81,15 @@ describe("empty-message", () => {
       ["a", "b", "c"],
     );
     expect(sites(result, "empty-message")).toEqual([]);
+  });
+
+  it("is a warning, so an app's intentional empty translation does not fail check", async () => {
+    const result = await run({ en: { a: "A", suffix: "" }, de: { a: "A", suffix: "" } }, ["a"]);
+    expect(sites(result, "empty-message")).toEqual(["de:suffix", "en:suffix"]);
+    expect(severities(result, "empty-message")).toEqual(["warning"]);
+    expect(result.passed).toBe(true);
+    const strict = await run({ en: { a: "" } }, ["a"], { rules: { "empty-message": "error" } });
+    expect(strict.passed).toBe(false);
   });
 
   it("reads TypeScript catalog modules", async () => {
@@ -156,16 +164,23 @@ describe("plural-invalid-category", () => {
     expect(message("ru")).toContain("'zero', 'two'");
     expect(message("ja")).toContain("'zero', 'one', 'two', 'few', 'many'");
     expect(message("th")).toContain("'zero', 'one', 'two', 'few', 'many'");
-    // An error where the locale has other categories, a warning where it only has `other`.
-    const severityOf = (locale: string): string | undefined =>
-      result.diagnostics.find((d) => d.rule === "plural-invalid-category" && d.locale === locale)
-        ?.severity;
-    expect(["en", "de", "ru"].map((locale) => severityOf(locale))).toEqual([
-      "error",
-      "error",
-      "error",
-    ]);
-    expect(["ja", "th"].map((locale) => severityOf(locale))).toEqual(["warning", "warning"]);
+    expect(severities(result, "plural-invalid-category")).toEqual(["warning"]);
+  });
+
+  it("is a warning, so a branch the runtime's plural data has dropped does not fail check", async () => {
+    // Hebrew `many`: CLDR dropped it, and Node 24's ICU no longer picks it.
+    const result = await run(
+      {
+        en: { k: "{count, plural, one {# file} other {# files}}" },
+        he: { k: "{count, plural, one {קובץ} two {# קבצים} many {# קבצים} other {# קבצים}}" },
+      },
+      ["k"],
+    );
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.passed).toBe(true);
+    const zero = await run(pluralOf("zero {none} one {# x} other {# x}"), ["k"]);
+    expect(severities(zero, "plural-invalid-category")).toEqual(["warning"]);
+    expect(zero.passed).toBe(true);
   });
 
   it("accepts every category Arabic defines", async () => {
@@ -347,7 +362,7 @@ const parity = async (en: string, translation: string, locales = LOCALES): Promi
 describe("plural-parity", () => {
   const EN = "{count, plural, one {# item} other {# items}}";
 
-  it("errors when a locale with plural forms prints the count plainly", async () => {
+  it("reports a locale with plural forms that prints the count plainly", async () => {
     expect(await parity(EN, "{count} Artikel")).toEqual(["ar:k", "de:k", "ru:k"]);
   });
 
@@ -366,7 +381,7 @@ describe("plural-parity", () => {
     ).toEqual([]);
   });
 
-  it("errors when the plural is on another argument, or is a select", async () => {
+  it("reports a plural on another argument, or a select", async () => {
     expect(
       await parity("{a, plural, one {x} other {y}} {b}", "{a} Artikel, {b, plural, other {z}}", [
         "en",
@@ -414,13 +429,31 @@ describe("plural-parity", () => {
     expect(await parity("{count} items", "{count} Artikel", ["en", "de"])).toEqual([]);
   });
 
-  it("is an error by default and can be changed", async () => {
+  it("can be raised to an error", async () => {
     const catalogs = { en: { k: EN }, de: { k: "{count} Artikel" } };
-    const result = await run(catalogs, ["k"]);
-    expect(severities(result, "plural-parity")).toEqual(["error"]);
-    expect(result.passed).toBe(false);
-    const warn = await run(catalogs, ["k"], { rules: { "plural-parity": "warning" } });
-    expect(severities(warn, "plural-parity")).toEqual(["warning"]);
+    const strict = await run(catalogs, ["k"], { rules: { "plural-parity": "error" } });
+    expect(severities(strict, "plural-parity")).toEqual(["error"]);
+    expect(strict.passed).toBe(false);
+  });
+
+  it("is a warning by default, so a noun with one form for every count does not fail check", async () => {
+    // German `Fehler` is the same for 1 and 2: the plain count is right, and only a reader knows.
+    const result = await run({ en: { k: EN }, de: { k: "{count} Fehler" } }, ["k"]);
+    expect(severities(result, "plural-parity")).toEqual(["warning"]);
+    expect(result.passed).toBe(true);
+  });
+
+  it("skips languages whose nouns stay singular after a number (tr, hu)", async () => {
+    expect(await parity(EN, "{count} dosya seçildi", ["en", "tr"])).toEqual([]);
+    expect(await parity(EN, "{count} fájl kiválasztva", ["en", "hu"])).toEqual([]);
+    expect(await parity(EN, "{count} Artikel", ["en", "tr-TR", "hu-HU", "de"])).toEqual(["de:k"]);
+  });
+
+  it("reads an ordinal indicator (º, ª) as part of the number, not a word", async () => {
+    const en = "{n, selectordinal, one {#st} two {#nd} few {#rd} other {#th}}";
+    expect(await parity(en, "{n}º", ["en", "it"])).toEqual([]);
+    expect(await parity(en, "{n}ª posizione", ["en", "it"])).toEqual([]);
+    expect(await parity(en, "{n} posizione", ["en", "it"])).toEqual(["it:k"]);
   });
 
   it("works with scan workers, as `typedintl check` runs", async () => {

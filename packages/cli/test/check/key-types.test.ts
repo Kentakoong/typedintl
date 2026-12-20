@@ -209,6 +209,53 @@ const EXTRAS: Tree = {
   ],
 };
 
+/** A plain tsconfig, as a Vitest or library project has. */
+const PLAIN_TSCONFIG: Tree = {
+  "tsconfig.json": json({
+    compilerOptions: { ...BASE_OPTIONS, module: "esnext", moduleResolution: "bundler" },
+    include: ["src"],
+  }),
+};
+
+/**
+ * Translators handed in as a parameter or prop: their namespace is the caller's, so a key built
+ * from variables is a prefix (or a dynamic key), as in 0.5.0, not a key of the root catalog.
+ */
+const TRANSLATOR_PARAMS: Tree = {
+  "src/params.ts": [
+    "type T = (key: string) => string;",
+    "",
+    'export function plain(t: T, c: "red" | "blue"): string {',
+    "  return t(`color.${c}`);",
+    "}",
+    "",
+    'export function Actions({ t, kind }: { t: T; kind: "add" | "remove" }): string {',
+    "  return t(`${kind}`);",
+    "}",
+  ],
+};
+
+/** `typedintl-ignore-next-line` above a key the types allow and the catalog lacks. */
+const SUPPRESSED: Tree = {
+  "src/suppressed.ts": [
+    'import { useTranslations } from "./i18n";',
+    "",
+    'export function added(kind: "home" | "missing"): string {',
+    "  const t = useTranslations();",
+    "  // typedintl-ignore-next-line -- nav.missing comes from the server",
+    "  return t(",
+    "    `nav.${kind}`,",
+    "  );",
+    "}",
+    "",
+    'export function resolved(kind: "home" | "about"): string {',
+    "  const t = useTranslations();",
+    "  // typedintl-ignore-next-line -- every key now exists",
+    "  return t(`nav.${kind}`);",
+    "}",
+  ],
+};
+
 /** `apps/web` reads a union another package exports; each has its own tsconfig. */
 const WORKSPACE: Tree = {
   "package.json": json({ name: "key-types-workspace", private: true }),
@@ -445,6 +492,8 @@ describe.each(COMPILERS)(
       write("workspace", WORKSPACE);
       write("namespaces", NAMESPACES);
       write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
+      write("translator-params", project(PLAIN_TSCONFIG, TRANSLATOR_PARAMS));
+      write("suppressed", project(PLAIN_TSCONFIG, SUPPRESSED));
     });
 
     afterAll(() => {
@@ -492,6 +541,26 @@ describe.each(COMPILERS)(
       // Without the types the same project has no error: `nav.` is a prefix.
       const untyped = await check("broken", { keyTypes: false });
       expect(untyped.result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    });
+
+    it("reads a key through a translator parameter or prop as 0.5.0 does, not as a root key", async () => {
+      const { result } = await check("translator-params");
+      expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      const untyped = await check("translator-params", { keyTypes: false });
+      expect(summary(result.diagnostics)).toEqual(summary(untyped.result.diagnostics));
+      expect(summary(result.diagnostics)).toContain("info:dynamic-key:");
+    });
+
+    it("lets typedintl-ignore-next-line silence a key the types allow and the catalog lacks", async () => {
+      const { result } = await check("suppressed");
+      const rules = new Set(["undefined-typed-key", "stale-suppression"]);
+      // The first comment silences `nav.missing`; the second silences nothing, so it is stale.
+      expect(
+        result.diagnostics
+          .filter((d) => rules.has(d.rule))
+          .map((d) => `${d.rule}:${d.file}:${d.line}`),
+      ).toEqual(["stale-suppression:src/suppressed.ts:13"]);
+      expect(result.passed).toBe(true);
     });
 
     it("reads a named tsconfig (`tsconfig`), and falls back when it is missing", async () => {

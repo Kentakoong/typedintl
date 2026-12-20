@@ -1,4 +1,5 @@
 import type { IRPart } from "@typedintl/core/syntax/icu";
+import { languageOf } from "./message-text.js";
 
 /**
  * CLDR plural categories a locale defines, and which of them stand for a finite set of whole
@@ -83,6 +84,26 @@ export function localePluralCategories(locale: string, type: PluralType): Locale
 }
 
 /**
+ * Languages whose nouns stay singular after a number ("1 dosya", "5 dosya" in Turkish), so a plain
+ * count beside a noun is correct though CLDR gives them `one` and `other`: Turkish and the Turkic
+ * languages near it, Hungarian and Georgian.
+ */
+const SINGULAR_AFTER_NUMBERS: ReadonlySet<string> = new Set([
+  "tr",
+  "az",
+  "kk",
+  "ky",
+  "uz",
+  "tk",
+  "hu",
+  "ka",
+]);
+
+/** Whether `locale`'s nouns stay singular after a cardinal number (see above). */
+export const singularAfterNumbers = (locale: string): boolean =>
+  SINGULAR_AFTER_NUMBERS.has(languageOf(locale));
+
+/**
  * Whether exact branches make `category` unreachable: every count (`count - offset` selects the
  * category, counts not negative) has its own `=count` branch. Categories use the absolute value,
  * so with an offset the counts below it count too (`offset:1` and `=0` reach English `one`).
@@ -108,10 +129,13 @@ export function coveredByExactCases(
 /** Argument names that, written as a plain number beside a noun, usually count something. */
 const COUNT_NAME_RE = /^(?:count|max|min|total|n|num)$|[a-z\d]Count$/u;
 
-/** A word right after the value: at most one space, then a letter. */
-const WORD_AFTER_RE = /^[ \u00A0]?(\p{L}[\p{L}\p{M}]*)/u;
+/**
+ * A word right after the value: at most one space, then a letter. The ordinal indicators `º` and
+ * `ª` (Italian, Spanish, Portuguese `{n}º`) are letters to Unicode but part of the number here.
+ */
+const WORD_AFTER_RE = /^[ \u00A0]?((?![ºª])\p{L}[\p{L}\p{M}]*)/u;
 /** A word right before the value: a letter, then at most one space (a `:` or `,` ends the label). */
-const WORD_BEFORE_RE = /\p{L}[ \u00A0]?$/u;
+const WORD_BEFORE_RE = /(?![ºª])\p{L}[ \u00A0]?$/u;
 
 /**
  * Words after a number that are no counted noun: units (`{size} MB`), and words that qualify the

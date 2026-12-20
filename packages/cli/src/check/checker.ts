@@ -38,6 +38,7 @@ import {
   bareCountArgs,
   coveredByExactCases,
   localePluralCategories,
+  singularAfterNumbers,
   plainArgsBesideWord,
 } from "./plural-categories.js";
 import {
@@ -425,6 +426,30 @@ function reportZodAndEscapes(emit: Emit, scan: FileScanResult): void {
 }
 
 /** Collect code references & dynamic prefixes; Check 9: UI-sink hardcoded static wordings. */
+/**
+ * `scan` with each `typedintl-ignore-next-line` comment marked used when it silences a key the
+ * types allow and the default catalog lacks (see {@link ExtractedKeyRef.silenced}).
+ */
+function withSilencedKeys(ctx: CheckContext, scan: FileScanResult): FileScanResult {
+  if (scan.suppressions === undefined) return scan;
+  const { config } = ctx;
+  const base = ctx.catalogs.get(config.defaultLocale);
+  const lines = new Set<number>();
+  for (const ref of scan.references) {
+    if (ref.silenced === undefined) continue;
+    if (base === undefined || !resolveUndefinedKey(ref, base, config.syntax)) {
+      lines.add(ref.silenced);
+    }
+  }
+  if (lines.size === 0) return scan;
+  return {
+    ...scan,
+    suppressions: scan.suppressions.map((comment) =>
+      !comment.used && lines.has(comment.silences) ? { ...comment, used: true } : comment,
+    ),
+  };
+}
+
 function collectUsage(
   ctx: CheckContext,
   scanResults: readonly FileScanResult[],
@@ -470,7 +495,7 @@ function collectUsage(
       });
     }
     reportZodAndEscapes(emit, scan);
-    reportSuppressions(emit, scan);
+    reportSuppressions(emit, withSilencedKeys(ctx, scan));
     reportSpaceJoins(emit, [...(config.locales ?? []), ...ctx.locales], scan);
   }
   onReferences?.(usage.allRefs.map(({ file, key }) => ({ file, key })));
@@ -525,6 +550,7 @@ function checkUndefinedKeys(
   allRefs: readonly ExtractedKeyRef[],
 ): void {
   for (const ref of allRefs) {
+    if (ref.silenced !== undefined) continue;
     if (resolveUndefinedKey(ref, baseCatalog, ctx.config.syntax)) continue;
     const typed = ref.typed === true;
     ctx.emit(typed ? "undefined-typed-key" : "undefined-key", "error", {
@@ -681,6 +707,7 @@ function checkDuplicateValues(ctx: CheckContext, baseCatalog: LocaleCatalog): vo
 /** No defaultLocale catalog found: any code reference is undefined. */
 function reportMissingBaseCatalog(ctx: CheckContext, allRefs: readonly ExtractedKeyRef[]): void {
   for (const ref of allRefs) {
+    if (ref.silenced !== undefined) continue;
     ctx.emit(ref.typed === true ? "undefined-typed-key" : "undefined-key", "error", {
       file: ref.file,
       line: ref.line,
@@ -706,9 +733,9 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
     ? [...plural.cases].filter((cat) => !cat.startsWith("=") && !info.categories.includes(cat))
     : [];
   if (invalid.length > 0) {
-    // A dead branch where the locale has other categories hides a form the author meant (English
-    // `zero`): an error. Where it only has `other`, the branch is harmless dead text: a warning.
-    ctx.emit("plural-invalid-category", info.categories.length > 1 ? "error" : "warning", {
+    // A dead branch never shows, but the text is no wrong output either, and the categories come
+    // from the runtime's ICU data, which changes (Node 24 dropped Hebrew `many`): a warning.
+    ctx.emit("plural-invalid-category", "warning", {
       locale: site.locale,
       key: site.key,
       ...positionOf(site.leaf),
@@ -806,7 +833,7 @@ function checkBareCounts(
   const base = parsedByLocale.get(ctx.config.defaultLocale);
   for (const locale of ctx.locales) {
     const info = localePluralCategories(locale, "cardinal");
-    if (!info.known || info.categories.length < 2) continue;
+    if (!info.known || info.categories.length < 2 || singularAfterNumbers(locale)) continue;
     for (const [key, meta] of parsedByLocale.get(locale) ?? []) {
       const pluralised = new Set(base?.get(key)?.pluralCases.map((node) => node.name));
       const names = (meta.bareCounts ?? []).filter((name) => !pluralised.has(name));
@@ -870,7 +897,8 @@ function analyzeLocaleMessages(
 
   for (const [key, leaf] of catalog.leaves) {
     if (leaf.value.trim() === "") {
-      ctx.emit("empty-message", "error", {
+      // A blank string can be meant (a suffix a locale leaves out): a warning, `rules` raises it.
+      ctx.emit("empty-message", "warning", {
         locale,
         key,
         ...positionOf(leaf),
@@ -1046,10 +1074,13 @@ function checkPluralParity(
     const info = localePluralCategories(target.locale, type);
     // A locale with only `other` (ja, zh, th, ko) has nothing to agree: a plain {count} is right.
     if (!info.known || info.categories.length < 2) continue;
+    // So is one whose nouns stay singular after a number (tr "{count} dosya").
+    if (type === "cardinal" && singularAfterNumbers(target.locale)) continue;
     lost.push(`{${node.name}, ${node.kind}}`);
   }
   if (lost.length === 0) return;
-  ctx.emit("plural-parity", "error", {
+  // Some nouns have one form for every count (de "Fehler"): only a reader can tell, so a warning.
+  ctx.emit("plural-parity", "warning", {
     locale: target.locale,
     key,
     ...positionOf(target.leaf),

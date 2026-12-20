@@ -799,6 +799,18 @@ function requestShapes(
   return { texts, shapes: product(texts, holes) ?? product(texts, unknown) ?? [] };
 }
 
+/**
+ * The reference of a key the types give. On a `typedintl-ignore-next-line` line the comment
+ * silences it if it is undefined, as it does a key that stays dynamic.
+ */
+function typedReference(request: TypedKeyRequest, text: string): ExtractedKeyRef {
+  const { finding } = request;
+  const key = joinPrefix(request.prefix, text);
+  return finding?.suppressed === true
+    ? { ...request.ref, key, typed: true, silenced: finding.line }
+    : { ...request.ref, key, typed: true };
+}
+
 /** Add what `request` resolves to, given the shapes of its expressions (none: all unknown). */
 function resolveRequest(
   request: TypedKeyRequest,
@@ -812,9 +824,7 @@ function resolveRequest(
   for (const raw of new Set(shapes)) {
     const { kind, text } = classify(request, raw);
     if (kind === "key") {
-      if (text.length > 0) {
-        out.references.push({ ...request.ref, key: joinPrefix(request.prefix, text), typed: true });
-      }
+      if (text.length > 0) out.references.push(typedReference(request, text));
     } else if (kind === "pattern") patterns.add(text);
     else if (kind === "prefix") prefixes.add(text);
     else unresolved = true;

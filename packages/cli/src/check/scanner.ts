@@ -44,6 +44,11 @@ export interface ExtractedKeyRef {
   readonly params?: readonly string[] | undefined;
   /** The key is one the TypeScript type of the argument allows, not one written in the call. */
   readonly typed?: true | undefined;
+  /**
+   * The line of the call, when a `typedintl-ignore-next-line` comment is above it (typed keys
+   * only): the key is not reported as undefined, and the comment counts as used when it would be.
+   */
+  readonly silenced?: number | undefined;
   /** File containing the reference. */
   readonly file: string;
   /** 1-based line of the reference. */
@@ -154,7 +159,7 @@ export interface TypedKeyRequest {
   /** A template read through an imported namespace: what stays unknown is a key pattern. */
   readonly patterns: boolean;
   /** The reference each key the types give makes. */
-  readonly ref: Omit<ExtractedKeyRef, "key" | "params" | "typed">;
+  readonly ref: Omit<ExtractedKeyRef, "key" | "params" | "typed" | "silenced">;
   /** What to report when the key stays unresolved; absent on a `typedintl-ignore-next-line` line. */
   readonly finding?: DynamicKeyFinding | undefined;
 }
@@ -609,7 +614,7 @@ interface EncoderSite {
  * global `t`).
  */
 type Binding =
-  | { readonly kind: "translator"; readonly prefix: string }
+  | { readonly kind: "translator"; readonly prefix: string; readonly parameter?: true }
   | { readonly kind: "messages"; readonly prefix: string }
   | { readonly kind: "literal"; readonly value: string }
   | { readonly kind: "descriptor" }
@@ -622,6 +627,11 @@ type Binding =
   | { readonly kind: "shadow"; readonly parameter?: true };
 
 const ROOT_TRANSLATOR: Binding = { kind: "translator", prefix: "" };
+/**
+ * A translator handed in as a parameter (`{ t }` prop): read as the root translator, but its
+ * namespace is the caller's, so its keys are not read by type (see {@link resolveKeyArg}).
+ */
+const PARAMETER_TRANSLATOR: Binding = { kind: "translator", prefix: "", parameter: true };
 const OPAQUE: Binding = { kind: "opaque" };
 const DESCRIPTOR: Binding = { kind: "descriptor" };
 const SHADOW: Binding = { kind: "shadow" };
@@ -1112,7 +1122,11 @@ function callBinding(call: CallExpression, bindings: Bindings): Binding | undefi
   const token = namespaceOf(call.arguments[0], bindings);
   if (token !== undefined) return namespacedTranslator(token, call.arguments[1], bindings);
   const namespace = extractStaticKey(call.arguments[0], bindings);
-  return namespace === undefined ? OPAQUE : translatorAt(joinPrefix(base.prefix, namespace));
+  if (namespace === undefined) return OPAQUE;
+  const prefix = joinPrefix(base.prefix, namespace);
+  return base.parameter === true
+    ? { kind: "translator", prefix, parameter: true }
+    : translatorAt(prefix);
 }
 
 /**
@@ -1336,10 +1350,17 @@ function memberPath(expr: Expression): string | undefined {
   return objectPath === undefined ? undefined : `${objectPath}.${node.property.name}`;
 }
 
+type TranslatorBinding = Extract<Binding, { kind: "translator" }>;
+
+/** The translator `expr` is, when it is a translation function (see {@link translatorBinding}). */
+function calleeTranslator(expr: Expression, bindings: Bindings): TranslatorBinding | undefined {
+  const binding = translatorBinding(expr, bindings);
+  return binding?.kind === "translator" ? binding : undefined;
+}
+
 /** Key prefix when `expr` is a translation function (see {@link translatorBinding}). */
 function resolveCalleePrefix(expr: Expression, bindings: Bindings): string | undefined {
-  const binding = translatorBinding(expr, bindings);
-  return binding?.kind === "translator" ? binding.prefix : undefined;
+  return calleeTranslator(expr, bindings)?.prefix;
 }
 
 function isAstNode(val: unknown): val is Node {
@@ -1384,6 +1405,8 @@ interface ScanState {
   readonly zodNames: Set<string>;
   /** Functions imported by name from zod (`import { email } from "zod/mini"`), by local name. */
   readonly zodFunctions: Map<string, string>;
+  /** Names ever bound to a zod schema (`const name = z.string()`), in any scope. */
+  readonly zodSchemas: Set<string>;
   /** Names ever bound to an encoder or a named import: the cheap test before a scope lookup. */
   readonly encoderNames: Set<string>;
   /** `formErrors<…>()` calls bound to a name. */
@@ -1502,6 +1525,15 @@ function pushDynamicKey(state: ScanState, node: Node, reason: DynamicKeyFinding[
   if (finding !== undefined) state.dynamicKeys.push(finding);
 }
 
+/** Where a key argument is, and how to read it (see {@link resolveKeyArg}). */
+interface KeyArgRef extends Pick<KeyRefInput, "kind" | "offset" | "matchValue"> {
+  /**
+   * `false` through a translator handed in as a parameter, whose namespace is the caller's: keys
+   * built from variables are not left to the types. Default `true`.
+   */
+  readonly byType?: boolean | undefined;
+}
+
 /**
  * Static keys the first argument of `call` can be, joined to `prefix`. Dynamic prefixes are
  * recorded, and an argument with no static key or prefix is reported as a dynamic key.
@@ -1510,7 +1542,7 @@ function resolveKeyArg(
   state: ScanState,
   call: CallExpression,
   prefix: string,
-  ref: Pick<KeyRefInput, "kind" | "offset" | "matchValue">,
+  ref: KeyArgRef,
 ): string[] {
   const arg0 = call.arguments[0];
   if (!arg0) return [];
@@ -1518,7 +1550,7 @@ function resolveKeyArg(
     arg0,
     state,
     hasNamespaceToken(prefix),
-    state.typedKeys !== undefined,
+    ref.byType !== false && state.typedKeys !== undefined,
   );
   if (candidates.typed !== undefined && candidates.typed.length > 0) {
     const loc = offsetToLineCol(state.starts, ref.offset);
@@ -1589,13 +1621,18 @@ function staticParamNames(arg: Argument | undefined): readonly string[] | undefi
   return expr.type === "ObjectExpression" ? objectLiteralKeys(expr) : undefined;
 }
 
-/** `t(...)`, `scopedT(...)` or `t.scope("a")(...)`. */
-function recordDirectCall(state: ScanState, node: CallExpression, directPrefix: string): void {
+/** `t(...)`, `scopedT(...)` or `t.scope("a")(...)`, through `translator`. */
+function recordDirectCall(
+  state: ScanState,
+  node: CallExpression,
+  translator: TranslatorBinding,
+): void {
   const arg0 = node.arguments[0];
   // Avoid double-recording t(msg(...))
   if (isMsgCall(arg0)) return;
   const offset = (arg0 ?? node).start;
-  const keys = resolveKeyArg(state, node, directPrefix, { kind: "key", offset });
+  const byType = translator.parameter !== true;
+  const keys = resolveKeyArg(state, node, translator.prefix, { kind: "key", offset, byType });
   if (keys.length === 0) return;
   const params = node.arguments.length > 2 ? undefined : staticParamNames(node.arguments[1]);
   for (const key of keys) pushReference(state, { kind: "key", key, offset, params });
@@ -1618,13 +1655,14 @@ function recordMemberCall(
   const method = callee.property.name;
   const kind = MEMBER_KEY_METHODS.get(method);
   if (kind === undefined) return;
-  const basePrefix = resolveCalleePrefix(callee.object, state);
-  if (basePrefix === undefined) return;
+  const base = calleeTranslator(callee.object, state);
+  if (base === undefined) return;
   // `t.scope(ns)` is a translator for an imported namespace (as `useTranslations(ns)`), no key.
   if (kind === "scope" && namespaceOf(node.arguments[0], state) !== undefined) return;
   const offset = (node.arguments[0] ?? node).start;
   const matchValue = kind === "match" ? matchLiteralOf(node.arguments[1]) : undefined;
-  for (const key of resolveKeyArg(state, node, basePrefix, { kind, offset, matchValue })) {
+  const ref = { kind, offset, matchValue, byType: base.parameter !== true };
+  for (const key of resolveKeyArg(state, node, base.prefix, ref)) {
     pushReference(state, { kind, key, offset, matchValue });
   }
 }
@@ -1918,9 +1956,9 @@ function recordKeyCall(state: ScanState, node: CallExpression): void {
     }
   }
 
-  const directPrefix = resolveCalleePrefix(callee, state);
-  if (directPrefix !== undefined) {
-    recordDirectCall(state, node, directPrefix);
+  const translator = calleeTranslator(callee, state);
+  if (translator !== undefined) {
+    recordDirectCall(state, node, translator);
     return;
   }
   if (callee.type !== "MemberExpression") return;
@@ -2266,6 +2304,22 @@ const isZodNamespace = (state: ScanState, node: Node): boolean =>
   node.type === "Identifier" && state.zodNames.has(node.name);
 
 /**
+ * Whether `expr` is a zod schema: a call chain that starts at the zod namespace (`z.string().trim()`)
+ * or a function imported from zod, a name bound to one, or a property read off one
+ * (`form.shape.name`).
+ */
+function isZodSchema(state: ScanState, expr: Expression): boolean {
+  const node = unwrapExpr(expr);
+  if (node.type === "Identifier") return state.zodSchemas.has(node.name);
+  if (node.type === "MemberExpression") return isZodSchema(state, node.object);
+  if (node.type !== "CallExpression") return false;
+  const callee = unwrapExpr(node.callee);
+  if (callee.type === "Identifier") return state.zodFunctions.has(callee.name);
+  if (callee.type !== "MemberExpression") return false;
+  return isZodNamespace(state, callee.object) || isZodSchema(state, callee.object);
+}
+
+/**
  * A zod built-in check (or zod schema function, `onZ`) given `{ params }`, which zod drops.
  * `method` is the check's or function's name as zod exports it.
  */
@@ -2300,7 +2354,11 @@ function recordZodMessage(state: ScanState, call: CallExpression): void {
   if (callee.type !== "MemberExpression" || callee.computed) return;
   if (callee.property.type !== "Identifier") return;
   const method = callee.property.name;
-  recordZodCheckParams(state, call, method, isZodNamespace(state, callee.object));
+  const onZ = isZodNamespace(state, callee.object);
+  // `api.max(10, { params })` is no zod check: only a call on a schema is.
+  if (onZ || (ZOD_CHECK_METHODS.has(method) && isZodSchema(state, callee.object))) {
+    recordZodCheckParams(state, call, method, onZ);
+  }
   if (method === "addIssue") pushZodMessages(state, call.arguments[0], false);
   else if (ZOD_MESSAGE_METHODS.has(method)) pushZodMessages(state, call.arguments.at(-1), true);
   else if (isZodNamespace(state, callee.object)) {
@@ -2493,7 +2551,7 @@ function shadowPattern(state: ScanState, pattern: PatternNode, scope = state.sco
 /**
  * A function's parameters hide outer bindings. One named `t` (or a configured translation
  * function), such as a component's `{ t }` prop, is read as the root translator, as the global `t`
- * is, never as an outer namespaced translator of the same name. A plain parameter of a named
+ * is, never as an outer namespaced translator of the same name; its keys are not read by type. A plain parameter of a named
  * function (`fn`) may be handed encoders; other names are shadows.
  */
 function bindFunctionParams(
@@ -2511,7 +2569,7 @@ function bindFunctionParams(
     }
     for (const name of patternNames(param)) {
       if (scope.has(name)) continue;
-      scope.set(name, isTranslatorName(state, name) ? ROOT_TRANSLATOR : PARAMETER);
+      scope.set(name, isTranslatorName(state, name) ? PARAMETER_TRANSLATOR : PARAMETER);
     }
   }
 }
@@ -2547,6 +2605,7 @@ function bindDeclarator(
   // `let t;` is left alone: what it will hold is not known here.
   if (!node.init) return;
   if (node.id.type === "Identifier") {
+    if (state.usesZod && isZodSchema(state, node.init)) state.zodSchemas.add(node.id.name);
     const isConst = parent?.type === "VariableDeclaration" && parent.kind === "const";
     const binding = bindingOfInit(node.init, state, isConst);
     if (binding === undefined) shadowPattern(state, node.id);
@@ -3248,6 +3307,7 @@ export function scanSourceFile(
     usesZod: !isTestFile(file) && ZOD_HINT_RE.test(sourceText),
     zodNames: new Set(["z"]),
     zodFunctions: new Map(),
+    zodSchemas: new Set(),
     encoderNames: new Set(),
     encoderSites: new Set(),
     encoderCalls: [],
