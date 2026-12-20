@@ -368,6 +368,42 @@ export async function languageFileForms(
 }
 
 /**
+ * `orphan-language-file`: a language file checked against its namespace (`satisfies TranslationOf`)
+ * whose namespace has no file in the main language, removed or renamed: the namespace is gone, so
+ * nothing loads or checks its words (tsc reports its import of the namespace). Plain words without
+ * the check are `extra-key`'s concern.
+ */
+export async function orphanLanguageFiles(
+  sources: SourceProvider,
+  config: CliConfig,
+  loaded: LoadedCatalogs,
+): Promise<NamespaceFinding[]> {
+  const orphans = [...byNamespace(loaded.modules)].flatMap(([namespace, modules]) =>
+    namespace.length === 0 || modules.some((module) => module.locale === config.defaultLocale)
+      ? []
+      : modules,
+  );
+  const files = await Promise.all(orphans.map((module) => readLanguageFile(sources, module)));
+  return files.flatMap((file) => {
+    if (file === undefined) return [];
+    const shape = languageFileShape(file.program);
+    if (shape.checkedAgainst === undefined) return [];
+    const { file: name, locale, namespace } = file.module;
+    return [
+      {
+        rule: "orphan-language-file",
+        severity: "error",
+        diagnostic: {
+          file: name,
+          ...lineColumn(file.code, shape.at),
+          message: `${name} is the "${locale}" file of namespace "${namespace}", which has no file in the main language (${config.defaultLocale}): nothing loads or checks its words. Restore the main language's file, or delete this one.`,
+        },
+      } satisfies NamespaceFinding,
+    ];
+  });
+}
+
+/**
  * `language-file-form` for a project without namespace modules: a default-locale catalog module
  * that mentions `defineMessages` but is not read as a namespace (imported from elsewhere, not the
  * default export) would load as plain words everywhere.

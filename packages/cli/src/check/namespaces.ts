@@ -22,6 +22,7 @@ import type { CheckRuleId, Diagnostic, SourceProvider } from "../types.js";
 import {
   foreignLocaleExports,
   languageFileForms,
+  orphanLanguageFiles,
   languageFileImports,
   ownLocaleImports,
   undetectedNamespaces,
@@ -717,6 +718,7 @@ async function formFindings(input: LinkInput, ownHandles: boolean): Promise<Name
   if (loaded.modules.some((module) => loaded.handles.has(module.file))) {
     findings.push(...(await languageFileForms(sources, config, loaded)));
   }
+  findings.push(...(await orphanLanguageFiles(sources, config, loaded)));
   return findings;
 }
 
