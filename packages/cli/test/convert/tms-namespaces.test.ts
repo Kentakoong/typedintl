@@ -264,11 +264,44 @@ describe("export and import on TypeScript namespace catalogs", () => {
     await memory.writeFile("hant.po", as("zh_Hant_TW"));
     expect(await run(io, ["import", "--in", "hant.po", ...into])).toBe(2);
     expect(stderr.at(-1)).toContain('translates into "zh_Hant_TW", not "zh"');
+    // A region alone implies a script too: Taiwan and Hong Kong write Traditional, mainland China Simplified.
+    for (const tag of ["zh_TW", "zh_HK"]) {
+      // oxlint-disable-next-line no-await-in-loop -- Each file is written, then imported, in order.
+      await memory.writeFile("region.po", as(tag));
+      // oxlint-disable-next-line no-await-in-loop -- Each file is written, then imported, in order.
+      expect(await run(io, ["import", "--in", "region.po", ...into])).toBe(2);
+      expect(stderr.at(-1)).toContain(`translates into "${tag}", not "zh"`);
+    }
     for (const tag of ["zh_CN", "zh_Hans"]) {
       // oxlint-disable-next-line no-await-in-loop -- Each file is written, then imported, in order.
       await memory.writeFile("ok.po", as(tag));
       // oxlint-disable-next-line no-await-in-loop -- Each file is written, then imported, in order.
       expect(await run(io, ["import", "--in", "ok.po", ...into])).toBe(0);
+    }
+  });
+
+  it("takes a region that keeps the language's script, and refuses one that changes it", async () => {
+    const files = project();
+    const { io, memory } = makeIo(files);
+    await memory.writeFile(
+      "typedintl.config.json",
+      JSON.stringify({ locales: ["en", "de", "sr"], catalogs: "locales/{namespace}/{locale}.ts" }),
+    );
+    for (const [language, tag] of [
+      ["de", "de_AT"],
+      ["sr", "sr_RS"],
+    ] as const) {
+      const file = `locales/checkout/${language}.ts`;
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      await memory.writeFile(file, files["locales/checkout/de.ts"] ?? "");
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      expect(await run(io, ["export", "-l", language, "--in", file, "--out", "x.po"])).toBe(0);
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      const po = await memory.readFile("x.po");
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      await memory.writeFile("y.po", po.replace(/"Language: [^\\]*\\n"/u, `"Language: ${tag}\\n"`));
+      // oxlint-disable-next-line no-await-in-loop -- Each file is exported, then imported, in order.
+      expect(await run(io, ["import", "--in", "y.po", "--out", file])).toBe(0);
     }
   });
 

@@ -434,22 +434,26 @@ function tmsFormatOf(file: string | undefined): TmsFormat | undefined {
 const sameLocale = (one: string, other: string): boolean =>
   one.replaceAll("_", "-").toLowerCase() === other.replaceAll("_", "-").toLowerCase();
 
+/** The script a locale tag is written in, named or implied by its language and region. */
+const scriptOf = (tag: string): string | undefined =>
+  new Intl.Locale(tag.replaceAll("_", "-")).maximize().script?.toLowerCase();
+
 /**
  * The imported file's declared locale fits the target when they are the same locale, or the target
- * names only a language (`de`) and the file declares a region of it (`de_DE`, `de-AT`).
+ * names only a language (`de`) and the file declares a region of it (`de_DE`, `de-AT`) that is
+ * written in the same script (`zh_TW` is not a `zh`).
  */
 const declaredFits = (declared: string, target: string): boolean => {
   if (sameLocale(declared, target)) return true;
   if (/[-_]/u.test(target)) return false;
-  const [language = declared, ...rest] = declared.split(/[-_]/u);
+  const language = declared.split(/[-_]/u)[0] ?? declared;
   if (!sameLocale(language, target)) return false;
-  // A script in the header (`zh_Hant_TW`) must be the one the bare language is written in.
-  const script = rest.find((part) => /^[A-Za-z]{4}$/u.test(part));
-  if (script === undefined) return true;
+  // The header must be written in the script the bare language is: a script it names (`zh_Hant_TW`)
+  // or one its region implies (`zh_TW` is Traditional, `zh` alone is Simplified).
   try {
-    return new Intl.Locale(target).maximize().script?.toLowerCase() === script.toLowerCase();
+    return scriptOf(declared) === scriptOf(target);
   } catch {
-    return false;
+    return !/(?:^|[-_])[A-Za-z]{4}(?:[-_]|$)/u.test(declared);
   }
 };
 
