@@ -79,17 +79,31 @@ export const textSha256 = (text: string): string => sha256(text);
 export const DERIVED_VERSION_HASH_BASE = "1.0.0";
 
 /**
+ * `extensions["x-code-list"].versionDerived` of a registry: the version `contract pull` derived
+ * for it, when it is a mark at all.
+ *
+ * @param raw - A registry.
+ * @returns The mark, as is.
+ */
+export function derivedVersionMark(raw: unknown): unknown {
+  const extensions = isObj(raw) ? raw["extensions"] : undefined;
+  const codeList = isObj(extensions) ? extensions["x-code-list"] : undefined;
+  return isObj(codeList) ? codeList["versionDerived"] : undefined;
+}
+
+/**
  * Whether a registry's `version` was derived by `contract pull` (a code list without a contract
- * version of its own): `extensions["x-code-list"].versionDerived` is `true`. Such a version
- * depends on the vendored copy it replaced, so {@link registryHash} leaves it out.
+ * version of its own): `extensions["x-code-list"].versionDerived` names that same version. Such a
+ * version depends on the vendored copy it replaced, so {@link registryHash} leaves it out. A mark
+ * that names another version, or no version, means the version is explicit: a version-only
+ * change then moves the hash.
  *
  * @param raw - A registry.
  * @returns `true` when the version is derived.
  */
 export function isVersionDerived(raw: unknown): boolean {
-  const extensions = isObj(raw) ? raw["extensions"] : undefined;
-  const codeList = isObj(extensions) ? extensions["x-code-list"] : undefined;
-  return isObj(codeList) && codeList["versionDerived"] === true;
+  const mark = derivedVersionMark(raw);
+  return typeof mark === "string" && isObj(raw) && raw["version"] === mark;
 }
 
 /**

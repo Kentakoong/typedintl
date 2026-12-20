@@ -31,7 +31,7 @@ Usage:
   typedintl export [--format <json|po|xliff>] [--locale <loc>] [--in <file>] [--source <file>] [--out <file>]
   typedintl import --in <file> [--format <json|po|xliff>] [--locale <loc>] [--out <file>] [--flat] [--include-fuzzy] [--source-fallback] [--base <ref>[:<path>] [--prune] [--on-conflict <fail|ours|theirs>]]
   typedintl gen errors --lang <ts|json|go|py> --registry <file> [--out <file>] [--public] [--check]
-  typedintl contract pull [--from <path|https URL|git+https URL|repo#ref:path>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--keep-source <file>] [--contract-version <semver>] [--frozen] [--expect-sha256 <hex>]
+  typedintl contract pull [--from <path|https URL|git+https URL|repo#ref:path>] [--from-format <auto|typedintl|code-list-v3>] [--gen <ts|json|go|py>:<file>] [--keep-source <file>] [--contract-version <semver|derived>] [--frozen] [--expect-sha256 <hex>]
   typedintl contract check [--against <path|URL>] [--from-format <auto|typedintl|code-list-v3>] [--format <pretty|json|github>] [--path-prefix <dir>]
   typedintl contract diff <old> <new> [--require-bump] [--format <pretty|json|github>]
   typedintl import-registry --from <code-list-v3|typedintl> <file> [--out <file>]
@@ -284,7 +284,8 @@ classify changes between versions.
     (schema "version": 3, codes as a list) is converted first (see --from-format): only its own
     codes, enum values in its order, its other fields in extensions["x-code-list"]; without
     contractVersion its version is derived from the changes since the vendored copy, or set with
-    --contract-version. --keep-source also vendors the source file byte for byte. In CI, --frozen
+    --contract-version, which the lock keeps for later pulls (--contract-version derived drops
+    it). --keep-source also vendors the source file byte for byte. In CI, --frozen
     (the lock's commit and hashes) or --expect-sha256 pins the registry: one that differs is
     refused and nothing is written.
 
@@ -313,8 +314,9 @@ Options:
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
       --keep-source <file>  Also vendor the source file byte for byte at <file> (pull)
-      --contract-version <v>  Version of a converted code list without contractVersion (pull;
-                            default: derived from the changes since the vendored copy)
+      --contract-version <v>  Version of a converted code list, over its own contractVersion (pull;
+                            kept in the lock for later pulls; "derived" drops it: the source's
+                            own, else derived from the changes since the vendored copy)
       --frozen              Refuse a source whose commit or hashes differ from the lock's (pull)
       --expect-sha256 <hex> Refuse a registry whose hash is not <hex> (pull; the lock's sha256)
       --from-format <f>     Format of --from, --against and the diff inputs: auto | typedintl |

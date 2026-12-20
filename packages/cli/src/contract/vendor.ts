@@ -8,6 +8,7 @@ import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
 import { legacyNumberIssues } from "./import-registry.js";
 import {
   DERIVED_VERSION_HASH_BASE,
+  derivedVersionMark,
   fileHash,
   normalizeEol,
   registryHash,
@@ -47,10 +48,17 @@ export interface ContractLock {
   /** Registry `version`. */
   readonly version: string;
   /**
+   * The version a converted code list was pulled at with `--contract-version`. A pull without the
+   * flag, `--frozen` included, and `contract check` read the source at this version again, over
+   * a `contractVersion` of the source's own, as the flag did. Pull with `--contract-version
+   * <semver>` to change it, or `--contract-version derived` to drop it.
+   */
+  readonly contractVersion?: string | undefined;
+  /**
    * {@link registryHash} of the vendored registry: the contract hash, of its wire contract only
    * (no titles, descriptions or extensions), as in the headers of generated files and as
    * `--expect-sha256` takes it. A version `contract pull` derived (marked
-   * `extensions["x-code-list"].versionDerived` in the vendored file) is hashed as `1.0.0`, so
+   * `extensions["x-code-list"].versionDerived: "<version>"` in the vendored file) is hashed as `1.0.0`, so
    * pulling the same source gives the same hash on every machine.
    */
   readonly sha256: string;
@@ -111,6 +119,7 @@ function parseLock(text: string, file: string): ContractLock {
     fileSha256: optional("fileSha256"),
     name: String(raw["name"]),
     version: String(raw["version"]),
+    contractVersion: optional("contractVersion"),
     sha256: String(raw["sha256"]),
     targets: targets.map((target) => parseLockTarget(target, file)),
     generated: Object.fromEntries(
@@ -279,6 +288,8 @@ function resolveFrom(
 }
 
 const SHA256_PREFIX_RE = /^sha256:/iu;
+/** `--contract-version derived`: drop the lock's `contractVersion`. */
+const DERIVED = "derived";
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 
 /** What a pull would vendor, as the pins compare it. */
@@ -357,19 +368,49 @@ function bumpVersion(version: string, level: ChangeClass | "none"): string {
   return version;
 }
 
-/** `raw` at `version`, marked as derived in `extensions["x-code-list"]` (keys kept sorted). */
-function markedDerived(raw: Record<string, unknown>, version: string): Record<string, unknown> {
+/**
+ * `raw` at `version` with `extensions["x-code-list"].versionDerived` set to `mark` (keys kept
+ * sorted), or removed when `mark` is `undefined`.
+ */
+function withMark(
+  raw: Record<string, unknown>,
+  version: unknown,
+  mark: string | undefined,
+): Record<string, unknown> {
   const extensions = isObj(raw["extensions"]) ? raw["extensions"] : {};
-  const codeList = isObj(extensions["x-code-list"]) ? extensions["x-code-list"] : {};
+  const { versionDerived: _old, ...codeList } = isObj(extensions["x-code-list"])
+    ? extensions["x-code-list"]
+    : {};
   const marked = Object.fromEntries(
-    Object.entries({ ...codeList, versionDerived: true }).toSorted(([left], [right]) =>
-      left < right ? -1 : 1,
+    Object.entries(mark === undefined ? codeList : { ...codeList, versionDerived: mark }).toSorted(
+      ([left], [right]) => (left < right ? -1 : 1),
     ),
   );
   return { ...raw, version, extensions: { ...extensions, "x-code-list": marked } };
 }
 
+/** `raw` at `version`, marked as derived (see {@link isVersionDerived}). */
+const markedDerived = (raw: Record<string, unknown>, version: string): Record<string, unknown> =>
+  withMark(raw, version, version);
+
 const jsonText = (raw: unknown): string => `${JSON.stringify(raw, null, 2)}\n`;
+
+/**
+ * A source with a version of its own, without a derived-version mark it may carry (a copy that
+ * `contract pull` vendored elsewhere): the version is explicit here, and a version-only change
+ * must move the contract hash. Vendored as JSON then, not byte for byte; `onWarning` says so.
+ */
+function withoutMark(
+  loaded: LoadedRegistrySource,
+  onWarning: ((message: string) => void) | undefined,
+): LoadedRegistrySource {
+  if (!isObj(loaded.raw) || derivedVersionMark(loaded.raw) === undefined) return loaded;
+  const raw = withMark(loaded.raw, loaded.raw["version"], undefined);
+  onWarning?.(
+    `${loaded.spec} has its own version, so its extensions["x-code-list"].versionDerived mark is dropped.`,
+  );
+  return { ...loaded, raw, text: jsonText(raw) };
+}
 
 /**
  * How a source changed since a lock whose vendored file is gone: only the lock's hashes are left,
@@ -403,7 +444,8 @@ function withDerivedVersion(
     readonly onWarning: ((message: string) => void) | undefined;
   },
 ): LoadedRegistrySource {
-  if (loaded.versioned || !isObj(loaded.raw)) return loaded;
+  if (loaded.versioned) return withoutMark(loaded, context.onWarning);
+  if (!isObj(loaded.raw)) return loaded;
   const prior = isObj(previous) ? previous["version"] : undefined;
   const { lock } = context;
   let version = DERIVED_VERSION_HASH_BASE;
@@ -559,6 +601,7 @@ export async function pullContract(
     ...sourceFields(loaded, keepSource),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
+    ...(loaded.givenVersion === undefined ? {} : { contractVersion: loaded.givenVersion }),
     sha256: hash,
     fileSha256,
     targets,
@@ -596,18 +639,28 @@ async function loadForPull(
     readonly out: string;
   },
 ): Promise<LoadedRegistrySource> {
-  const { contractVersion, keepSource } = options;
+  const { keepSource } = options;
+  // `derived` drops the lock's version: the source's own, else a derived one.
+  const derived = options.contractVersion === DERIVED;
+  const contractVersion = derived ? undefined : options.contractVersion;
   if (contractVersion !== undefined && !SEMVER_RE.test(contractVersion)) {
-    throw new Error(`--contract-version "${contractVersion}" is not a semver version (1.2.0).`);
+    throw new Error(
+      `--contract-version "${contractVersion}" is not a semver version (1.2.0) or "derived".`,
+    );
   }
   const from = resolveFrom(options, files.previous, files.lockFile);
-  const loaded = await loadRegistrySource(sources, from, options);
+  // A version given with --contract-version before is given again, as the flag gave it.
+  const loaded = await loadRegistrySource(sources, from, {
+    ...options,
+    contractVersion,
+    lockedContractVersion: derived ? undefined : files.previous?.contractVersion,
+  });
   if (keepSource !== undefined && loaded.sourceText === undefined) {
     throw new Error(
       `--keep-source needs a source read as a file; ${loaded.spec} is a registry module.`,
     );
   }
-  if (loaded.versioned) return loaded;
+  if (loaded.versioned) return withoutMark(loaded, options.onWarning);
   return withDerivedVersion(loaded, await readVendored(sources, files.out), {
     lock: files.previous,
     out: files.out,
@@ -768,8 +821,13 @@ async function checkAgainst(
   const against = await againstSource(sources, options, compared.lock);
   if (against === undefined) return { diff: undefined };
   const { vendored } = compared;
-  // What a pull would vendor now: a version derived as the pull derives it.
-  const source = withDerivedVersion(await loadRegistrySource(sources, against, options), vendored, {
+  // What a pull would vendor now: the source at the version the lock says --contract-version
+  // gave it, else with a version derived as the pull derives it.
+  const loaded = await loadRegistrySource(sources, against, {
+    ...options,
+    lockedContractVersion: compared.lock.contractVersion,
+  });
+  const source = withDerivedVersion(loaded, vendored, {
     lock: compared.lock,
     out: options.out,
     onWarning: undefined,
