@@ -3,6 +3,7 @@ import { TRANSPORT_CODES, TRANSPORT_DOMAINS, type TransportCodes } from "./regis
 import type {
   CodeDef,
   CodesRecord,
+  ContextRecord,
   DomainDef,
   EnumsRecord,
   ErrorRegistry,
@@ -26,7 +27,7 @@ type Empty = Record<never, never>;
 type OmitKeys<TType, TKey> = {
   [TProp in keyof TType as TProp extends TKey ? never : TProp]: TType[TProp];
 };
-type FieldOf<TRegistry, TField extends "codes" | "enums"> = TRegistry extends {
+type FieldOf<TRegistry, TField extends "codes" | "enums" | "context"> = TRegistry extends {
   readonly [TProp in TField]: infer TValue;
 }
   ? TValue
@@ -36,15 +37,18 @@ type FieldOf<TRegistry, TField extends "codes" | "enums"> = TRegistry extends {
  * Codes or enums of the `extends` parents; the first parent defining a name wins, as at runtime
  * (parents that define it differently are reported by the development-time validation).
  */
-type ExtendsField<TExtends, TField extends "codes" | "enums"> = TExtends extends readonly [
-  infer THead,
-  ...infer Rest,
-]
+type ExtendsField<
+  TExtends,
+  TField extends "codes" | "enums" | "context",
+> = TExtends extends readonly [infer THead, ...infer Rest]
   ? FieldOf<THead, TField> & OmitKeys<ExtendsField<Rest, TField>, keyof FieldOf<THead, TField>>
   : Empty;
 
 type ExtendsOf<TRegistry> = TRegistry extends { readonly extends: infer TExtends } ? TExtends : [];
 type OwnEnums<TRegistry> = TRegistry extends { readonly enums: infer TExtends } ? TExtends : Empty;
+type OwnContext<TRegistry> = TRegistry extends { readonly context: infer TContext }
+  ? TContext
+  : Empty;
 
 /** Codes of `defineErrors(TRegistry)`: own codes, then `extends` codes, then transport codes. */
 export type MergedCodes<TRegistry extends RegistryInput> = Flatten<
@@ -60,6 +64,12 @@ export type MergedCodes<TRegistry extends RegistryInput> = Flatten<
 export type MergedEnums<TRegistry extends RegistryInput> = Flatten<
   OwnEnums<TRegistry> &
     OmitKeys<ExtendsField<ExtendsOf<TRegistry>, "enums">, keyof OwnEnums<TRegistry>>
+>;
+
+/** Context params of `defineErrors(TRegistry)`: own context params plus those of `extends`. */
+export type MergedContext<TRegistry extends RegistryInput> = Flatten<
+  OwnContext<TRegistry> &
+    OmitKeys<ExtendsField<ExtendsOf<TRegistry>, "context">, keyof OwnContext<TRegistry>>
 >;
 
 type DefaultSurface = "toast" | "field" | "form" | "screen";
@@ -78,7 +88,8 @@ export type MergedSurfaces<TRegistry extends RegistryInput> =
 export type DefinedRegistry<TRegistry extends RegistryInput> = ErrorRegistry<
   MergedCodes<TRegistry> extends CodesRecord ? MergedCodes<TRegistry> : CodesRecord,
   MergedEnums<TRegistry> extends EnumsRecord ? MergedEnums<TRegistry> : EnumsRecord,
-  MergedSurfaces<TRegistry>
+  MergedSurfaces<TRegistry>,
+  MergedContext<TRegistry> extends ContextRecord ? MergedContext<TRegistry> : ContextRecord
 >;
 
 type DomainId<TDomain> = TDomain extends string
@@ -245,9 +256,10 @@ export function extendsIssues(input: RegistryInput): RegistryIssue[] {
   const seen = {
     codes: new Map<string, [number, string]>(),
     enums: new Map<string, [number, string]>(),
+    context: new Map<string, [number, string]>(),
   };
   (input.extends ?? []).forEach((parent, index) => {
-    for (const field of ["codes", "enums"] as const) {
+    for (const field of ["codes", "enums", "context"] as const) {
       const entries: Record<string, unknown> = isObj(parent[field]) ? parent[field] : {};
       for (const [name, def] of Object.entries(entries)) {
         const shape = field === "enums" ? enumShape(def) : shapeOf(def);
@@ -273,13 +285,16 @@ export function buildRegistry(input: RegistryInput): ErrorRegistry {
   const parents = input.extends ?? [];
   const codes: Record<string, CodesRecord[string]> = { ...TRANSPORT_CODES };
   const enums: Record<string, readonly string[]> = {};
+  const context: Record<string, ContextRecord[string]> = {};
   // Assigned last to first, so the first parent defining a name wins.
   for (const parent of parents.toReversed()) {
     Object.assign(codes, parent.codes);
     Object.assign(enums, parent.enums);
+    Object.assign(context, parent.context);
   }
   Object.assign(codes, input.codes);
   Object.assign(enums, input.enums);
+  Object.assign(context, input.context);
   const surfaces = unique([
     ...(input.surfaces ?? DEFAULT_SURFACES),
     ...parents.flatMap((parent) => parent.surfaces),
@@ -301,6 +316,9 @@ export function buildRegistry(input: RegistryInput): ErrorRegistry {
     ]),
     enums,
     codes,
+    // Only a registry with context params has the key: the canonical JSON (and its hash) of every
+    // other registry stays as it was.
+    ...(Object.keys(context).length > 0 ? { context } : {}),
     retired,
     ...(isObj(input.extensions) ? { extensions: input.extensions } : {}),
   };
@@ -336,6 +354,18 @@ export interface DefineErrorsOptions {
  *   extends: [validationCodes],
  *   domains: ["auth"],
  *   codes: { "auth.email_taken": { status: 409, surface: "field", params: { email: p.string() } } },
+ * });
+ * ```
+ * @example
+ * ```ts
+ * // A vendored registry plus what the client fills in (context params, never sent by a server).
+ * export const appErrors = defineErrors({
+ *   name: apiErrors.name,
+ *   version: apiErrors.version,
+ *   domains: [],
+ *   extends: [apiErrors],
+ *   codes: {},
+ *   context: { productName: p.string(), seatLimit: p.integer() },
  * });
  * ```
  */

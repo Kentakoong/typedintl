@@ -188,8 +188,8 @@ export interface UntranslatedFormError {
    */
   readonly code: string | undefined;
   /**
-   * The library message or plain string it carries, else its code. `untranslated: "show"` shows
-   * it, except for an encoded key (`{ $typedintl, key }`), which shows nothing either way.
+   * The library message or plain string it carries, else its code (an encoded key's key).
+   * `untranslated: "show"` shows it.
    */
   readonly text: string;
 }
@@ -216,11 +216,15 @@ export interface IssueMapOptions {
    */
   readonly has?: ((key: string) => boolean) | undefined;
   /**
-   * What `formatError` does with an error that carries no code: a plain string, or a library issue
-   * whose code has no translation. `"show"` returns its library message; `"hide"` returns `""`, so
-   * a UI never shows untranslated library text (`""` reads as "no error to show").
+   * What `formatError` does with an error no translator has: a plain string, a library issue whose
+   * code has no translation, or an encoded key the catalog lacks. `"show"` returns its library
+   * message, string or key, so a developer sees what is missing; `"hide"` returns `""`, so a user
+   * never sees untranslated text (`""` reads as "no error to show"). Unset, it shows in
+   * development and tests; in a production build (`process.env.NODE_ENV === "production"`, or no
+   * `process` and no bundler replacement) it returns the translated `<prefix>.invalid` message,
+   * else `""`.
    *
-   * @default "show"
+   * @default "show" in development and tests; the generic `<prefix>.invalid` message in production
    */
   readonly untranslated?: "hide" | "show" | undefined;
   /**

@@ -3,7 +3,9 @@ import type { ApiErrorPayload, ApiFieldErrorInput, FieldMap } from "../forms/typ
 import type { ProblemError } from "./problem-error.js";
 import type {
   CodeOf,
+  ContextInputOf,
   ErrorRegistry,
+  HasContext,
   HasRequiredParams,
   OriginOf,
   ParamsOf,
@@ -139,7 +141,12 @@ export type ErrorClientIssue =
   /** The server's `Typedintl-Contract` header differs from the client registry. */
   | { readonly kind: "contract-skew"; readonly server: string; readonly client: string }
   /** The catalog has no message for a code. */
-  | { readonly kind: "missing-message"; readonly code: string; readonly key: string };
+  | { readonly kind: "missing-message"; readonly code: string; readonly key: string }
+  /**
+   * The `context` option did not give a context param of the registry (missing, of the wrong
+   * type, or the function threw). A message that uses one renders its title or generic copy.
+   */
+  | { readonly kind: "invalid-context"; readonly invalid: readonly string[] };
 
 /** What a UI needs to render a problem. */
 export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
@@ -157,6 +164,14 @@ export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
   readonly retryAfterSeconds?: number | undefined;
   /** `errors.support` with `{id}` for 5xx, unknown and `internal.unexpected` problems. */
   readonly supportText?: string | undefined;
+  /**
+   * The catalog key `message` came from, without its namespace: `<code>.message`, `<code>.title`
+   * or `generic.<class>`. Absent for the registry title or the built-in fallback. For advice that
+   * depends on the screen: say, a message that asks to reload, on a screen where that loses work.
+   */
+  readonly messageKey?: string | undefined;
+  /** The error namespace `messageKey` was read from (`""` for none). Absent with it. */
+  readonly namespace?: string | undefined;
   /** Field errors with localized messages. */
   readonly fields: readonly {
     readonly path: FieldPath;
@@ -261,15 +276,44 @@ export interface ErrorClientIntl {
 /** Where error messages live: a catalog namespace name, or a namespace value. */
 export type ErrorNamespace = string | Namespace;
 
-/** Options for `createErrorClient`. */
-export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
+/**
+ * One error namespace, or several tried in order: each key (a code's message, title or action, an
+ * enum label, the generic and support copy) is read from the first namespace that has it.
+ */
+export type ErrorNamespaces = ErrorNamespace | readonly ErrorNamespace[];
+
+/** Context values of a registry: the values, or a function read on every message. */
+export type ErrorContextOption<TRegistry extends RegistryLike> =
+  | ContextInputOf<TRegistry>
+  | (() => ContextInputOf<TRegistry>);
+
+/**
+ * The `context` option of an error client: required when the registry declares context params,
+ * else not accepted.
+ */
+export type ErrorContextOptions<TRegistry extends RegistryLike> =
+  HasContext<TRegistry> extends true
+    ? {
+        /**
+         * Values of the registry's context params, which every message, title, action and generic
+         * message may use and a server never sends: an object, or a function read on every
+         * message (for a value that changes, such as a product name the user's organization picked).
+         */
+        readonly context: ErrorContextOption<TRegistry>;
+      }
+    : { readonly context?: undefined };
+
+/** Options for `createErrorClient`, but the `context` option (see {@link ErrorContextOptions}). */
+export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
   /** Wire adapters. @default [rfc9457Adapter, structuredCodeAdapter] */
   readonly adapters?: readonly ErrorWireAdapter[] | undefined;
   /**
    * Catalog namespace of error messages: a name, or a namespace value (the import of its
-   * default-locale catalog module). @default "errors"
+   * default-locale catalog module). A list spreads the messages over several namespaces, tried in
+   * order, so a page loads only the namespace it needs (the generic copy in a small shared one,
+   * every code's message in a larger one). @default "errors"
    */
-  readonly namespace?: ErrorNamespace | undefined;
+  readonly namespace?: ErrorNamespaces | undefined;
   /** Time zone for `datetime` params. @default the viewer's */
   readonly timeZone?: string | undefined;
   /**
@@ -285,6 +329,10 @@ export interface CreateErrorClientOptions<TRegistry extends ErrorRegistry> {
    */
   readonly onIssue?: ((issue: ErrorClientIssue) => void) | undefined;
 }
+
+/** Options for `createErrorClient`: the base options plus `context` when the registry has context params. */
+export type CreateErrorClientOptions<TRegistry extends ErrorRegistry> =
+  ErrorClientBaseOptions<TRegistry> & ErrorContextOptions<TRegistry>;
 
 /**
  * The part of a fetch `Response` the error client's signatures need. Structural, so the
@@ -375,11 +423,11 @@ export type ClientProblemError<TRegistry extends ErrorRegistry> = ProblemError<P
  */
 export interface ErrorBinding<
   TRegistry extends ErrorRegistry = ErrorRegistry,
-  TNamespace extends ErrorNamespace = string,
+  TNamespace extends ErrorNamespaces = string,
 > {
   /** The registry. */
   readonly registry: TRegistry;
-  /** Catalog namespace of the error messages (`undefined` for the default, `"errors"`). */
+  /** Catalog namespace(s) of the error messages (`undefined` for the default, `"errors"`). */
   readonly namespace?: TNamespace | undefined;
   /**
    * Create the error client for an intl instance.

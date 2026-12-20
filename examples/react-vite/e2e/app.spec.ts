@@ -77,6 +77,16 @@ test.describe("English visitor", () => {
     await password.fill("kurz");
     await page.getByRole("button", { name: "Registrieren" }).click();
     await expect(page.getByText("Muss mindestens 8 Zeichen lang sein.")).toBeVisible();
+
+    // A server error: the generic message from the second error namespace, with the {appName}
+    // context param the browser fills in, and the retry words the form shows for that message.
+    await password.fill("server-error");
+    await page.getByRole("button", { name: "Registrieren" }).click();
+    await expect(page.getByText("Bei Typed Shop ist etwas schiefgelaufen.")).toBeVisible();
+    await expect(page.getByRole("status")).toHaveText("Versuche es in einer Minute erneut.");
+    await page.getByLabel("Sprache").selectOption("en");
+    await expect(page.getByText("Something went wrong at Typed Shop.")).toBeVisible();
+    await expect(page.getByRole("status")).toHaveText("Try again in a minute.");
   });
 });
 

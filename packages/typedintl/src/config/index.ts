@@ -39,6 +39,7 @@ export type CheckRuleId =
   | "duplicate-value"
   | "hardcoded-text"
   | "hardcoded-zod-message"
+  | "zod-check-params"
   | "translator-escape"
   | "space-joined-translations"
   | "suppression-without-reason"

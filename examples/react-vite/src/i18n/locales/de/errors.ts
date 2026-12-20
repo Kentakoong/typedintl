@@ -1,14 +1,11 @@
-import { apiErrors } from "@typedintl-examples/api-contract";
 import type { TranslationOf } from "@typedintl/core";
 import { errorMessages } from "@typedintl/core/errors";
 import type errors from "#locales/errors";
+import { appErrors } from "../../app-errors";
 
-// Checked against the contract like the English catalog: a missing or stale code, an undeclared
-// {param} or a wrong placeholder type is a compile error naming the key.
-export default errorMessages(
-  apiErrors,
-  "icu",
-)({
+// Checked against the contract like the English catalog: a stale code, an undeclared {param} or a
+// wrong placeholder type is a compile error naming the key; a missing one fails `satisfies`.
+export default errorMessages(appErrors, "icu", { part: true })({
   auth: {
     email_taken: {
       message: "{email} ist bereits registriert.",
@@ -47,11 +44,4 @@ export default errorMessages(
     not_found: { message: "Nicht gefunden." },
     body_too_large: { message: "Die Anfrage ist zu groß." },
   },
-  enums: { length_unit: { characters: "Zeichen", items: "Einträge" } },
-  generic: {
-    client: "Das hat nicht geklappt. Prüfe die Eingaben und versuche es erneut.",
-    server: "Auf unserer Seite ist etwas schiefgelaufen.",
-    network: "Du scheinst offline zu sein.",
-  },
-  support: "Fehler-ID: {id}",
 }) satisfies TranslationOf<typeof errors>;

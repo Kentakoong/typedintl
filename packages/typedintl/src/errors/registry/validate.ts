@@ -62,6 +62,7 @@ const REGISTRY_KEYS: ReadonlySet<string> = new Set([
   "domains",
   "enums",
   "codes",
+  "context",
   "retired",
   "extensions",
 ]);
@@ -288,6 +289,49 @@ function checkParams(path: string, params: unknown, ctx: CodeContext): void {
   }
 }
 
+/**
+ * Context params: an object of required param definitions (no `object`, which is only a list
+ * item). Returns their names, so codes can be checked for params that take one.
+ */
+function checkContext(raw: unknown, ctx: CodeContext): Set<string> {
+  const names = new Set<string>();
+  if (raw === undefined) return names;
+  if (!isObj(raw)) {
+    ctx.report("context", "must be an object of param definitions");
+    return names;
+  }
+  checkParams("context", raw, ctx);
+  for (const [name, def] of Object.entries(raw)) {
+    names.add(name);
+    if (isObj(def) && def["optional"] === true) {
+      ctx.report(
+        `context.${name}.optional`,
+        "context params are always filled in: none is optional",
+      );
+    }
+  }
+  return names;
+}
+
+/** Code params that take the name of a context param (the client fills that name in). */
+function checkContextNames(
+  code: string,
+  def: unknown,
+  context: ReadonlySet<string>,
+  report: Report,
+): void {
+  const params = isObj(def) ? def["params"] : undefined;
+  if (context.size === 0 || !isObj(params)) return;
+  for (const name of Object.keys(params)) {
+    if (context.has(name)) {
+      report(
+        `codes.${code}.params.${name}`,
+        `"${name}" is a context param, which the client fills in`,
+      );
+    }
+  }
+}
+
 /** Naming rules of one code: pattern, declared domain, reserved segments, retired reuse. */
 function checkCodeName(code: string, ctx: CodeContext): void {
   const path = `codes.${code}`;
@@ -450,7 +494,8 @@ function checkHeader(input: Record<string, unknown>, report: Report): void {
  * rejected at every level, as the JSON Schema's `additionalProperties: false`), code naming
  * (2 to 4 segments, declared domain first, reserved sections), the no-prefix rule, retired codes
  * (valid, unique, never reused), deprecations (`replacedBy` names another non-retired code, never
- * an internal one for a public code), param types and enum references. `defineErrors` runs it in
+ * an internal one for a public code), param types and enum references, and context params
+ * (required, never the name of a code's param). `defineErrors` runs it in
  * development; the CLI runs it on JSON registries.
  *
  * @param input - A registry object (untrusted JSON is fine).
@@ -480,6 +525,7 @@ export function validateRegistry(input: unknown): readonly RegistryIssue[] {
     retired: collectRetired(input["retired"], report),
     report,
   };
+  const context = checkContext(input["context"], ctx);
   if (!isObj(codes)) {
     report("codes", "must be an object of code definitions");
     return issues;
@@ -487,6 +533,7 @@ export function validateRegistry(input: unknown): readonly RegistryIssue[] {
   for (const [code, def] of Object.entries(codes)) {
     checkCodeName(code, ctx);
     checkCodeDef(code, def, ctx);
+    checkContextNames(code, def, context, report);
   }
   return issues;
 }

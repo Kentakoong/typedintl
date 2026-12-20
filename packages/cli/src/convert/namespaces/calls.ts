@@ -327,7 +327,9 @@ function bindErrorsCall(source: SourceFile, call: CallExpression): void {
     );
     return;
   }
-  const name = written ?? source.context.project.config.errors?.namespace ?? "errors";
+  const { errors } = source.context.project.config;
+  const first = Array.isArray(errors) ? errors[0] : errors;
+  const name = written ?? [first?.namespace ?? "errors"].flat()[0] ?? "errors";
   const module = source.context.names.get(name);
   if (module === undefined) {
     source.report(

@@ -641,6 +641,38 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     expect(createFormErrorFormatter(t, hide)(error("name.required"))).toBe("Enter a name");
   });
 
+  it("shows untranslated errors in development and tests, and hides them in production, by default", () => {
+    const issues = expectSafeParseFailure(z.object({ n: z.number() }).safeParse({ n: "x" }));
+    const missing = msg("signup.name.unknown");
+    const options = { namespace: "" } as const;
+    try {
+      vi.stubEnv("NODE_ENV", "production");
+      expect(formatError("Required", t, options)).toBe("");
+      expect(formatError(issues, t, options)).toBe("");
+      expect(formatError(missing, intl.t, options)).toBe("");
+      expect(createFormErrorFormatter(t, options)("Required")).toBe("");
+      // The generic message, when the catalog has one, before nothing; "hide" means nothing.
+      const withGeneric = createIntl({
+        defaultLocale: "en",
+        locales: { en: { validation: { invalid: "Check this field." } } },
+      });
+      expect(formatError("Required", withGeneric.t)).toBe("Check this field.");
+      expect(formatError(msg("signup.gone"), withGeneric.t)).toBe("Check this field.");
+      expect(formatError("Required", withGeneric.t, { untranslated: "hide" })).toBe("");
+      // Translated errors show either way, and an explicit option still wins.
+      expect(formatError(error("name.required"), t, options)).toBe("Enter a name");
+      expect(formatError("Required", t, { ...options, untranslated: "show" })).toBe("Required");
+      vi.stubEnv("NODE_ENV", "development");
+      expect(formatError("Required", t, options)).toBe("Required");
+      expect(formatError(issues, t, options).length).toBeGreaterThan(0);
+      // An encoded key the catalog lacks follows the same rule: its key, so the gap is seen.
+      expect(formatError(missing, intl.t, options)).toBe("signup.name.unknown");
+      expect(formatError(missing, intl.t, { ...options, untranslated: "hide" })).toBe("");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("renders a raw-encoded code through its render entry, before the translator", () => {
     const tooLong = error.raw("name.tooLong", { maxBytes: 2048 });
     const render = {

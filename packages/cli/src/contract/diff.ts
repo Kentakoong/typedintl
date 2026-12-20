@@ -1,8 +1,11 @@
 import { toRegistryJson } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 
-/** Compatibility class of one registry change, from safest to never allowed. */
-export type ChangeClass = "patch" | "minor" | "major" | "forbidden";
+/**
+ * Compatibility class of one registry change, from safest to never allowed; `"client"` for a
+ * change to the client's context params, which are never on the wire and need no version bump.
+ */
+export type ChangeClass = "client" | "patch" | "minor" | "major" | "forbidden";
 
 /** One classified difference between two registries. */
 export interface RegistryChange {
@@ -21,8 +24,8 @@ export type VersionBump = "major" | "minor" | "patch" | "none" | "downgrade" | "
 export interface RegistryDiff {
   /** Every change, in registry order. */
   readonly changes: readonly RegistryChange[];
-  /** Strictest class of `changes`, or `"none"`. */
-  readonly level: ChangeClass | "none";
+  /** Strictest class of `changes` (`"client"` changes aside), or `"none"`. */
+  readonly level: Exclude<ChangeClass, "client"> | "none";
   /** `version` of the old registry. */
   readonly fromVersion: string;
   /** `version` of the new registry. */
@@ -40,6 +43,7 @@ type Json = Record<string, unknown>;
 type Add = (change: RegistryChange) => void;
 
 const RANK: Readonly<Record<ChangeClass | "none", number>> = {
+  client: 0,
   none: 0,
   patch: 1,
   minor: 2,
@@ -131,6 +135,32 @@ function diffEnums(before: Json, after: Json, add: Add): void {
   for (const name of Object.keys(old)) {
     if (!Object.hasOwn(next, name)) {
       add({ class: "major", path: `enums.${name}`, message: "removed enum" });
+    }
+  }
+}
+
+/**
+ * Context params: the client's own, never on the wire, so their changes are `"client"` changes,
+ * listed but outside the bump check (a client registry that wraps a server's keeps its version).
+ * A removed or retyped one breaks the catalog messages that use it, which `typedintl check`
+ * reports.
+ */
+function diffContext(before: Json, after: Json, add: Add): void {
+  const old = obj(before["context"]);
+  const next = obj(after["context"]);
+  for (const [name, def] of Object.entries(next)) {
+    const path = `context.${name}`;
+    if (!Object.hasOwn(old, name)) {
+      add({ class: "client", path, message: "added context param" });
+    } else if (!same(paramShape(old[name]), paramShape(def))) {
+      add({ class: "client", path, message: "context param type changed" });
+    } else if (!same(old[name], def)) {
+      add({ class: "client", path, message: "context param description changed" });
+    }
+  }
+  for (const name of Object.keys(old)) {
+    if (!Object.hasOwn(next, name)) {
+      add({ class: "client", path: `context.${name}`, message: "removed context param" });
     }
   }
 }
@@ -443,9 +473,12 @@ export function diffRegistries(before: unknown, after: unknown): RegistryDiff {
   diffSet("surfaces", { before: strings(old["surfaces"]), after: strings(next["surfaces"]) }, add);
   diffDomains(old, next, add);
   diffEnums(old, next, add);
+  diffContext(old, next, add);
   diffCodes(old, next, add);
-  let level: ChangeClass | "none" = "none";
-  for (const change of changes) if (RANK[change.class] > RANK[level]) level = change.class;
+  let level: RegistryDiff["level"] = "none";
+  for (const change of changes) {
+    if (change.class !== "client" && RANK[change.class] > RANK[level]) level = change.class;
+  }
   const fromVersion = typeof old["version"] === "string" ? old["version"] : "";
   const toVersion = typeof next["version"] === "string" ? next["version"] : "";
   const bump = versionBump(fromVersion, toVersion);

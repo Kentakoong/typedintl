@@ -363,6 +363,7 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `duplicate-value`: Several default-locale keys share the same text.
 - `hardcoded-text`: User-visible text is written inline instead of through a catalog.
 - `hardcoded-zod-message`: A zod validation message is written inline instead of coming from a catalog.
+- `zod-check-params`: A zod built-in check (.min, .max, .length, ...) is given a params option, which zod drops: its message never sees those values.
 - `translator-escape`: A translator is passed on as a value, so the calls made through it are not checked.
 - `space-joined-translations`: Two translations are joined with a typed space (with +, in a template, by join or between JSX children), which is wrong in a locale written without spaces (ja, zh, th); reported only when the project has one, and not in test files. Info.
 - `suppression-without-reason`: A typedintl-ignore-next-line comment gives no reason (write it after two dashes: // typedintl-ignore-next-line -- why). Info.

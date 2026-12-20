@@ -239,6 +239,8 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "hardcoded-text": "User-visible text is written inline instead of through a catalog.",
   "hardcoded-zod-message":
     "A zod validation message is written inline instead of coming from a catalog.",
+  "zod-check-params":
+    "A zod built-in check (.min, .max, .length, ...) is given a params option, which zod drops: its message never sees those values.",
   "translator-escape":
     "A translator is passed on as a value, so the calls made through it are not checked.",
   "space-joined-translations":

@@ -28,13 +28,15 @@ function stripParam(def: unknown): unknown {
 
 /**
  * The part of a registry its hash covers: the canonical projection without documentation
- * (`title`, `description`, domain `owner`, `extensions`). Documentation edits do not change it.
+ * (`title`, `description`, domain `owner`, `extensions`) and without the client's context params.
+ * Documentation edits and context params do not change it.
  */
 function hashProjection(raw: unknown): Json {
   const json = toRegistryJson(raw);
   const codes = isObj(json["codes"]) ? json["codes"] : {};
   return {
-    ...omit(json, ["extensions"]),
+    // Context params are the client's: never on the wire, so not part of the contract.
+    ...omit(json, ["extensions", "context"]),
     domains: (Array.isArray(json["domains"]) ? json["domains"] : []).map((domain) =>
       omit(domain, ["owner", "description"]),
     ),

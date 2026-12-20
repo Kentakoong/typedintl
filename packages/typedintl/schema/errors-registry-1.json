@@ -84,6 +84,12 @@
         "$ref": "#/$defs/code"
       }
     },
+    "context": {
+      "description": "Context params: values the client fills in and a server never sends (a product name, a limit kept in one constant). Messages, titles, actions and generic messages may use them. None is optional, and no code may declare a param of the same name.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/paramName" },
+      "additionalProperties": { "$ref": "#/$defs/param" }
+    },
     "retired": {
       "type": "array",
       "items": {

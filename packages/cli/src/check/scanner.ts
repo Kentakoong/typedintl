@@ -90,6 +90,18 @@ export interface HardcodedTextFinding {
   readonly column: number;
 }
 
+/** A zod built-in check given a `params` option, which zod drops (`.max(5, { params })`). */
+export interface ZodCheckParamsFinding {
+  /** The check, e.g. `max` or `z.email`. */
+  readonly check: string;
+  /** File containing the call. */
+  readonly file: string;
+  /** 1-based line of the `params` property. */
+  readonly line: number;
+  /** 1-based column of the `params` property. */
+  readonly column: number;
+}
+
 /** A translator from `useTranslations` / `getTranslations` passed on as a value. */
 export interface TranslatorEscapeFinding {
   /** The translator's local name. */
@@ -334,6 +346,8 @@ export interface FileScanResult {
   readonly hardcodedTexts: readonly HardcodedTextFinding[];
   /** Literal validation messages passed to zod (`.min(1, "Required")`). */
   readonly zodMessages: readonly HardcodedTextFinding[];
+  /** zod built-in checks given a `params` option, which zod drops. */
+  readonly zodCheckParams: readonly ZodCheckParamsFinding[];
   /** Translators passed on as values (arguments, props, return values, object or array items). */
   readonly translatorEscapes: readonly TranslatorEscapeFinding[];
   /** Syntax errors; when present, references in the file may be missing. */
@@ -1348,6 +1362,7 @@ interface ScanState {
   readonly typedKeys: TypedKeyRequest[] | undefined;
   readonly hardcodedTexts: HardcodedTextFinding[];
   readonly zodMessages: HardcodedTextFinding[];
+  readonly zodCheckParams: ZodCheckParamsFinding[];
   readonly translatorEscapes: TranslatorEscapeFinding[];
   readonly spaceJoins: SpaceJoinFinding[];
   /**
@@ -1365,6 +1380,10 @@ interface ScanState {
   readonly usesMessagesOf: boolean;
   /** The file may build zod schemas (and is not a test): only then are calls checked for messages. */
   readonly usesZod: boolean;
+  /** Local names of the zod namespace: `z`, and what `import * as zod` or `{ z as v }` binds. */
+  readonly zodNames: Set<string>;
+  /** Functions imported by name from zod (`import { email } from "zod/mini"`), by local name. */
+  readonly zodFunctions: Map<string, string>;
   /** Names ever bound to an encoder or a named import: the cheap test before a scope lookup. */
   readonly encoderNames: Set<string>;
   /** `formErrors<…>()` calls bound to a name. */
@@ -1781,6 +1800,16 @@ function recordHookNamespace(state: ScanState, arg0: Argument | undefined): void
   else pushNamespaceArgument(state, arg0);
 }
 
+/** `bindErrors(registry, { namespace })`: one namespace, or a list of them tried in order. */
+function recordErrorNamespaces(state: ScanState, namespace: Expression | undefined): void {
+  const value = namespace === undefined ? undefined : unwrapExpr(namespace);
+  if (value?.type !== "ArrayExpression") {
+    pushNamespaceArgument(state, namespace);
+    return;
+  }
+  for (const element of value.elements) pushNamespaceArgument(state, element);
+}
+
 /** The namespace arguments of a call (see {@link NamespaceArgument}). */
 function recordNamespaceArguments(
   state: ScanState,
@@ -1795,7 +1824,7 @@ function recordNamespaceArguments(
     } else if (NAMESPACE_FUNCTIONS.has(name)) {
       pushNamespaceArgument(state, arg0);
     } else if (name === "bindErrors") {
-      pushNamespaceArgument(state, namespaceProperty(arg1));
+      recordErrorNamespaces(state, namespaceProperty(arg1));
     } else if (name === "bundledWords") {
       pushNamespaceArgument(state, arg0);
       // It hands over every word as data: all of them are used.
@@ -2195,15 +2224,86 @@ function pushZodMessages(state: ScanState, arg: Argument | undefined, withString
   }
 }
 
+/**
+ * zod's built-in checks: chained (`.max(5, { params })`) they drop a `params` option, as do the
+ * `z.*` schemas and checks (`z.string({ params })`, `z.email({ params })`, `z.maxLength(5, {
+ * params })`). Only custom checks keep it: `.refine`, `.superRefine`, `.check`, `z.custom`,
+ * `ctx.addIssue`.
+ */
+const ZOD_CHECK_METHODS: ReadonlySet<string> = new Set([
+  ...[...ZOD_MESSAGE_METHODS].filter((method) => method !== "refine"),
+  "startsWith",
+  "endsWith",
+  "includes",
+  "lowercase",
+  "uppercase",
+  "step",
+  "size",
+]);
+/** `z.*` functions that keep `params`: custom checks. */
+const ZOD_PARAMS_KEEPERS: ReadonlySet<string> = new Set([
+  "custom",
+  "refine",
+  "superRefine",
+  "check",
+]);
+
+/** The `params` property of an object-literal argument, if any. */
+function paramsProperty(args: CallExpression["arguments"]): Node | undefined {
+  for (const arg of args) {
+    if (arg.type !== "ObjectExpression") continue;
+    for (const prop of arg.properties) {
+      if (prop.type === "Property" && !prop.computed && propertyName(prop) === "params") {
+        return prop;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** Whether `node` names the zod namespace (`z`, or an alias an import binds). */
+const isZodNamespace = (state: ScanState, node: Node): boolean =>
+  node.type === "Identifier" && state.zodNames.has(node.name);
+
+/**
+ * A zod built-in check (or zod schema function, `onZ`) given `{ params }`, which zod drops.
+ * `method` is the check's or function's name as zod exports it.
+ */
+function recordZodCheckParams(
+  state: ScanState,
+  call: CallExpression,
+  method: string,
+  onZ: boolean,
+): void {
+  if (onZ ? ZOD_PARAMS_KEEPERS.has(method) : !ZOD_CHECK_METHODS.has(method)) return;
+  const prop = paramsProperty(call.arguments);
+  if (prop === undefined) return;
+  const loc = offsetToLineCol(state.starts, prop.start);
+  if (state.ignoreLines.has(loc.line)) return;
+  state.zodCheckParams.push({
+    check: onZ ? `z.${method}` : method,
+    file: state.file,
+    line: loc.line,
+    column: loc.column,
+  });
+}
+
 /** `.min(1, "Required")`, `.refine(fn, { message: "…" })`, `ctx.addIssue({ message: "…" })`, `z.string({ error: "…" })`. */
 function recordZodMessage(state: ScanState, call: CallExpression): void {
   const callee = call.callee;
+  if (callee.type === "Identifier") {
+    // `email({ params })` after `import { email } from "zod/mini"`.
+    const imported = state.zodFunctions.get(callee.name);
+    if (imported !== undefined) recordZodCheckParams(state, call, imported, true);
+    return;
+  }
   if (callee.type !== "MemberExpression" || callee.computed) return;
   if (callee.property.type !== "Identifier") return;
   const method = callee.property.name;
+  recordZodCheckParams(state, call, method, isZodNamespace(state, callee.object));
   if (method === "addIssue") pushZodMessages(state, call.arguments[0], false);
   else if (ZOD_MESSAGE_METHODS.has(method)) pushZodMessages(state, call.arguments.at(-1), true);
-  else if (callee.object.type === "Identifier" && callee.object.name === "z") {
+  else if (isZodNamespace(state, callee.object)) {
     for (const arg of call.arguments) pushZodMessages(state, arg, false);
   }
 }
@@ -2745,6 +2845,7 @@ function inspectModuleNode(state: ScanState, node: Node): void {
     }
     addImport(state, node.source);
     bindImports(state, node);
+    if (ZOD_MODULE_RE.test(node.source.value)) bindZodImports(state, node);
   } else if (node.type === "ImportExpression") {
     recordDynamicImport(state, node);
   } else if (node.type === "ExportAllDeclaration") {
@@ -2769,6 +2870,26 @@ function recordDynamicImport(
   else if (source.type === "TemplateLiteral" && source.expressions.length === 0) {
     const text = source.quasis[0]?.value.cooked;
     if (typeof text === "string") addImport(state, { value: text, start: source.start });
+  }
+}
+
+/** `zod`, `zod/mini`, `zod/v4` and the other entries of the zod package. */
+const ZOD_MODULE_RE = /^zod(?:\/|$)/u;
+
+/** The names a zod import binds: the namespace (`* as zod`, `{ z as v }`) and named functions. */
+function bindZodImports(
+  state: ScanState,
+  node: Extract<Node, { type: "ImportDeclaration" }>,
+): void {
+  for (const spec of node.specifiers) {
+    if (spec.type === "ImportSpecifier") {
+      if (spec.importKind === "type") continue;
+      const imported = moduleExportName(spec.imported);
+      if (imported === "z" || imported === "default") state.zodNames.add(spec.local.name);
+      else state.zodFunctions.set(spec.local.name, imported);
+    } else {
+      state.zodNames.add(spec.local.name);
+    }
   }
 }
 
@@ -3115,6 +3236,7 @@ export function scanSourceFile(
     typedKeys: options.deferKeyTypes === true ? [] : undefined,
     hardcodedTexts: [],
     zodMessages: [],
+    zodCheckParams: [],
     translatorEscapes: [],
     spaceJoins: [],
     helperArguments: new WeakSet(),
@@ -3124,6 +3246,8 @@ export function scanSourceFile(
     translationHooks: new Set(options.translationHooks ?? []),
     usesMessagesOf: sourceText.includes(MESSAGES_OF),
     usesZod: !isTestFile(file) && ZOD_HINT_RE.test(sourceText),
+    zodNames: new Set(["z"]),
+    zodFunctions: new Map(),
     encoderNames: new Set(),
     encoderSites: new Set(),
     encoderCalls: [],
@@ -3157,6 +3281,7 @@ export function scanSourceFile(
       : {}),
     hardcodedTexts: state.hardcodedTexts,
     zodMessages: state.zodMessages,
+    zodCheckParams: state.zodCheckParams,
     translatorEscapes: state.translatorEscapes,
     parseErrors: parseErrorsOf(file, parsed.errors, starts),
     exports,

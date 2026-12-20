@@ -2,7 +2,7 @@
 import { renderToReadableStream, renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { defineI18n, defineMessages } from "../../src/core/index.js";
-import { bindErrors, createProblems } from "../../src/errors/index.js";
+import { bindErrors, createProblems, errorMessages } from "../../src/errors/index.js";
 import { formatError, formErrors } from "../../src/forms/index.js";
 import { createNamespaceSet, namespaces } from "../../src/namespace/index.js";
 import { defineI18n as defineReactI18n } from "../../src/providers/react/index.js";
@@ -81,6 +81,112 @@ describe("bindErrors(registry, { namespace: handle })", () => {
       ),
     ).toBe("<p>a@x ถูกใช้แล้ว</p>");
     vi.restoreAllMocks();
+  });
+});
+
+/** A catalog split in two: every code's copy, and the words every page reads. */
+function split(catalog: typeof enErrors) {
+  const { enums, generic, support, ...codes } = catalog;
+  return { codes, words: { enums, generic, support } };
+}
+
+/** The same messages spread over two namespaces: every code's copy, and the words every page reads. */
+function splitErrorsApp() {
+  const modules = namespaceModules();
+  const en = split(enErrors);
+  // The Thai catalog has no actions: typed as the English one for the test's namespaces.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- See above.
+  const th = split(thErrors as unknown as typeof enErrors);
+  const errors = modules.namespace("errors", { en: en.codes, th: th.codes });
+  const errorWords = modules.namespace("errorWords", { en: en.words, th: th.words });
+  return { ...modules, errors, errorWords };
+}
+
+describe("bindErrors(registry, { namespace: [handle, handle] })", () => {
+  it("reads each key from the first namespace that has it, in each locale", async () => {
+    const { errors, errorWords } = splitErrorsApp();
+    const i18n = defineI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors, { namespace: [errors, errorWords], timeZone: "UTC" }),
+    });
+    await i18n.preload("en", { namespaces: [errors, errorWords] });
+    expect(i18n.errors.message(i18n.errors.from(emailTaken))).toBe("a@x is already registered.");
+    const unknown = i18n.errors.from({ status: 503, code: "x.y", requestId: "req_1" });
+    expect(i18n.errors.present(unknown)).toMatchObject({
+      message: "Something went wrong on our side.",
+      supportText: "Error ID: req_1",
+    });
+    const plan = problems.toBody(problems.problem("credits.plan", { plan: "pro" })).body;
+    expect(i18n.errors.message(i18n.errors.from(plan))).toBe("Requires the Pro plan.");
+  });
+
+  it("useErrorClient waits for every namespace value", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { calls, errors, errorWords } = splitErrorsApp();
+    const i18n = defineReactI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors, { namespace: [errors, errorWords] }),
+    });
+    function Message() {
+      const client = i18n.useErrorClient();
+      const unknown = client.from({ status: 503, code: "x.y" });
+      return (
+        <p>
+          {client.message(client.from(emailTaken))} {client.message(unknown)}
+        </p>
+      );
+    }
+    const stream = await renderToReadableStream(
+      <i18n.IntlProvider locale="th">
+        <Message />
+      </i18n.IntlProvider>,
+    );
+    await stream.allReady;
+    const html = await new Response(stream).text();
+    expect(html).toContain("a@x ถูกใช้แล้ว");
+    expect(html).not.toContain("Something went wrong");
+    expect(calls).toEqual(expect.arrayContaining(["errors/th", "errorWords/th"]));
+    vi.restoreAllMocks();
+  });
+
+  it("checks the parts together where they meet, and each part alone with errorMessages part", () => {
+    const { errors, errorWords } = splitErrorsApp();
+    defineI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors, { namespace: [errors, errorWords] }),
+    });
+    // A key both namespaces have is the first one's: the later copy does not clash with it.
+    const words = namespaceModules().namespace("wordsAndMore", {
+      en: { ...split(enErrors).words, auth: { email_taken: { message: "Taken: {email}." } } },
+      th: { ...split(enErrors).words, auth: { email_taken: { message: "Taken: {email}." } } },
+    });
+    defineI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors, { namespace: [errors, words] }),
+    });
+    // @ts-expect-error -- the generic copy, support text and enum labels are in neither namespace
+    defineI18n({
+      load: namespaces(),
+      locales: ["en", "th"],
+      syntax: icuSyntax,
+      errors: bindErrors(apiErrors, { namespace: [errors] }),
+    });
+    const part = errorMessages(apiErrors, icuSyntax, { part: true });
+    expect(part({ generic: { client: "Try again." } })).toEqual({
+      generic: { client: "Try again." },
+    });
+    // @ts-expect-error -- {nope} is not a param, even in a part
+    part({ auth: { email_taken: { message: "{nope}" } } });
+    // @ts-expect-error -- a part holds no code the registry lacks
+    part({ auth: { unknown_code: { message: "Hi" } } });
   });
 });
 

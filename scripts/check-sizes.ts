@@ -323,7 +323,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7658 B + 1%.
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 7879 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 8251 B + 1%.
-    maxGzipBytes: 8340,
+    // +~55 B: `useErrorClient` loads every namespace of an error namespace list.
+    // +~224 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
+    // and records every namespace of the list. Measured 8475 B + 1%.
+    maxGzipBytes: 8560,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -454,7 +457,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // bundles it.
     name: "@typedintl/core/errors",
     entry: "packages/typedintl/dist/errors/index.js",
-    maxGzipBytes: 17510,
+    // +~530 B: context params, error namespace lists and `messageKey` (see the client budget).
+    maxGzipBytes: 18220,
   },
   {
     name: "typedintl/errors (1 adapter)",
@@ -470,7 +474,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // `ProblemError` wire form and `toFormErrors` prefixes + `unmatched` (~290 B), and the wire
     // hardening: linear field-path parsing with caps, id checks, `money` field filtering and
     // unknown-enum fallback (~190 B).
-    maxGzipBytes: 6490,
+    // +~465 B: context params (and the fallback when one is missing), error namespace lists (first
+    // non-empty match wins) and `presentation.messageKey`.
+    maxGzipBytes: 6980,
   },
   {
     name: "typedintl/errors (contract)",
@@ -478,7 +484,8 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineErrors", "p", "validationCodes"],
     // The registry validator is dev-only: esbuild defines NODE_ENV=production (browser + minify).
     // Includes the `validation.{greater_than,less_than,min_date,max_date}` preset codes (~20 B).
-    maxGzipBytes: 1400,
+    // +~10 B: `extends` merges context params.
+    maxGzipBytes: 1425,
   },
   {
     name: "typedintl/errors (server)",
@@ -487,7 +494,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // Production wire safety: declared-only encoding, param checks, never-throw rendering.
     // Includes the date / exclusive / bigint issue mapping and the new preset codes (~210 B), and
     // type-checked encoding with `validateParams: false` plus field-path hardening (~100 B).
-    maxGzipBytes: 5600,
+    // +~15 B: context params in the shared registry helpers.
+    maxGzipBytes: 5670,
   },
   {
     name: "typedintl/forms (core helpers)",
@@ -496,14 +504,16 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the non-issue object guard in formatError (~20 B), and `onUntranslated` with the
     // error, code and text it receives (~60 B). Measured 2181 B + 1%.
     // 0.2.1, +~20 B: several translators tried in order (`createFormErrorFormatter([t, tShared])`). Measured 2220 B + 1%.
-    maxGzipBytes: 2250,
+    // +~30 B: untranslated errors render the generic `<prefix>.invalid` message in production.
+    maxGzipBytes: 2300,
   },
   {
     // Every export: the Zod, Valibot, TanStack Form, React Hook Form and Conform helpers.
     name: "@typedintl/core/forms",
     entry: "packages/typedintl/dist/forms/index.js",
     // 0.2.1, +~10 B: several translators tried in order (`createFormErrorFormatter([t, tShared])`). Measured 4692 B + 1%.
-    maxGzipBytes: 4740,
+    // +~30 B: untranslated errors render the generic `<prefix>.invalid` message in production.
+    maxGzipBytes: 4790,
   },
   {
     // A typical React SPA: createIntl with the built-in simple syntax plus the provider and hooks.
@@ -596,7 +606,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10283 B + 1%.
     // 0.6.0, +~225 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10483 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10852 B + 1%.
-    maxGzipBytes: 10970,
+    // +~247 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
+    // and records every namespace of the list. Measured 11099 B + 1%.
+    maxGzipBytes: 11210,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -623,13 +635,16 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 10899 B + 1%.
     // 0.6.0, +~230 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 11111 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 11482 B + 1%.
-    maxGzipBytes: 11600,
+    // +~236 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
+    // and records every namespace of the list. Measured 11718 B + 1%.
+    maxGzipBytes: 11835,
   },
   {
     name: "app: errors client + bindErrors",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["bindErrors", "createErrorClient", "errorMessages"],
-    maxGzipBytes: 6520,
+    // +~470 B: context params, error namespace lists and `presentation.messageKey`.
+    maxGzipBytes: 7015,
   },
 ];
 

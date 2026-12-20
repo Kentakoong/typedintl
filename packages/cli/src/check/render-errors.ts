@@ -96,22 +96,39 @@ function syntaxFor(kind: SyntaxKind): SyntaxAdapter {
   return kind === "i18next" ? createI18nextSyntax() : simpleSyntax;
 }
 
+/** `<namespace>.` (`""` for the whole catalog). */
+const prefixOf = (namespace: string): string => (namespace.length > 0 ? `${namespace}.` : "");
+
 /**
- * The messages the error client can read: those under `<namespace>.` (every key when the namespace
- * is `""`), nested for `createIntl`. The rest of the catalog is never rendered, so it is not
- * rebuilt for each locale.
+ * The messages the error client can read: those under `<namespace>.` of each namespace (every key
+ * when one is `""`), nested for `createIntl`. The rest of the catalog is never rendered, so it is
+ * not rebuilt for each locale.
  *
  * @param catalog - One locale's catalog.
- * @param namespace - The contract's catalog namespace.
+ * @param namespaces - The contract's catalog namespace, or its namespaces.
  * @returns The nested messages.
  */
-export function errorMessagesOf(catalog: LocaleCatalog, namespace: string): Json {
-  const prefix = namespace.length > 0 ? `${namespace}.` : "";
+export function errorMessagesOf(
+  catalog: LocaleCatalog,
+  namespaces: string | readonly string[],
+): Json {
+  const prefixes = [namespaces].flat().map((namespace) => prefixOf(namespace));
   const flat: Record<string, string> = {};
   for (const [key, leaf] of catalog.leaves) {
-    if (key.startsWith(prefix)) flat[key] = leaf.value;
+    if (prefixes.some((prefix) => key.startsWith(prefix))) flat[key] = leaf.value;
   }
   return unflattenMessages(flat);
+}
+
+/** Full key of `path` in the first of `namespaces` that `catalog` has it in. */
+function locate(
+  catalog: LocaleCatalog,
+  namespaces: readonly string[],
+  path: string,
+): string | undefined {
+  return namespaces
+    .map((namespace) => prefixOf(namespace) + path)
+    .find((key) => catalog.leaves.has(key));
 }
 
 /** Why a rendered text is wrong, or `undefined`. */
@@ -141,27 +158,58 @@ interface LocaleRun {
   readonly syntax: SyntaxKind;
 }
 
+/** Why a presented problem's message, title or action rendered wrong; `undefined` when fine. */
+function renderProblem(
+  shown: {
+    readonly message: string;
+    readonly title?: string | undefined;
+    readonly action?: string | undefined;
+  },
+  at: {
+    readonly catalog: LocaleCatalog;
+    readonly namespaces: readonly string[];
+    readonly key: string;
+    readonly code: string;
+  },
+): string | undefined {
+  const { catalog, namespaces, key, code } = at;
+  const keyOf = (part: string): string => locate(catalog, namespaces, `${code}.${part}`) ?? code;
+  return (
+    badRender(shown.message, key, code) ??
+    (shown.title === undefined ? undefined : badRender(shown.title, keyOf("title"), code)) ??
+    (shown.action === undefined ? undefined : badRender(shown.action, keyOf("action"), code))
+  );
+}
+
 function renderLocale(run: LocaleRun): void {
   const { ctx, contract, registry, locale, catalog } = run;
+  const { namespaces } = contract;
   const intl = createIntl({
     defaultLocale: locale,
-    locales: { [locale]: errorMessagesOf(catalog, contract.namespace) },
+    locales: { [locale]: errorMessagesOf(catalog, namespaces) },
     syntax: syntaxFor(run.syntax),
   });
   const issues: ErrorClientIssue[] = [];
+  const enums: Json = isObj(registry.enums) ? registry.enums : {};
+  // Context params get sample values like code params. The registry is only known at run time, so
+  // its type has no context params to check the option against.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- See above.
+  const context = { context: sampleParams(registry.context, enums) } as unknown as {
+    readonly context?: undefined;
+  };
   const errors = createErrorClient(registry, {
     intl: { t: intl.t, getLocale: () => locale, has: (key: string) => intl.has(key) },
-    namespace: contract.namespace,
+    namespace: namespaces,
     timeZone: "UTC",
+    ...context,
     onIssue: (issue) => {
       issues.push(issue);
     },
   });
-  const enums: Json = isObj(registry.enums) ? registry.enums : {};
   for (const [code, def] of Object.entries(registry.codes)) {
-    const key = `${contract.namespace}.${code}.message`;
-    const leaf = catalog.leaves.get(key);
-    if (leaf === undefined) continue;
+    const key = locate(catalog, namespaces, `${code}.message`);
+    const leaf = key === undefined ? undefined : catalog.leaves.get(key);
+    if (key === undefined || leaf === undefined) continue;
     const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
     const fail = (why: string): void => {
       ctx.emit("error-render-failed", "error", { ...at, message: `"${key}" (${locale}) ${why}.` });
@@ -184,15 +232,7 @@ function renderLocale(run: LocaleRun): void {
         );
         continue;
       }
-      const shown = errors.present(problem);
-      const why =
-        badRender(shown.message, key, code) ??
-        (shown.title === undefined
-          ? undefined
-          : badRender(shown.title, `${contract.namespace}.${code}.title`, code)) ??
-        (shown.action === undefined
-          ? undefined
-          : badRender(shown.action, `${contract.namespace}.${code}.action`, code));
+      const why = renderProblem(errors.present(problem), { catalog, namespaces, key, code });
       if (why !== undefined) fail(why);
     } catch (error) {
       fail(`threw while rendering: ${error instanceof Error ? error.message : String(error)}`);

@@ -13,12 +13,14 @@ import type { CheckRuleId, Diagnostic, SourceProvider } from "../types.js";
 export interface ErrorContract {
   /** Registry file, relative to the project root. */
   readonly file: string;
-  /** Catalog section holding the error messages, e.g. `"errors"`. */
-  readonly namespace: string;
+  /** Catalog namespaces holding the error messages, in lookup order, e.g. `["errors"]`. */
+  readonly namespaces: readonly string[];
   /** Param names of every code, mapped to `true` when the param is optional. */
   readonly codes: ReadonlyMap<string, ReadonlyMap<string, boolean>>;
   /** Enum values by enum name. */
   readonly enums: ReadonlyMap<string, readonly string[]>;
+  /** Context params (filled in by the client) by name, with their types. */
+  readonly context: ReadonlyMap<string, string>;
   /** The validated registry's canonical projection (for `--render-errors`). */
   readonly registry: RegistryJson;
 }
@@ -92,13 +94,14 @@ function argMismatch(type: string, arg: IcuArgUsage): string | undefined {
   return `${param}, passed to messages as a formatted string: use ${name}, not ${usage}`;
 }
 
-/** Declared type of a code's param in the canonical registry. */
+/** Declared type of a code's param (else of the context param of that name) in the canonical registry. */
 function paramType(contract: ErrorContract, code: string, name: string): string | undefined {
   const codes = contract.registry["codes"];
   const def = isObj(codes) ? codes[code] : undefined;
   const params = isObj(def) ? def["params"] : undefined;
   const param = isObj(params) ? params[name] : undefined;
-  return isObj(param) && typeof param["type"] === "string" ? param["type"] : undefined;
+  if (isObj(param) && typeof param["type"] === "string") return param["type"];
+  return contract.context.get(name);
 }
 
 const CODE_PARTS: ReadonlySet<string> = new Set(["message", "title", "action"]);
@@ -115,6 +118,14 @@ function readCodes(raw: unknown): Map<string, ReadonlyMap<string, boolean>> {
     codes.set(code, params);
   }
   return codes;
+}
+
+function readContext(raw: unknown): Map<string, string> {
+  const context = new Map<string, string>();
+  for (const [name, def] of Object.entries(isObj(raw) ? raw : {})) {
+    if (isObj(def) && typeof def["type"] === "string") context.set(name, def["type"]);
+  }
+  return context;
 }
 
 function readEnums(raw: unknown): Map<string, readonly string[]> {
@@ -135,13 +146,13 @@ function readEnums(raw: unknown): Map<string, readonly string[]> {
  * `error-registry-invalid`, and the error rules are then skipped.
  *
  * @param sources - Project file access.
- * @param settings - The config's `errors` section with a `registry` path.
+ * @param settings - One registry of the config's `errors`, with its namespaces.
  * @param emit - Diagnostic sink.
  * @returns The contract, or `undefined` when it could not be loaded or is invalid.
  */
 export async function loadErrorContract(
   sources: SourceProvider,
-  settings: { readonly registry: string; readonly namespace: string },
+  settings: { readonly registry: string; readonly namespaces: readonly string[] },
   emit: EmitError,
 ): Promise<ErrorContract | undefined> {
   const file = settings.registry;
@@ -167,9 +178,10 @@ export async function loadErrorContract(
   const json = toRegistryJson(raw);
   return {
     file,
-    namespace: settings.namespace,
+    namespaces: settings.namespaces,
     codes: readCodes(json["codes"]),
     enums: readEnums(json["enums"]),
+    context: readContext(json["context"]),
     registry: json,
   };
 }
@@ -196,47 +208,75 @@ function sectionFile(catalog: LocaleCatalog, prefix: string): string | undefined
   return file;
 }
 
+/** `<namespace>.` (`""` for the whole catalog). */
+const prefixOf = (namespace: string): string => (namespace.length > 0 ? `${namespace}.` : "");
+
+/** Whether `catalog` has a non-empty message at `key` (an empty one counts as missing, as at run time). */
+const hasText = (catalog: LocaleCatalog, key: string): boolean =>
+  (catalog.leaves.get(key)?.value ?? "") !== "";
+
+/** Full key of `path` in the first of the contract's namespaces that `catalog` has it in. */
+function locate(
+  contract: ErrorContract,
+  catalog: LocaleCatalog | undefined,
+  path: string,
+): string | undefined {
+  if (catalog === undefined) return undefined;
+  for (const namespace of contract.namespaces) {
+    const key = prefixOf(namespace) + path;
+    if (hasText(catalog, key)) return key;
+  }
+  return undefined;
+}
+
+/** `path` under the contract's first namespace: where a missing key belongs. */
+const firstKey = (contract: ErrorContract, path: string): string =>
+  prefixOf(contract.namespaces[0] ?? "") + path;
+
+/** Every key `path` may take, one per namespace of the contract. */
+const keysOf = (contract: ErrorContract, path: string): string[] =>
+  contract.namespaces.map((namespace) => prefixOf(namespace) + path);
+
 /**
- * Report `key` in every locale that lacks it, unless the default locale has it (then `missing-key`
- * already reports the other locales).
+ * Report `path` (under the error namespaces) in every locale that lacks it in all of them, unless
+ * the default locale has it (then `missing-key` already reports the other locales).
  */
 function requireKey(
   ctx: ErrorRuleContext,
   contract: ErrorContract,
   rule: "error-message-missing" | "error-enum-label-missing" | "error-generic-missing",
-  what: { readonly key: string; readonly message: (locale: string) => string },
+  what: { readonly path: string; readonly message: (locale: string, key: string) => string },
 ): void {
-  if (ctx.catalogs.get(ctx.defaultLocale)?.leaves.has(what.key) === true) return;
+  if (locate(contract, ctx.catalogs.get(ctx.defaultLocale), what.path) !== undefined) return;
   // Without generic copy the client still falls back to the registry title: a warning.
   const severity = rule === "error-generic-missing" ? "warning" : "error";
+  const key = firstKey(contract, what.path);
   for (const locale of ctx.locales) {
     const catalog = ctx.catalogs.get(locale);
-    if (catalog === undefined || catalog.leaves.has(what.key)) continue;
+    if (catalog === undefined || locate(contract, catalog, what.path) !== undefined) continue;
     ctx.emit(rule, severity, {
       locale,
-      key: what.key,
-      file: sectionFile(catalog, `${contract.namespace}.`) ?? contract.file,
-      message: what.message(locale),
+      key,
+      file: sectionFile(catalog, prefixOf(contract.namespaces[0] ?? "")) ?? contract.file,
+      message: what.message(locale, key),
     });
   }
 }
 
 function checkMissing(ctx: ErrorRuleContext, contract: ErrorContract): void {
-  const ns = contract.namespace;
   for (const code of contract.codes.keys()) {
     if (TRANSPORT.has(code)) continue;
     requireKey(ctx, contract, "error-message-missing", {
-      key: `${ns}.${code}.message`,
-      message: (locale) =>
-        `Error code "${code}" has no message "${ns}.${code}.message" in "${locale}".`,
+      path: `${code}.message`,
+      message: (locale, key) => `Error code "${code}" has no message "${key}" in "${locale}".`,
     });
   }
   for (const [name, values] of contract.enums) {
     for (const value of values) {
       requireKey(ctx, contract, "error-enum-label-missing", {
-        key: `${ns}.enums.${name}.${value}`,
-        message: (locale) =>
-          `Enum "${name}" has no label for "${value}" ("${ns}.enums.${name}.${value}") in "${locale}".`,
+        path: `enums.${name}.${value}`,
+        message: (locale, key) =>
+          `Enum "${name}" has no label for "${value}" ("${key}") in "${locale}".`,
       });
     }
   }
@@ -247,16 +287,15 @@ const GENERIC_KEYS = ["generic.client", "generic.server", "generic.network", "su
 
 function checkGeneric(ctx: ErrorRuleContext, contract: ErrorContract): void {
   for (const rest of GENERIC_KEYS) {
-    const key = `${contract.namespace}.${rest}`;
     requireKey(ctx, contract, "error-generic-missing", {
-      key,
-      message: (locale) =>
+      path: rest,
+      message: (locale, key) =>
         `"${key}" is missing in "${locale}": problems without a message (unknown codes, ${rest === "support" ? "support ids" : "fallbacks"}) need it.`,
     });
   }
 }
 
-/** Titles and actions render without params (degraded problems have none): no placeholders. */
+/** Titles and actions render without code params (degraded problems have none): context params only. */
 function checkTitleParams(
   ctx: ErrorRuleContext,
   contract: ErrorContract,
@@ -266,18 +305,21 @@ function checkTitleParams(
   const catalog = ctx.catalogs.get(locale);
   for (const code of contract.codes.keys()) {
     for (const part of ["title", "action"]) {
-      const key = `${contract.namespace}.${code}.${part}`;
-      const leaf = catalog?.leaves.get(key);
-      const used = meta.get(key)?.params;
-      if (leaf === undefined || used === undefined || used.size === 0) continue;
-      ctx.emit("error-title-has-params", "error", {
-        locale,
-        key,
-        file: leaf.file,
-        line: leaf.line,
-        column: leaf.column,
-        message: `"${key}" (${locale}) uses {${[...used].join("}, {")}}; a ${part} renders without params.`,
-      });
+      for (const key of keysOf(contract, `${code}.${part}`)) {
+        const leaf = catalog?.leaves.get(key);
+        const used = [...(meta.get(key)?.params ?? [])].filter(
+          (name) => !contract.context.has(name),
+        );
+        if (leaf === undefined || used.length === 0) continue;
+        ctx.emit("error-title-has-params", "error", {
+          locale,
+          key,
+          file: leaf.file,
+          line: leaf.line,
+          column: leaf.column,
+          message: `"${key}" (${locale}) uses {${used.join("}, {")}}; a ${part} renders without params${contract.context.size > 0 ? " (context params aside)" : ""}.`,
+        });
+      }
     }
   }
 }
@@ -287,26 +329,26 @@ function checkActionParity(ctx: ErrorRuleContext, contract: ErrorContract): void
   const base = ctx.catalogs.get(ctx.defaultLocale);
   if (base === undefined) return;
   for (const code of contract.codes.keys()) {
-    const key = `${contract.namespace}.${code}.action`;
-    if (base.leaves.has(key)) continue;
-    for (const locale of ctx.locales) {
-      const leaf = ctx.catalogs.get(locale)?.leaves.get(key);
-      if (leaf === undefined) continue;
-      ctx.emit("error-action-parity", "error", {
-        locale,
-        key,
-        file: leaf.file,
-        line: leaf.line,
-        column: leaf.column,
-        message: `"${key}" exists in "${locale}" but not in "${ctx.defaultLocale}": an action exists in every locale or in none.`,
-      });
+    if (locate(contract, base, `${code}.action`) !== undefined) continue;
+    for (const key of keysOf(contract, `${code}.action`)) {
+      for (const locale of ctx.locales) {
+        const leaf = ctx.catalogs.get(locale)?.leaves.get(key);
+        if (leaf === undefined) continue;
+        ctx.emit("error-action-parity", "error", {
+          locale,
+          key,
+          file: leaf.file,
+          line: leaf.line,
+          column: leaf.column,
+          message: `"${key}" exists in "${locale}" but not in "${ctx.defaultLocale}": an action exists in every locale or in none.`,
+        });
+      }
     }
   }
 }
 
-/** Why `key` (under the error namespace) matches nothing in the registry, or `undefined`. */
-function orphanReason(contract: ErrorContract, key: string): string | undefined {
-  const rest = key.slice(contract.namespace.length + 1);
+/** Why `rest` (a key under an error namespace, without it) matches nothing in the registry, or `undefined`. */
+function orphanReason(contract: ErrorContract, key: string, rest: string): string | undefined {
   if (rest === "support" || rest.startsWith("generic.") || rest.startsWith("enums.")) {
     return undefined;
   }
@@ -322,22 +364,65 @@ function orphanReason(contract: ErrorContract, key: string): string | undefined 
     : `"${key}" is not a message, title or action of error code "${code}".`;
 }
 
-function checkOrphans(ctx: ErrorRuleContext, contract: ErrorContract): void {
+/** A key under an error namespace that no registry reading that namespace knows. */
+function checkOrphans(ctx: ErrorRuleContext, contracts: readonly ErrorContract[]): void {
   const base = ctx.catalogs.get(ctx.defaultLocale);
   if (base === undefined) return;
-  const prefix = `${contract.namespace}.`;
+  const readers = new Map<string, ErrorContract[]>();
+  for (const contract of contracts) {
+    // The whole catalog (`""`) holds other words too: its keys are not checked.
+    for (const namespace of contract.namespaces.filter((name) => name.length > 0)) {
+      readers.set(namespace, [...(readers.get(namespace) ?? []), contract]);
+    }
+  }
   for (const [key, leaf] of base.leaves) {
-    if (!key.startsWith(prefix)) continue;
-    const reason = orphanReason(contract, key);
-    if (reason === undefined) continue;
-    ctx.emit("error-message-orphan", "warning", {
+    const at = {
       locale: ctx.defaultLocale,
       key,
       file: leaf.file,
       line: leaf.line,
       column: leaf.column,
-      message: reason,
-    });
+    };
+    for (const [namespace, list] of readers) {
+      const prefix = prefixOf(namespace);
+      if (!key.startsWith(prefix)) continue;
+      const rest = key.slice(prefix.length);
+      const reasons = list.map((contract) => orphanReason(contract, key, rest));
+      const reason = reasons.includes(undefined) ? undefined : reasons[0];
+      if (reason !== undefined)
+        ctx.emit("error-message-orphan", "warning", { ...at, message: reason });
+    }
+  }
+}
+
+/**
+ * A message, in any locale, that an earlier namespace of a contract also has: the client reads
+ * the earlier one, so it is never shown.
+ */
+function checkShadows(ctx: ErrorRuleContext, contracts: readonly ErrorContract[]): void {
+  const reported = new Set<string>();
+  for (const contract of contracts) {
+    const prefixes = contract.namespaces.map(prefixOf);
+    for (const locale of ctx.locales) {
+      const catalog = ctx.catalogs.get(locale);
+      if (catalog === undefined) continue;
+      for (const [key, leaf] of catalog.leaves) {
+        const index = prefixes.findIndex((prefix) => prefix !== "" && key.startsWith(prefix));
+        if (index <= 0 || leaf.value === "" || reported.has(`${locale}\0${key}`)) continue;
+        const rest = key.slice(prefixes[index]?.length ?? 0);
+        const earlier = prefixes.slice(0, index).find((prefix) => hasText(catalog, prefix + rest));
+        if (earlier === undefined) continue;
+        reported.add(`${locale}\0${key}`);
+        ctx.emit("error-message-orphan", "warning", {
+          locale,
+          key,
+          file: leaf.file,
+          line: leaf.line,
+          column: leaf.column,
+          message: `"${key}" (${locale}) is never shown: "${earlier + rest}" comes first in the error namespaces.`,
+        });
+      }
+    }
   }
 }
 
@@ -371,53 +456,95 @@ function checkLocaleParams(
 ): void {
   const catalog = ctx.catalogs.get(locale);
   for (const [code, params] of contract.codes) {
-    const key = `${contract.namespace}.${code}.message`;
-    const leaf = catalog?.leaves.get(key);
-    const used = meta.get(key)?.params;
-    if (leaf === undefined || used === undefined) continue;
-    const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
-    checkArgTypes(ctx, contract, { code, at, args: meta.get(key)?.args ?? [] });
-    for (const param of used) {
-      const optional = params.get(param);
-      if (optional === undefined) {
-        ctx.emit("error-param-undeclared", "error", {
-          ...at,
-          message: `"${key}" (${locale}) uses {${param}}, which is not a param of error code "${code}".`,
-        });
-      } else if (optional) {
-        ctx.emit("error-param-optional-in-message", "error", {
-          ...at,
-          message: `"${key}" (${locale}) uses the optional param {${param}}; a message may only use required params.`,
-        });
-      }
+    for (const key of keysOf(contract, `${code}.message`)) {
+      checkMessageParams(ctx, contract, {
+        code,
+        params,
+        key,
+        locale,
+        leaf: catalog?.leaves.get(key),
+        meta,
+      });
+    }
+  }
+}
+
+function checkMessageParams(
+  ctx: ErrorRuleContext,
+  contract: ErrorContract,
+  message: {
+    readonly code: string;
+    readonly params: ReadonlyMap<string, boolean>;
+    readonly key: string;
+    readonly locale: string;
+    readonly leaf:
+      | { readonly file: string; readonly line: number; readonly column: number }
+      | undefined;
+    readonly meta: ReadonlyMap<string, MessageParams>;
+  },
+): void {
+  const { code, params, key, locale, leaf, meta } = message;
+  const used = meta.get(key)?.params;
+  if (leaf === undefined || used === undefined) return;
+  const at = { locale, key, file: leaf.file, line: leaf.line, column: leaf.column };
+  checkArgTypes(ctx, contract, { code, at, args: meta.get(key)?.args ?? [] });
+  for (const param of used) {
+    const optional = params.get(param);
+    if (optional === undefined && contract.context.has(param)) continue;
+    if (optional === undefined) {
+      ctx.emit("error-param-undeclared", "error", {
+        ...at,
+        message: `"${key}" (${locale}) uses {${param}}, which is not a param of error code "${code}".`,
+      });
+    } else if (optional) {
+      ctx.emit("error-param-optional-in-message", "error", {
+        ...at,
+        message: `"${key}" (${locale}) uses the optional param {${param}}; a message may only use required params.`,
+      });
     }
   }
 }
 
 /**
  * Error-contract rules of `typedintl check`: every non-transport code has a message and every
- * enum value a label (`error-message-missing`, `error-enum-label-missing`), messages exist only
- * for registry codes (`error-message-orphan`), and messages use only declared, required params
- * (`error-param-undeclared`, `error-param-optional-in-message`) formatted as their declared type
- * allows (`error-param-type-mismatch`), the generic copy exists
- * (`error-generic-missing`), titles and actions take no params (`error-title-has-params`) and an
- * action exists in every locale or none (`error-action-parity`).
+ * enum value a label (`error-message-missing`, `error-enum-label-missing`) in one of the
+ * contract's namespaces, messages exist only for registry codes and are not shadowed by an earlier
+ * namespace (`error-message-orphan`), and messages use only declared, required params or context
+ * params (`error-param-undeclared`, `error-param-optional-in-message`) formatted as their declared
+ * type allows (`error-param-type-mismatch`), the generic copy exists (`error-generic-missing`),
+ * titles and actions take no params but context params (`error-title-has-params`) and an action
+ * exists in every locale or none (`error-action-parity`).
  *
  * @param ctx - Catalogs, locales and the diagnostic sink.
- * @param contract - The loaded registry.
+ * @param contracts - The loaded registries (a key under a namespace two registries share is an
+ *   orphan only when neither knows it).
  * @param parsedByLocale - Placeholders of every message, by locale and key.
  */
 export function checkErrorMessages(
   ctx: ErrorRuleContext,
-  contract: ErrorContract,
+  contracts: readonly ErrorContract[],
   parsedByLocale: ReadonlyMap<string, ReadonlyMap<string, MessageParams>>,
 ): void {
-  checkMissing(ctx, contract);
-  checkGeneric(ctx, contract);
-  checkOrphans(ctx, contract);
-  checkActionParity(ctx, contract);
-  for (const [locale, meta] of parsedByLocale) {
-    checkLocaleParams(ctx, contract, locale, meta);
-    checkTitleParams(ctx, contract, locale, meta);
+  checkOrphans(ctx, contracts);
+  checkShadows(ctx, contracts);
+  // Registries that share the namespace of their generic copy need it once.
+  const generic = new Set<string>();
+  const genericCtx: ErrorRuleContext = {
+    ...ctx,
+    emit: (rule, severity, diagnostic) => {
+      const id = `${diagnostic.locale ?? ""}\0${diagnostic.key ?? ""}`;
+      if (generic.has(id)) return;
+      generic.add(id);
+      ctx.emit(rule, severity, diagnostic);
+    },
+  };
+  for (const contract of contracts) {
+    checkMissing(ctx, contract);
+    checkGeneric(genericCtx, contract);
+    checkActionParity(ctx, contract);
+    for (const [locale, meta] of parsedByLocale) {
+      checkLocaleParams(ctx, contract, locale, meta);
+      checkTitleParams(ctx, contract, locale, meta);
+    }
   }
 }
