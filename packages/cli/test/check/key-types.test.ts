@@ -5,16 +5,17 @@
  * service and a workspace.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { checkProject } from "../../src/check/checker.js";
+import { createKeyTypeSession, prepareKeyTypes } from "../../src/check/key-types.js";
 import { checkWorkspace } from "../../src/check/workspace.js";
-import { loadCliConfig } from "../../src/project/config.js";
-import type { CliConfigInput } from "../../src/project/config.js";
+import { loadCliConfig, type CliConfigInput } from "../../src/project/config.js";
 import { createDiskSourceProvider } from "../../src/project/source-provider.js";
-import type { Diagnostic } from "../../src/types.js";
+
+type Diagnostic = Awaited<ReturnType<typeof checkProject>>["diagnostics"][number];
 
 const require = createRequire(import.meta.url);
 const COMPILERS = [
@@ -306,6 +307,48 @@ const WORKSPACE: Tree = {
   ],
 };
 
+/** A package with a union of keys in a template, under `dir`, its catalog one key wider. */
+const unionPackage = (
+  dir: string,
+  prefix: string,
+  keys: readonly string[],
+  extra: string,
+): Tree => ({
+  [`${dir}/package.json`]: json({
+    name: `@kt/${path.basename(dir)}`,
+    private: true,
+    type: "module",
+  }),
+  [`${dir}/typedintl.config.json`]: json({ ...CONFIG, include: ["src/**/*.ts"] }),
+  [`${dir}/locales/en.ts`]: catalog({
+    [prefix]: Object.fromEntries([...keys, extra].map((key) => [key, key])),
+  }),
+  [`${dir}/src/${prefix}.ts`]: [
+    "declare function useTranslations(): (key: string) => string;",
+    "",
+    `export function label(value: ${keys.map((key) => `"${key}"`).join(" | ")}): string {`,
+    "  const t = useTranslations();",
+    `  return t(\`${prefix}.\${value}\`);`,
+    "}",
+  ],
+});
+
+/**
+ * {@link WORKSPACE} and three more packages: `apps/docs` with its own tsconfig, and two that share
+ * the workspace's root tsconfig. The run opens every project at its start.
+ */
+const WORKSPACE_MANY: Tree = {
+  ...WORKSPACE,
+  ...unionPackage("apps/docs", "page", ["intro", "guide"], "faq"),
+  "apps/docs/tsconfig.json": json({ compilerOptions: BASE_OPTIONS, include: ["src"] }),
+  ...unionPackage("apps/shared-a", "color", ["red", "blue"], "green"),
+  ...unionPackage("apps/shared-b", "size", ["small", "large"], "medium"),
+  "tsconfig.json": json({
+    compilerOptions: BASE_OPTIONS,
+    include: ["apps/shared-a/src", "apps/shared-b/src"],
+  }),
+};
+
 /** A project with namespace modules: the keys of a translator are those of its namespace. */
 const NAMESPACES: Tree = {
   "package.json": json({
@@ -438,6 +481,27 @@ const dynamic = (diagnostics: readonly Diagnostic[]): string =>
 // A compiler loads in each test, slowly under coverage on a CI runner.
 const TIMEOUT = 60_000;
 
+/** The workspace's findings with each compiler: every compiler finds the same. */
+const WORKSPACE_FINDINGS = new Map<string, string>();
+
+function field(value: unknown, name: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  const found: unknown = Reflect.get(value, name);
+  return found;
+}
+
+/** The process of a native compiler of a key-type session, where the compiler's API keeps it. */
+const compilerProcess = (compiler: unknown): unknown =>
+  field(field(field(compiler, "api"), "client"), "process");
+
+const wait = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const hasExited = (child: unknown): boolean =>
+  field(child, "exitCode") !== null || field(child, "signalCode") !== null;
+
 describe.each(COMPILERS)(
   "keys built from variables, read with $name",
   { timeout: TIMEOUT },
@@ -490,6 +554,7 @@ describe.each(COMPILERS)(
       for (const [mode, tree] of Object.entries(MODES)) write(mode, tree);
       write("broken", { ...MODES["vitest"], ...EXTRAS });
       write("workspace", WORKSPACE);
+      write("workspace-many", WORKSPACE_MANY);
       write("namespaces", NAMESPACES);
       write("namespace-bug", { ...NAMESPACES, ...NAMESPACE_BUG });
       write("translator-params", project(PLAIN_TSCONFIG, TRANSLATOR_PARAMS));
@@ -610,5 +675,247 @@ describe.each(COMPILERS)(
       // `Plan` comes from another package: `plan.team` is the one key it never gives.
       expect(summary(result.diagnostics)).toEqual(["info:unused-dynamic-key:plan.team"]);
     });
+
+    it("opens every package's project before the first scan, a shared tsconfig once", async () => {
+      const debug: string[] = [];
+      const result = await checkWorkspace(
+        createDiskSourceProvider(path.join(root, "workspace-many")),
+        {
+          onDebug: (message) => {
+            debug.push(message);
+          },
+        },
+      );
+      expect(result.packages.map((pkg) => pkg.dir)).toEqual([
+        "apps/admin",
+        "apps/docs",
+        "apps/shared-a",
+        "apps/shared-b",
+        "apps/web",
+      ]);
+      // The same findings as each package's check alone.
+      expect(summary(result.diagnostics)).toEqual([
+        "info:unused-dynamic-key:color.green",
+        "info:unused-dynamic-key:page.faq",
+        "info:unused-dynamic-key:plan.team",
+        "info:unused-dynamic-key:size.medium",
+      ]);
+      const opened = debug.flatMap((message) => {
+        const found = /^Key types: reading (?<file>.+) \(/u.exec(message)?.groups?.["file"];
+        // Relative to the workspace, with forward slashes on Windows too.
+        const relative =
+          found === undefined ? undefined : path.relative(path.join(root, "workspace-many"), found);
+        return relative === undefined ? [] : [relative.replaceAll("\\", "/")];
+      });
+      expect(opened).toEqual([
+        "apps/admin/tsconfig.json",
+        "apps/docs/tsconfig.json",
+        "tsconfig.json",
+        "apps/web/tsconfig.json",
+      ]);
+      const lastOpened = debug.findLastIndex((message) => message.startsWith("Key types: reading"));
+      expect(debug.findIndex((message) => message.startsWith("Scanning"))).toBeGreaterThan(
+        lastOpened,
+      );
+      const alone = await check("workspace-many/apps/shared-b");
+      expect(summary(alone.result.diagnostics)).toEqual(["info:unused-dynamic-key:size.medium"]);
+    });
+
+    it("finds the same in every run and with every compiler", async () => {
+      const sources = createDiskSourceProvider(path.join(root, "workspace-many"));
+      // Side by side, each run with its own compilers.
+      const runs = await Promise.all([1, 2, 3].map(() => checkWorkspace(sources)));
+      const [first, ...others] = runs.map((run) => JSON.stringify(run.diagnostics));
+      for (const other of others) expect(other).toBe(first);
+      // The compilers checked before this one found the same.
+      expect(first).toBe(WORKSPACE_FINDINGS.values().next().value ?? first);
+      WORKSPACE_FINDINGS.set(name, first ?? "");
+    });
+
+    it("closes while the compiler starts: nothing rejects unhandled, no process is left", async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+          { root: path.join(root, "workspace-many/apps/admin"), enabled: true },
+          { root: path.join(root, "vite"), enabled: true, tsconfig: "tsconfig.none.json" },
+        ]);
+        const compilers = [...session.natives.values()];
+        const started = Date.now();
+        // The native compiler is starting, then opening the projects: closing stops it at once.
+        await session.close();
+        expect(Date.now() - started).toBeLessThan(5000);
+        expect(session.readers.size).toBe(0);
+        expect(session.natives.size).toBe(0);
+        // A request the run would still have sent, and its failure, come within a few turns.
+        await wait(200);
+        for (const compiler of compilers) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each compiler's process
+          expect(hasExited(compilerProcess(await compiler))).toBe(true);
+        }
+        expect(compilers).toHaveLength(name === "TypeScript 7" ? 1 : 0);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+
+    it.runIf(name === "TypeScript 7")(
+      "writes nothing to the compiler once it is stopped, even a request it was sending",
+      async () => {
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+        ]);
+        const [starting] = session.natives.values();
+        const compiler = await starting;
+        const api = field(compiler, "api");
+        const child = compilerProcess(compiler);
+        const stdin = field(child, "stdin");
+        // What goes to the pipe, under every wrapper of `write`.
+        const send = field(stdin, "_write");
+        const update = field(api, "updateSnapshot");
+        if (
+          typeof send !== "function" ||
+          typeof update !== "function" ||
+          typeof stdin !== "object" ||
+          stdin === null ||
+          typeof api !== "object" ||
+          api === null
+        ) {
+          throw new TypeError("The compiler's API changed.");
+        }
+        // Each write that reaches the process after it was told to stop.
+        const late: unknown[] = [];
+        Reflect.set(stdin, "_write", (...args: unknown[]): unknown => {
+          if (field(child, "killed") === true) late.push(args[0]);
+          const written: unknown = Reflect.apply(send, stdin, args);
+          return written;
+        });
+        // The run stops just as the snapshot request goes out, the API still writing it.
+        let closing: Promise<void> | undefined;
+        Reflect.set(api, "updateSnapshot", (...args: unknown[]): unknown => {
+          const request: unknown = Reflect.apply(update, api, args);
+          closing = session.close();
+          return request;
+        });
+        await wait(200);
+        await closing;
+        expect(closing).toBeDefined();
+        expect(late).toEqual([]);
+        expect(hasExited(child)).toBe(true);
+      },
+    );
+
+    it.runIf(name === "TypeScript 7")(
+      "finds the compiler's process and handshake where the API keeps them",
+      async () => {
+        // The run stops a compiler still opening a project by its process, a private field of
+        // the API: an API that moves it fails here, not by leaving processes running.
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+        ]);
+        const [compiler] = session.natives.values();
+        const started = await compiler;
+        expect(typeof field(started?.api, "ensureInitialized")).toBe("function");
+        expect(typeof field(field(started?.api, "client"), "connect")).toBe("function");
+        const child = compilerProcess(started);
+        expect(typeof field(child, "kill")).toBe("function");
+        expect(typeof field(field(child, "stdin"), "on")).toBe("function");
+        expect(hasExited(child)).toBe(false);
+        await session.close();
+      },
+    );
+
+    it.runIf(name === "TypeScript 7")(
+      "reports what it can when the compiler dies as it starts: the notice, then every finding",
+      async () => {
+        const childProcess: unknown = require("node:child_process");
+        const spawn = field(childProcess, "spawn");
+        if (
+          typeof childProcess !== "object" ||
+          childProcess === null ||
+          typeof spawn !== "function"
+        ) {
+          throw new TypeError("No spawn.");
+        }
+        // Each compiler is killed as soon as it starts, as an out-of-memory kill would.
+        Reflect.set(childProcess, "spawn", (...args: unknown[]): unknown => {
+          const child: unknown = Reflect.apply(spawn, childProcess, args);
+          const kill = field(child, "kill");
+          if (typeof kill === "function") kill.call(child, "SIGKILL");
+          return child;
+        });
+        syncBuiltinESMExports();
+        try {
+          const notices: string[] = [];
+          const result = await checkWorkspace(
+            createDiskSourceProvider(path.join(root, "workspace")),
+            {
+              onNotice: (message) => {
+                notices.push(message);
+              },
+            },
+          );
+          expect(result.packages).toHaveLength(2);
+          expect(notices).toHaveLength(1);
+          expect(notices[0]).toContain("the TypeScript compiler exited (SIGKILL)");
+        } finally {
+          Reflect.set(childProcess, "spawn", spawn);
+          syncBuiltinESMExports();
+        }
+      },
+    );
+
+    it.runIf(name === "TypeScript 7")(
+      "reports what it can when the compiler dies opening the projects",
+      async () => {
+        const sources = createDiskSourceProvider(path.join(root, "workspace"));
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace/apps/admin"), enabled: true },
+          { root: path.join(root, "workspace/apps/web"), enabled: true },
+        ]);
+        const [starting] = session.natives.values();
+        const compiler = await starting;
+        const api = field(compiler, "api");
+        const update = field(api, "updateSnapshot");
+        if (typeof update !== "function" || typeof api !== "object" || api === null) {
+          throw new TypeError("The compiler's API changed.");
+        }
+        // The compiler is killed as it is asked for the first snapshot.
+        Reflect.set(api, "updateSnapshot", (...args: unknown[]): unknown => {
+          const request: unknown = Reflect.apply(update, api, args);
+          const child = compilerProcess(compiler);
+          const kill = field(child, "kill");
+          if (typeof kill === "function") kill.call(child, "SIGKILL");
+          return request;
+        });
+        const notices: string[] = [];
+        try {
+          const result = await checkWorkspace(sources, {
+            keyTypeSession: session,
+            onNotice: (message) => {
+              notices.push(message);
+            },
+          });
+          expect(result.packages).toHaveLength(2);
+          expect(notices).toEqual([
+            expect.stringContaining(
+              "reading them failed: the TypeScript compiler exited (SIGKILL)",
+            ),
+          ]);
+        } finally {
+          await session.close();
+        }
+        expect(hasExited(compilerProcess(compiler))).toBe(true);
+      },
+    );
   },
 );

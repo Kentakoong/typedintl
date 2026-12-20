@@ -16,13 +16,15 @@ import {
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
 import {
   checkProjectCached,
+  type CachedCheck,
   type CheckCache,
   type CheckOptions,
   type CheckRunOptions,
 } from "./checker.js";
+import { scanProjectInputs, type ScannedInputs } from "./project-inputs.js";
 
 export { cleanGlob, findWorkspacePackages, parseWorkspaceYaml };
-import { createKeyTypeSession } from "./key-types.js";
+import { createKeyTypeSession, prepareKeyTypes, type KeyTypeProject } from "./key-types.js";
 import { createScanPool } from "./scan-worker.js";
 
 /** One package's share of a {@link WorkspaceCheckResult}. */
@@ -57,7 +59,10 @@ export interface WorkspaceCheckResult extends CheckResult {
 }
 
 /** Options for {@link checkWorkspace}. */
-export interface WorkspaceCheckOptions extends Omit<CheckOptions, "pool" | "workspace"> {
+export interface WorkspaceCheckOptions extends Omit<
+  CheckOptions,
+  "pool" | "workspace" | "scanned"
+> {
   /** Package directories to check, relative to the root. @default every workspace package with a config */
   readonly packages?: readonly string[] | undefined;
   /** Adjusts each package's loaded config before its check (the CLI's flag overrides). */
@@ -326,20 +331,103 @@ export async function checkWorkspaceRun(
   // Packages that share a tsconfig, or a compiler, load it once per run.
   const keyTypeSession = options.keyTypeSession ?? createKeyTypeSession();
   // Packages that import one shared catalog parse it, and its messages, once per run.
-  const cache: CheckCache = {
-    catalogs: {
-      keyOf: (provider, file) =>
-        provider.root === undefined ? undefined : path.resolve(provider.root, file),
-      entries: new Map(),
-    },
-    icu: new Map(),
-  };
+  const cache = runCache();
   const packages: CheckedPackage[] = [];
   const findings: PackageFindings[] = [];
+  let ahead: ScanAhead | undefined;
   try {
-    for (const dir of dirs) {
+    const setups = await loadSetups(sources, dirs, providerFor, options.configure);
+    // Every package's TypeScript project opens while the packages before it are checked.
+    prepareKeyTypes(
+      keyTypeSession,
+      setups.flatMap((setup) => (setup.status === "rejected" ? [] : [keyTypeProject(setup.value)])),
+      options.onDebug,
+    );
+    // A package's notices come out at its turn, as its references do: none of a package after
+    // the one that fails the run.
+    const notices = inOrder(setups.length, options.onNotice);
+    const optionsOf = (dir: string, index: number): CheckOptions => ({
+      ...options,
+      onNotice: notices.collect(index),
+      pool,
+      workspace: async () => ({
+        dir,
+        projects: (await projects()).filter((project) => project.dir !== dir),
+      }),
+      wholeWorkspace,
+      keyTypeSession,
+    });
+    // The packages' files are listed and scanned in order, ahead of their checks: a check waiting
+    // for its package's types leaves the main thread to the next package's catalogs and scan.
+    ahead = scanAhead(setups, (setup, index) =>
+      scanProjectInputs(
+        setup.provider,
+        parseCliConfig(setup.config),
+        optionsOf(setup.dir, index),
+        cache.catalogs,
+      ),
+    );
+    const { scanned } = ahead;
+    const references = inOrder(setups.length, options.onReferences);
+    const checked = await checkPackages(
+      setups,
+      (setup, index) =>
+        checkProjectCached(
+          setup.provider,
+          setup.config,
+          {
+            ...optionsOf(setup.dir, index),
+            scanned: scanned[index],
+            onReferences: references.collect(index),
+          },
+          cache,
+        ),
+      notices.pass,
+    );
+    for (const [index, { setup, check }] of checked.entries()) {
+      const { dir, configFile, config } = setup;
+      const { result, catalogFiles } = check;
+      references.pass(index, scopedReferences(options.onReferences, dir));
+      const failOnWarnings = config.failOnWarnings === true;
+      findings.push({
+        dir,
+        failOnWarnings,
+        diagnostics: rebase(dir, configFile, result.diagnostics),
+        catalogFiles: new Set([...catalogFiles].map((file) => fromRoot(dir, file))),
+      });
+      packages.push({ dir, configFile, stats: result.stats, failOnWarnings });
+    }
+  } finally {
+    // A scan still under way when a check failed stops before the pool and compilers do.
+    await ahead?.stop();
+    if (options.keyTypeSession === undefined) await keyTypeSession.close();
+    await pool.close();
+  }
+  return combine(mergeFindings(findings), packages);
+}
+
+/** A package to check: its sources, and its config as the run checks it. */
+interface PackageSetup {
+  readonly dir: string;
+  readonly provider: SourceProvider;
+  readonly configFile: string;
+  readonly config: CliConfigInput;
+}
+
+/**
+ * The config of every package to check, loaded up front so each package's TypeScript project can
+ * open early. A config that does not load still fails the run when its package's turn comes; the
+ * packages after it are left out, so nothing of theirs is opened or scanned.
+ */
+async function loadSetups(
+  sources: SourceProvider,
+  dirs: readonly string[],
+  providerFor: (dir: string) => SourceProvider,
+  configure: WorkspaceCheckOptions["configure"],
+): Promise<PromiseSettledResult<PackageSetup>[]> {
+  const setups = await Promise.allSettled(
+    dirs.map(async (dir) => {
       const provider = providerFor(dir);
-      /* oxlint-disable eslint/no-await-in-loop -- one package at a time bounds peak memory */
       const [loaded, configFile] = await Promise.all([
         loadCliConfig(provider).catch((error: unknown) => {
           throw new Error(`${dir}: ${error instanceof Error ? error.message : String(error)}`, {
@@ -348,45 +436,123 @@ export async function checkWorkspaceRun(
         }),
         configFileOf(sources, dir),
       ]);
-      const config = withoutNested(options.configure?.(loaded, dir) ?? loaded, dir, dirs);
-      const workspace = async () => ({
-        dir,
-        projects: (await projects()).filter((project) => project.dir !== dir),
-      });
-      const { result, catalogFiles } = await checkProjectCached(
-        provider,
-        config,
-        {
-          ...options,
-          pool,
-          workspace,
-          wholeWorkspace,
-          keyTypeSession,
-          onReferences: scopedReferences(options.onReferences, dir),
-        },
-        cache,
-      );
-      /* oxlint-enable eslint/no-await-in-loop */
-      const failOnWarnings = config.failOnWarnings === true;
-      findings.push({
-        dir,
-        failOnWarnings,
-        diagnostics: rebase(dir, configFile, result.diagnostics),
-        catalogFiles: new Set([...catalogFiles].map((file) => fromRoot(dir, file))),
-      });
-      packages.push({
-        dir,
-        configFile,
-        stats: result.stats,
-        failOnWarnings,
-      });
-    }
-  } finally {
-    if (options.keyTypeSession === undefined) keyTypeSession.close();
-    await pool.close();
-  }
-  return combine(mergeFindings(findings), packages);
+      const config = withoutNested(configure?.(loaded, dir) ?? loaded, dir, dirs);
+      return { dir, provider, configFile, config };
+    }),
+  );
+  const failed = setups.findIndex((setup) => setup.status === "rejected");
+  return failed === -1 ? setups : setups.slice(0, failed + 1);
 }
+
+/**
+ * What the packages' checks give out (references, notices), passed on in package order: the
+ * checks may end in any order.
+ */
+function inOrder<TItem>(
+  count: number,
+  sink: ((item: TItem) => void) | undefined,
+): {
+  collect(index: number): ((item: TItem) => void) | undefined;
+  pass: (index: number, to?: (item: TItem) => void) => void;
+} {
+  const held: TItem[][] = Array.from({ length: count }, () => []);
+  return {
+    collect: (index) =>
+      sink === undefined
+        ? undefined
+        : (item) => {
+            held[index]?.push(item);
+          },
+    pass: (index, to = sink) => {
+      for (const item of held[index] ?? []) to?.(item);
+      held[index] = [];
+    },
+  };
+}
+
+/** What the packages of one run share: parsed catalog files and messages. */
+function runCache(): CheckCache {
+  return {
+    catalogs: {
+      keyOf: (provider, file) =>
+        provider.root === undefined ? undefined : path.resolve(provider.root, file),
+      entries: new Map(),
+    },
+    icu: new Map(),
+  };
+}
+
+/**
+ * Each package's check, going on once its scan and types are in, whichever package's come first.
+ * The results are in package order, and the first package's failure (its config's, or its
+ * check's) is the run's: it is thrown once every package before it has passed, without waiting
+ * for the packages after it. `onTurn` is called with each package's index as its turn passes.
+ */
+async function checkPackages(
+  setups: readonly PromiseSettledResult<PackageSetup>[],
+  check: (setup: PackageSetup, index: number) => Promise<CachedCheck>,
+  onTurn: (index: number) => void,
+): Promise<{ readonly setup: PackageSetup; readonly check: CachedCheck }[]> {
+  const checks = setups.map(async (setup, index) => {
+    if (setup.status === "rejected") throw setup.reason;
+    return { setup: setup.value, check: await check(setup.value, index) };
+  });
+  // The checks after a failed one are not awaited.
+  for (const running of checks) running.catch(() => undefined);
+  const out: { readonly setup: PackageSetup; readonly check: CachedCheck }[] = [];
+  for (const [index, running] of checks.entries()) {
+    try {
+      // oxlint-disable-next-line eslint/no-await-in-loop -- each package in turn
+      out.push(await running);
+    } finally {
+      onTurn(index);
+    }
+  }
+  return out;
+}
+
+/** The packages' scans, run one after another ahead of their checks. */
+interface ScanAhead {
+  /** Each package's scan, by index; a rejected setup's rejects, and is not awaited. */
+  readonly scanned: readonly Promise<ScannedInputs>[];
+  /** Start no more scans, and wait for the one under way. */
+  stop(): Promise<void>;
+}
+
+function scanAhead(
+  setups: readonly PromiseSettledResult<PackageSetup>[],
+  scan: (setup: PackageSetup, index: number) => Promise<ScannedInputs>,
+): ScanAhead {
+  let stopped = false;
+  let last: Promise<unknown> = Promise.resolve();
+  const scanned = setups.map((setup, index) => {
+    // One scan at a time: the packages share the scan threads.
+    const next = last.then(() => {
+      if (stopped) throw new Error("The workspace check stopped.");
+      if (setup.status === "rejected") throw new Error("The package's config did not load.");
+      return scan(setup.value, index);
+    });
+    last = next.catch(() => undefined);
+    // Each is awaited at its package's turn, which a failed check may never reach.
+    next.catch(() => undefined);
+    return next;
+  });
+  return {
+    scanned,
+    async stop() {
+      stopped = true;
+      await last;
+    },
+  };
+}
+
+/** Where a package's TypeScript types are read, as its config says. */
+const keyTypeProject = ({ provider, config }: PackageSetup): KeyTypeProject => ({
+  root: provider.kind === "disk" ? provider.root : undefined,
+  // The config's default.
+  enabled: config.keyTypes ?? true,
+  tsconfig: config.tsconfig,
+});
 
 /**
  * Every workspace package with a typedintl config (the checked ones and any other), loaded once on

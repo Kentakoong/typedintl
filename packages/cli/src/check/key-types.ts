@@ -4,9 +4,10 @@
  * which strings its expressions can be. A finite set gives one reference per key; what stays
  * unknown falls back to the key's static lead (a dynamic prefix), its pattern, or `dynamic-key`.
  *
- * TypeScript is loaded from the project, and only when a file has such a key: the compiler API of
- * TypeScript 5 and 6 (`createProgram`), or the native compiler's API of TypeScript 7
- * (`typescript/unstable/sync`).
+ * TypeScript is loaded from the project: the compiler API of TypeScript 5 and 6 (`createProgram`),
+ * or the native compiler's API of TypeScript 7 (`typescript/unstable/async`). A check starts it
+ * early ({@link prepareKeyTypes}), so the compiler opens the projects while the files are scanned,
+ * and waits for it only to resolve the keys.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -40,13 +41,16 @@ interface TypeQuery {
 interface KeyTypeReader {
   shapes(
     files: ReadonlyMap<string, readonly TypeQuery[]>,
-  ): Map<string, (readonly string[] | undefined)[]>;
+  ): Promise<Map<string, (readonly string[] | undefined)[]>>;
 }
+
+/** A value, or a promise of it: the native compiler answers asynchronously. */
+type Awaitable<TValue> = TValue | Promise<TValue>;
 
 /** How a compiler API describes a type, as far as keys need. */
 interface TypeAdapter<TType> {
   /** Members of a union. */
-  members(type: TType): readonly TType[] | undefined;
+  members(type: TType): Awaitable<readonly TType[] | undefined>;
   /** The text of a string or number literal type. */
   literal(type: TType): string | undefined;
   /** `"undefined"`, `"null"`, `"true"` or `"false"` for those types. */
@@ -54,9 +58,11 @@ interface TypeAdapter<TType> {
   /** `string`, `number`, `bigint` and string mappings: text with no bound. */
   wide(type: TType): boolean;
   /** The texts and types of a template literal type. */
-  template(type: TType): { texts: readonly string[]; types: readonly TType[] } | undefined;
+  template(
+    type: TType,
+  ): Awaitable<{ texts: readonly string[]; types: readonly TType[] } | undefined>;
   /** The constraint of a type parameter, indexed access or other deferred type. */
-  constraint(type: TType): TType | undefined;
+  constraint(type: TType): Awaitable<TType | undefined>;
   /** `any` and `unknown`: a parameter of one says nothing about keys. */
   open(type: TType): boolean;
 }
@@ -65,16 +71,16 @@ interface TypeAdapter<TType> {
  * Whether an argument of `type` can be every key its parameter (`declared`) takes: a helper that
  * passes its own `key: MessageKey` on reads no key in particular, so it stays a dynamic key.
  */
-function coversParameter<TType>(
+async function coversParameter<TType>(
   adapter: TypeAdapter<TType>,
   declared: TType,
   type: TType,
-  assignable: (source: TType, target: TType) => boolean,
-): boolean {
-  const bound = adapter.constraint(declared) ?? declared;
+  assignable: (source: TType, target: TType) => Awaitable<boolean>,
+): Promise<boolean> {
+  const bound = (await adapter.constraint(declared)) ?? declared;
   if (adapter.wide(bound) || adapter.open(bound)) return false;
   // `<K extends MessageKey>(key: K) => t(key)`: what `K` can be is its constraint.
-  return assignable(bound, adapter.constraint(type) ?? type);
+  return assignable(bound, (await adapter.constraint(type)) ?? type);
 }
 
 /** Every string of `texts` and `holes` interleaved; `undefined` past {@link MAX_KEYS}. */
@@ -91,39 +97,51 @@ function product(
   return out;
 }
 
+/** The key shapes of a union's `members`; `undefined` past {@link MAX_KEYS}. */
+async function unionShapes<TType>(
+  adapter: TypeAdapter<TType>,
+  members: readonly TType[],
+  depth: number,
+): Promise<string[] | undefined> {
+  // Each member gives one shape at least.
+  if (members.length > MAX_KEYS) return undefined;
+  const out: string[] = [];
+  // The members are read at once: the native compiler answers them together.
+  for (const shapes of await Promise.all(
+    members.map((member) => shapesOf(adapter, member, depth + 1)),
+  )) {
+    if (shapes === undefined || out.length + shapes.length > MAX_KEYS) return undefined;
+    out.push(...shapes);
+  }
+  return out;
+}
+
 /** The key shapes of `type`; `undefined` when it is no string type or too large a one. */
-function shapesOf<TType>(
+async function shapesOf<TType>(
   adapter: TypeAdapter<TType>,
   type: TType,
   depth = 0,
-): string[] | undefined {
+): Promise<string[] | undefined> {
   if (depth > MAX_DEPTH) return undefined;
-  const members = adapter.members(type);
-  if (members !== undefined) {
-    const out: string[] = [];
-    for (const member of members) {
-      const shapes = shapesOf(adapter, member, depth + 1);
-      if (shapes === undefined || out.length + shapes.length > MAX_KEYS) return undefined;
-      out.push(...shapes);
-    }
-    return out;
-  }
+  const members = await adapter.members(type);
+  if (members !== undefined) return unionShapes(adapter, members, depth);
   const literal = adapter.literal(type);
   if (literal !== undefined) return [literal];
   const nonKey = adapter.nonKey(type);
   if (nonKey !== undefined) return [NON_KEY + nonKey];
   if (adapter.wide(type)) return [WILD];
-  const template = adapter.template(type);
+  const template = await adapter.template(type);
   if (template !== undefined) {
     const holes: string[][] = [];
-    for (const inner of template.types) {
-      const shapes = shapesOf(adapter, inner, depth + 1);
+    for (const shapes of await Promise.all(
+      template.types.map((inner) => shapesOf(adapter, inner, depth + 1)),
+    )) {
       if (shapes === undefined) return undefined;
       holes.push(shapes.map((shape) => shape.replaceAll(NON_KEY, "")));
     }
     return product(template.texts, holes);
   }
-  const constraint = adapter.constraint(type);
+  const constraint = await adapter.constraint(type);
   return constraint === undefined || constraint === type
     ? undefined
     : shapesOf(adapter, constraint, depth + 1);
@@ -317,23 +335,25 @@ function classicAdapter(ts: ClassicTs, checker: ClassicChecker): TypeAdapter<Cla
 const DECLARATION_FILE_RE = /\.d\.[cm]?ts$/u;
 
 /** The shapes of the queries of each of `names`, read in `program`. */
-function* readProgram(
+async function readProgram(
   ts: ClassicTs,
   program: ClassicProgram,
   names: readonly string[],
   files: ReadonlyMap<string, readonly TypeQuery[]>,
-): Generator<[string, (readonly string[] | undefined)[]]> {
+): Promise<[string, (readonly string[] | undefined)[]][]> {
   const checker = program.getTypeChecker();
   const adapter = classicAdapter(ts, checker);
-  const takesAll = (node: AstNode, type: ClassicType): boolean => {
+  const takesAll = (node: AstNode, type: ClassicType): Promise<boolean> => {
     const argument = firstArgument(node);
     const call = argument?.parent;
-    if (call === undefined || checker.isTypeAssignableTo === undefined) return false;
+    if (call === undefined || checker.isTypeAssignableTo === undefined) {
+      return Promise.resolve(false);
+    }
     // The parameter before the call's inference: `<TPath extends Keys>(key: TPath)` infers
     // `TPath` as the argument's own type, which says nothing about the keys `t` takes.
     const resolved = checker.getResolvedSignature(call);
     const parameter = (resolved?.target ?? resolved)?.getParameters()[0];
-    if (parameter === undefined) return false;
+    if (parameter === undefined) return Promise.resolve(false);
     const declared = checker.getTypeOfSymbolAtLocation(parameter, call);
     return coversParameter(
       adapter,
@@ -342,6 +362,13 @@ function* readProgram(
       (bound, target) => checker.isTypeAssignableTo?.(bound, target) === true,
     );
   };
+  const nodeShapes = async (node: AstNode, whole: boolean): Promise<string[] | undefined> => {
+    const type = checker.getTypeAtLocation(node);
+    const found = await shapesOf(adapter, type);
+    if (found === undefined || !whole) return found;
+    return (await takesAll(node, type)) ? undefined : found;
+  };
+  const out: [string, (readonly string[] | undefined)[]][] = [];
   for (const name of names) {
     const queries = files.get(name) ?? [];
     const sourceFile = program.getSourceFile(name);
@@ -350,17 +377,15 @@ function* readProgram(
       sourceFile,
       queries.map((query) => query.range),
     );
-    yield [
-      name,
-      nodes.map((node, index) => {
-        if (node === undefined) return undefined;
-        const type = checker.getTypeAtLocation(node);
-        const shapes = shapesOf(adapter, type);
-        if (shapes === undefined || queries[index]?.whole !== true) return shapes;
-        return takesAll(node, type) ? undefined : shapes;
-      }),
-    ];
+    const shapes: (readonly string[] | undefined)[] = [];
+    for (const [index, node] of nodes.entries()) {
+      const whole = queries[index]?.whole === true;
+      // oxlint-disable-next-line eslint/no-await-in-loop -- in process: each answer is at hand
+      shapes.push(node === undefined ? undefined : await nodeShapes(node, whole));
+    }
+    out.push([name, shapes]);
   }
+  return out;
 }
 
 /** A reader on the compiler API: one program per tsconfig, of the files asked for. */
@@ -400,7 +425,7 @@ function classicReader(ts: ClassicTs, configFile: string, shared: ClassicShared)
     return files;
   };
   return {
-    shapes(files) {
+    async shapes(files) {
       const out = new Map<string, (readonly string[] | undefined)[]>();
       const groups = new Map<ClassicConfig, string[]>();
       for (const file of files.keys()) {
@@ -420,7 +445,10 @@ function classicReader(ts: ClassicTs, configFile: string, shared: ClassicShared)
           projectReferences: config.projectReferences,
         });
         shared.program = program;
-        for (const [name, shapes] of readProgram(ts, program, names, files)) out.set(name, shapes);
+        // oxlint-disable-next-line eslint/no-await-in-loop -- one program at a time, each reusing the last
+        for (const [name, shapes] of await readProgram(ts, program, names, files)) {
+          out.set(name, shapes);
+        }
       }
       return out;
     },
@@ -433,39 +461,62 @@ interface NativeType {
   readonly flags: number;
   readonly value?: unknown;
   readonly texts?: readonly string[];
-  getTypes(): readonly NativeType[] | undefined;
+  getTypes(): Promise<readonly NativeType[] | undefined>;
 }
 
 interface NativeSignature {
-  getTarget(): NativeSignature | undefined;
-  getParameters(): readonly unknown[];
+  getTarget(): Promise<NativeSignature | undefined>;
+  getParameters(): Promise<readonly unknown[]>;
 }
 
 interface NativeChecker {
-  getTypeAtLocation(nodes: readonly AstNode[]): (NativeType | undefined)[];
-  getBaseConstraintOfType(type: NativeType): NativeType | undefined;
-  getResolvedSignature(node: AstNode): NativeSignature | undefined;
-  getTypeOfSymbol(symbol: unknown): NativeType | undefined;
-  isTypeAssignableTo(source: NativeType, target: NativeType): boolean;
+  getTypeAtLocation(nodes: readonly AstNode[]): Promise<(NativeType | undefined)[]>;
+  getBaseConstraintOfType(type: NativeType): Promise<NativeType | undefined>;
+  getResolvedSignature(node: AstNode): Promise<NativeSignature | undefined>;
+  getTypeOfSymbol(symbol: unknown): Promise<NativeType | undefined>;
+  isTypeAssignableTo(source: NativeType, target: NativeType): Promise<boolean>;
 }
 
 interface NativeProject {
   readonly checker: NativeChecker;
-  readonly program: { getSourceFile(file: string): AstNode | undefined };
+  readonly program: { getSourceFile(file: string): Promise<AstNode | undefined> };
+}
+
+interface NativeSnapshot {
+  getProject(configFile: string): NativeProject | undefined;
 }
 
 interface NativeApi {
-  updateSnapshot(params: { openProjects: string[] }): {
-    getProject(configFile: string): NativeProject | undefined;
-    getProjects(): readonly NativeProject[];
-  };
-  close(): void;
+  updateSnapshot(params: { openProjects: string[] }): Promise<NativeSnapshot>;
+  close(): Promise<void>;
 }
 
 interface NativeModule {
   readonly API: new (options: { cwd: string }) => NativeApi;
   readonly TypeFlags: Record<string, number>;
 }
+
+/** The native compiler of one run: a process, which opens the projects asked for. */
+interface NativeCompiler {
+  readonly mod: NativeModule;
+  readonly api: NativeApi;
+  /** The last snapshot asked for: the next one is asked for once it is open. */
+  last: Promise<unknown>;
+  /** Snapshots asked for and not yet open. */
+  opening: number;
+  /** The run is done: nothing is asked for any more. */
+  closed: boolean;
+  /** Reads under way: the compiler is stopped once they are done. */
+  readonly reads: Set<Promise<unknown>>;
+  /** Rejects once the compiler's process has exited, stopped by the run or not. */
+  readonly died: Promise<never>;
+  /** Make every later write to the process a no-op. */
+  readonly mute: () => void;
+}
+
+/** `pending`, or the reason the compiler's process exited first: its answers would never come. */
+const unlessDied = <TValue>(compiler: NativeCompiler, pending: Promise<TValue>): Promise<TValue> =>
+  Promise.race([pending, compiler.died]);
 
 function nativeAdapter(mod: NativeModule, checker: NativeChecker): TypeAdapter<NativeType> {
   const flag = (name: string): number => mod.TypeFlags[name] ?? 0;
@@ -487,10 +538,10 @@ function nativeAdapter(mod: NativeModule, checker: NativeChecker): TypeAdapter<N
       return (type.flags & flag("BooleanLiteral")) === 0 ? undefined : String(type.value);
     },
     wide: (type) => (type.flags & wide) !== 0,
-    template(type) {
+    async template(type) {
       if ((type.flags & flag("TemplateLiteral")) === 0 || type.texts === undefined)
         return undefined;
-      const types = type.getTypes();
+      const types = await type.getTypes();
       return types === undefined ? undefined : { texts: type.texts, types };
     },
     constraint: (type) =>
@@ -522,57 +573,103 @@ function referencedConfigs(configFile: string): string[] {
   }
 }
 
-/** A reader on the native compiler: the project, and the projects it references, opened once. */
-function nativeReader(mod: NativeModule, api: NativeApi, configFile: string): KeyTypeReader {
-  let projects: readonly NativeProject[] | undefined;
-  const open = (): readonly NativeProject[] => {
-    const configs = [configFile, ...referencedConfigs(configFile)];
-    const snapshot = api.updateSnapshot({ openProjects: configs });
-    return configs.flatMap((config) => snapshot.getProject(config) ?? []);
+/** The shapes of the queries of `name`, read in `project`; `undefined` when it lacks the file. */
+async function readNativeFile(
+  mod: NativeModule,
+  project: NativeProject,
+  name: string,
+  queries: readonly TypeQuery[],
+): Promise<(readonly string[] | undefined)[] | undefined> {
+  const sourceFile = await project.program.getSourceFile(name);
+  if (sourceFile === undefined) return undefined;
+  const { checker } = project;
+  const adapter = nativeAdapter(mod, checker);
+  const nodes = nodesAt(
+    sourceFile,
+    queries.map((query) => query.range),
+  );
+  const present = nodes.flatMap((node) => node ?? []);
+  const types = present.length === 0 ? [] : await checker.getTypeAtLocation(present);
+  const typeOf = new Map(present.map((node, index) => [node, types[index]]));
+  const takesAll = async (node: AstNode, type: NativeType): Promise<boolean> => {
+    const call = firstArgument(node)?.parent;
+    if (call === undefined) return false;
+    // The parameter before the call's inference, as in the compiler API's reader.
+    const resolved = await checker.getResolvedSignature(call);
+    const generic = (await resolved?.getTarget()) ?? resolved;
+    const parameter = (await generic?.getParameters())?.[0];
+    const declared = parameter === undefined ? undefined : await checker.getTypeOfSymbol(parameter);
+    if (declared === undefined) return false;
+    return coversParameter(adapter, declared, type, (bound, target) =>
+      checker.isTypeAssignableTo(bound, target),
+    );
   };
+  return Promise.all(
+    nodes.map(async (node, index) => {
+      const type = node === undefined ? undefined : typeOf.get(node);
+      if (node === undefined || type === undefined) return undefined;
+      const shapes = await shapesOf(adapter, type);
+      if (shapes === undefined || queries[index]?.whole !== true) return shapes;
+      return (await takesAll(node, type)) ? undefined : shapes;
+    }),
+  );
+}
+
+/**
+ * Open `configFiles`, and the projects they reference, in one snapshot: the compiler opens them
+ * side by side, while the check goes on.
+ */
+function openNative(
+  compiler: NativeCompiler,
+  configFiles: readonly string[],
+): Promise<NativeSnapshot> {
+  const openProjects = [
+    ...new Set(configFiles.flatMap((file) => [file, ...referencedConfigs(file)])),
+  ];
+  compiler.opening++;
+  const snapshot = compiler.last
+    .then(() => {
+      // A request sent after the run stopped the compiler would write to a process that is gone.
+      if (compiler.closed) throw new Error("The run is done.");
+      return unlessDied(compiler, compiler.api.updateSnapshot({ openProjects }));
+    })
+    .finally(() => {
+      compiler.opening--;
+    });
+  compiler.last = snapshot.catch(() => undefined);
+  return snapshot;
+}
+
+/** A reader on the native compiler: the project, and the projects it references, in `snapshot`. */
+function nativeReader(
+  compiler: NativeCompiler,
+  snapshot: Promise<NativeSnapshot>,
+  configFile: string,
+): KeyTypeReader {
   return {
-    shapes(files) {
-      projects ??= open();
+    async shapes(files) {
+      const opened = await unlessDied(compiler, snapshot);
+      if (compiler.closed) throw new Error("The run is done.");
+      const projects = [configFile, ...referencedConfigs(configFile)].flatMap(
+        (config) => opened.getProject(config) ?? [],
+      );
       const out = new Map<string, (readonly string[] | undefined)[]>();
-      for (const [name, queries] of files) {
+      // The files are read at once: the compiler answers them together.
+      const reads = [...files].map(async ([name, queries]) => {
         for (const project of projects) {
-          const sourceFile = project.program.getSourceFile(name);
-          if (sourceFile === undefined) continue;
-          const { checker } = project;
-          const adapter = nativeAdapter(mod, checker);
-          const nodes = nodesAt(
-            sourceFile,
-            queries.map((query) => query.range),
-          );
-          const present = nodes.flatMap((node) => node ?? []);
-          const types = checker.getTypeAtLocation(present);
-          const typeOf = new Map(present.map((node, index) => [node, types[index]]));
-          const takesAll = (node: AstNode, type: NativeType): boolean => {
-            const call = firstArgument(node)?.parent;
-            if (call === undefined) return false;
-            // The parameter before the call's inference, as in the compiler API's reader.
-            const resolved = checker.getResolvedSignature(call);
-            const parameter = (resolved?.getTarget() ?? resolved)?.getParameters()[0];
-            const declared =
-              parameter === undefined ? undefined : checker.getTypeOfSymbol(parameter);
-            if (declared === undefined) return false;
-            return coversParameter(adapter, declared, type, (bound, target) =>
-              checker.isTypeAssignableTo(bound, target),
-            );
-          };
-          out.set(
-            name,
-            nodes.map((node, index) => {
-              const type = node === undefined ? undefined : typeOf.get(node);
-              if (node === undefined || type === undefined) return undefined;
-              const shapes = shapesOf(adapter, type);
-              if (shapes === undefined || queries[index]?.whole !== true) return shapes;
-              return takesAll(node, type) ? undefined : shapes;
-            }),
-          );
-          break;
+          // oxlint-disable-next-line eslint/no-await-in-loop -- the first project with the file
+          const shapes = await readNativeFile(compiler.mod, project, name, queries);
+          if (shapes === undefined) continue;
+          out.set(name, shapes);
+          return;
         }
-      }
+      });
+      // Every read counts until it is done, also after another has failed.
+      const reading: Promise<unknown> = Promise.allSettled(reads).then(() =>
+        compiler.reads.delete(reading),
+      );
+      compiler.reads.add(reading);
+      await unlessDied(compiler, Promise.all(reads));
       return out;
     },
   };
@@ -616,49 +713,163 @@ function findConfigFile(root: string): string | undefined {
   }
 }
 
+/** A project's reader, or why there is none: the reason the user is told when it is needed. */
+interface OpenedReader {
+  readonly reader?: KeyTypeReader | undefined;
+  readonly failure?: string | undefined;
+}
+
 /**
  * The TypeScript programs of one run, kept so the projects of a workspace that share a tsconfig
  * or a compiler load them once. `close()` it when the run is done: the native compiler is a
  * process.
  */
 export interface KeyTypeSession {
-  /** @internal */
-  readonly readers: Map<string, KeyTypeReader | undefined>;
-  /** @internal */
-  readonly natives: Map<string, NativeApi>;
+  /** @internal The reader of each tsconfig, opened or opening. */
+  readonly readers: Map<string, Promise<OpenedReader>>;
+  /** @internal The native compiler of each `typescript` package, started or starting. */
+  readonly natives: Map<string, Promise<NativeCompiler>>;
   /** @internal What the programs of one compiler module share. */
   readonly classic: Map<unknown, ClassicShared>;
+  /** @internal Starts the in-process loading of each tsconfig's reader not yet loading. */
+  readonly loads: Map<string, () => void>;
   /** @internal Notices already given. */
   readonly noticed: Set<string>;
   /** Stops the compilers the session started. */
-  close(): void;
+  close(): Promise<void>;
+}
+
+/** The compiler's process: the API keeps it in a private field. */
+const processOf = (api: NativeApi): unknown => field(field(api, "client"), "process");
+
+const hasExited = (child: unknown): boolean =>
+  field(child, "exitCode") !== null || field(child, "signalCode") !== null;
+
+/** Rejects once `child` has exited, saying how; never, for no process. */
+function died(child: unknown): Promise<never> {
+  const once = field(child, "once");
+  const reason = (): Error =>
+    new Error(
+      `the TypeScript compiler exited (${String(field(child, "signalCode") ?? field(child, "exitCode"))})`,
+    );
+  if (typeof once !== "function") {
+    return new Promise(() => {
+      // No process to watch.
+    });
+  }
+  return new Promise((_resolve, reject) => {
+    if (hasExited(child)) reject(reason());
+    else {
+      once.call(child, "exit", () => {
+        reject(reason());
+      });
+    }
+  });
+}
+
+/**
+ * Guard the writes to a compiler's `stdin`. The API writes a request in steps, and fails a write
+ * to a process that has gone where nothing can handle it (an unhandled rejection): here a failed
+ * write succeeds, so its request waits for an answer, and the process's exit ({@link
+ * NativeCompiler.died}) fails it instead. After `mute()`, or once the stream is closed, a write is
+ * a no-op.
+ */
+function guardWrites(stdin: unknown): () => void {
+  const write = field(stdin, "write");
+  if (typeof stdin !== "object" || stdin === null || typeof write !== "function") {
+    return () => undefined;
+  }
+  let muted = false;
+  Reflect.set(stdin, "write", (...args: unknown[]): unknown => {
+    const at = args.findLastIndex((arg) => typeof arg === "function");
+    const callback = args[at];
+    const done = (): void => {
+      if (typeof callback === "function") Reflect.apply(callback, undefined, []);
+    };
+    if (muted || field(stdin, "destroyed") === true || field(stdin, "writableEnded") === true) {
+      queueMicrotask(done);
+      return true;
+    }
+    const written: unknown = Reflect.apply(write, stdin, [
+      ...args.slice(0, at === -1 ? undefined : at),
+      done,
+    ]);
+    return written;
+  });
+  // The failed write's error event, too.
+  const on = field(stdin, "on");
+  if (typeof on === "function") on.call(stdin, "error", () => undefined);
+  return () => {
+    muted = true;
+  };
+}
+
+/** Resolves once what was written to `stdin` before now is out, or the stream failed. */
+function flushed(stdin: unknown): Promise<void> {
+  const end = field(stdin, "end");
+  if (typeof end !== "function") return Promise.resolve();
+  return new Promise((resolve) => {
+    end.call(stdin, () => {
+      resolve();
+    });
+  });
+}
+
+/** Stop a native compiler; one still opening a project is stopped at once, not waited for. */
+async function stopNative(started: Promise<NativeCompiler>): Promise<void> {
+  const compiler = await started.catch(() => undefined);
+  if (compiler === undefined) return;
+  compiler.closed = true;
+  const gone = compiler.died.catch(() => undefined);
+  // A read under way is not cut off: it asks a few more questions, each answered at once.
+  await Promise.race([Promise.allSettled(compiler.reads), gone]);
+  const child = processOf(compiler.api);
+  // A process that exited on its own has nothing to stop, and would answer nothing.
+  if (hasExited(child)) {
+    compiler.mute();
+    return;
+  }
+  // The API stops its process when the process is between requests; a project it is still
+  // opening (one no check needed) would hold the run up until it is open.
+  const kill = field(child, "kill");
+  if (compiler.opening > 0 && typeof kill === "function") {
+    compiler.mute();
+    await flushed(field(child, "stdin"));
+    kill.call(child, "SIGKILL");
+    await gone;
+    return;
+  }
+  try {
+    await unlessDied(compiler, compiler.api.close());
+  } catch {
+    // Already gone.
+  }
+  compiler.mute();
 }
 
 /**
  * Start a session for {@link resolveTypedKeys}.
  *
- * @returns A session; nothing is loaded until a project needs a type.
+ * @returns A session; nothing is loaded until a project needs a type, or is prepared.
  */
 export function createKeyTypeSession(): KeyTypeSession {
-  const natives = new Map<string, NativeApi>();
-  const readers = new Map<string, KeyTypeReader | undefined>();
+  const natives = new Map<string, Promise<NativeCompiler>>();
+  const readers = new Map<string, Promise<OpenedReader>>();
   const classic = new Map<unknown, ClassicShared>();
+  const loads = new Map<string, () => void>();
   return {
     readers,
     natives,
     classic,
+    loads,
     noticed: new Set(),
-    close() {
-      for (const api of natives.values()) {
-        try {
-          api.close();
-        } catch {
-          // Already gone.
-        }
-      }
+    async close() {
+      const stopping = [...natives.values()].map((compiler) => stopNative(compiler));
       natives.clear();
       readers.clear();
       classic.clear();
+      loads.clear();
+      await Promise.all(stopping);
     },
   };
 }
@@ -671,42 +882,151 @@ interface Sinks {
   readonly onNotice?: Debug;
 }
 
-/** The reader of `configFile`, on the compiler the project resolves; `undefined` without one. */
-async function loadReader(
-  session: KeyTypeSession,
-  root: string,
-  configFile: string,
-  { onDebug, onNotice }: Sinks,
-): Promise<KeyTypeReader | undefined> {
-  const found = locateTypeScript(root);
-  if (found === undefined) {
-    notice(session, onNotice, "typescript is not installed");
-    return undefined;
-  }
-  onDebug?.(`Key types: reading ${configFile} (TypeScript ${found.major}).`);
-  if (found.major < 7) {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the compiler API, as far as it is read here
-    const ts = found.require("typescript") as ClassicTs;
-    let shared = session.classic.get(ts);
-    if (shared === undefined) {
-      shared = { sourceFiles: new Map() };
-      session.classic.set(ts, shared);
-    }
-    return classicReader(ts, configFile, shared);
-  }
-  const entry = found.require.resolve("typescript/unstable/sync");
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the native compiler's API, as far as it is read here
-  const mod = (await import(pathToFileURL(entry).href)) as NativeModule;
-  let api = session.natives.get(entry);
-  if (api === undefined) {
-    api = new mod.API({ cwd: path.dirname(configFile) });
-    session.natives.set(entry, api);
-  }
-  return nativeReader(mod, api, configFile);
-}
-
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
+
+/** The native compiler of `entry` in `session`, started on first need. */
+function nativeCompiler(
+  session: KeyTypeSession,
+  entry: string,
+  cwd: string,
+): Promise<NativeCompiler> {
+  let compiler = session.natives.get(entry);
+  if (compiler === undefined) {
+    compiler = (async () => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the native compiler's API, as far as it is read here
+      const mod = (await import(pathToFileURL(entry).href)) as NativeModule;
+      const api = new mod.API({ cwd });
+      // Start the process first, so its exit is seen from the start: a compiler that dies
+      // answers nothing, and the run would wait for it forever.
+      const client = field(api, "client");
+      const connect = field(client, "connect");
+      if (typeof connect === "function") await connect.call(client);
+      const child = processOf(api);
+      const mute = guardWrites(field(child, "stdin"));
+      const exit = died(child);
+      exit.catch(() => undefined);
+      // The compiler is ready once its process answers: a run stopped before then would stop
+      // nothing, and leave the process the next request starts running.
+      const initialize = field(api, "ensureInitialized");
+      await Promise.race([
+        typeof initialize === "function"
+          ? initialize.call(api)
+          : api.updateSnapshot({ openProjects: [] }),
+        exit,
+      ]);
+      return {
+        mod,
+        api,
+        last: Promise.resolve(),
+        opening: 0,
+        closed: false,
+        reads: new Set<Promise<unknown>>(),
+        died: exit,
+        mute,
+      };
+    })();
+    // A compiler no check needs may fail to start unseen: `openReaders` reports it to the one that does.
+    compiler.catch(() => undefined);
+    session.natives.set(entry, compiler);
+  }
+  return compiler;
+}
+
+/**
+ * The reader of `configFile` on the compiler API. It loads on the main thread, and only once a
+ * key built from variables needs it: a project whose keys are all written out never loads
+ * TypeScript.
+ */
+function classicOpen(
+  session: KeyTypeSession,
+  require: NodeJS.Require,
+  configFile: string,
+): Promise<OpenedReader> {
+  return new Promise((resolve) => {
+    let started = false;
+    session.loads.set(configFile, () => {
+      if (started) return;
+      started = true;
+      session.loads.delete(configFile);
+      try {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the compiler API, as far as it is read here
+        const ts = require("typescript") as ClassicTs;
+        let shared = session.classic.get(ts);
+        if (shared === undefined) {
+          shared = { sourceFiles: new Map() };
+          session.classic.set(ts, shared);
+        }
+        resolve({ reader: classicReader(ts, configFile, shared) });
+      } catch (error) {
+        resolve({ failure: `TypeScript did not load: ${messageOf(error)}` });
+      }
+    });
+  });
+}
+
+/**
+ * Start the readers of `configFiles` on the native compiler of `entry`. The first opens in a
+ * snapshot of its own, so the first project checked waits the least; the others open together
+ * in the next, which the compiler does faster than one at a time.
+ */
+function openNatives(session: KeyTypeSession, entry: string, configFiles: readonly string[]): void {
+  const [first, ...rest] = configFiles;
+  if (first === undefined) return;
+  const compiler = nativeCompiler(session, entry, path.dirname(first));
+  for (const group of rest.length === 0 ? [[first]] : [[first], rest]) {
+    const snapshot = compiler.then((started) => openNative(started, group));
+    // A snapshot no check reads would otherwise reject unhandled.
+    snapshot.catch(() => undefined);
+    for (const configFile of group) {
+      session.readers.set(
+        configFile,
+        compiler.then(
+          (started) => ({ reader: nativeReader(started, snapshot, configFile) }),
+          (error: unknown) => ({ failure: `TypeScript did not load: ${messageOf(error)}` }),
+        ),
+      );
+    }
+  }
+}
+
+/**
+ * Start the readers of `projects` that the session has not, each on the compiler its project
+ * resolves.
+ */
+function openReaders(
+  session: KeyTypeSession,
+  projects: readonly { readonly root: string; readonly configFile: string }[],
+  onDebug: Debug,
+): void {
+  const natives = new Map<string, Set<string>>();
+  for (const { root, configFile } of projects) {
+    if (session.readers.has(configFile)) continue;
+    const found = locateTypeScript(root);
+    if (found === undefined) {
+      session.readers.set(configFile, Promise.resolve({ failure: "typescript is not installed" }));
+      continue;
+    }
+    if (found.major < 7) {
+      onDebug?.(`Key types: reading ${configFile} (TypeScript ${found.major}).`);
+      session.readers.set(configFile, classicOpen(session, found.require, configFile));
+      continue;
+    }
+    try {
+      const entry = found.require.resolve("typescript/unstable/async");
+      const files = natives.get(entry) ?? new Set();
+      if (!files.has(configFile))
+        onDebug?.(`Key types: reading ${configFile} (TypeScript ${found.major}).`);
+      natives.set(entry, files.add(configFile));
+    } catch (error) {
+      session.readers.set(
+        configFile,
+        Promise.resolve({ failure: `TypeScript did not load: ${messageOf(error)}` }),
+      );
+    }
+  }
+  for (const [entry, configFiles] of natives) openNatives(session, entry, [...configFiles]);
+}
 
 /** Says once per run why keys built from variables are resolved by their syntax alone. */
 function notice(session: KeyTypeSession, onNotice: Debug, reason: string): void {
@@ -717,28 +1037,63 @@ function notice(session: KeyTypeSession, onNotice: Debug, reason: string): void 
   );
 }
 
+/** The tsconfig of a project: the one its config names, else the nearest. */
+const configFileOf = (root: string, tsconfig: string | undefined): string | undefined =>
+  tsconfig === undefined ? findConfigFile(root) : path.resolve(root, tsconfig);
+
+/** A project whose keys built from variables may need its TypeScript types. */
+export interface KeyTypeProject {
+  /** The project's directory; without it (an in-memory project) no type is read. */
+  readonly root?: string | undefined;
+  /** Read types at all (config `keyTypes`). */
+  readonly enabled: boolean;
+  /** The tsconfig to read, relative to `root` (config `tsconfig`). Default: the nearest one. */
+  readonly tsconfig?: string | undefined;
+}
+
+/**
+ * Start opening the TypeScript projects of `projects` in `session`, before their files are
+ * scanned: TypeScript 7's compiler opens them in its own process while the check goes on (the
+ * first project alone, so its check waits the least, then the others together); TypeScript 5
+ * and 6 load in process, and only once a scan finds a key built from variables. Nothing is
+ * reported here: a project that has no key built from variables never waits for its types, and
+ * one that does hears why they could not be read when {@link resolveTypedKeys} needs them.
+ *
+ * @param session - The run's compilers.
+ * @param projects - The projects of the run.
+ * @param onDebug - Receives a line per tsconfig opened.
+ */
+export function prepareKeyTypes(
+  session: KeyTypeSession,
+  projects: readonly KeyTypeProject[],
+  onDebug?: Debug,
+): void {
+  const found = projects.flatMap(({ root, enabled, tsconfig }) => {
+    if (!enabled || root === undefined) return [];
+    const configFile = configFileOf(root, tsconfig);
+    return configFile === undefined || !existsSync(configFile) ? [] : [{ root, configFile }];
+  });
+  openReaders(session, found, onDebug);
+}
+
 async function openReader(
   session: KeyTypeSession,
   root: string,
   tsconfig: string | undefined,
   sinks: Sinks,
 ): Promise<KeyTypeReader | undefined> {
-  const configFile = tsconfig === undefined ? findConfigFile(root) : path.resolve(root, tsconfig);
+  const configFile = configFileOf(root, tsconfig);
   if (configFile === undefined || !existsSync(configFile)) {
     // A project with no tsconfig is not a TypeScript project; a named one that is missing is a mistake.
     if (tsconfig === undefined) sinks.onDebug?.(`Key types: no tsconfig.json for ${root}.`);
     else notice(session, sinks.onNotice, `"tsconfig" names ${tsconfig}, which does not exist`);
     return undefined;
   }
-  if (session.readers.has(configFile)) return session.readers.get(configFile);
-  let reader: KeyTypeReader | undefined;
-  try {
-    reader = await loadReader(session, root, configFile, sinks);
-  } catch (error) {
-    notice(session, sinks.onNotice, `TypeScript did not load: ${messageOf(error)}`);
-  }
-  session.readers.set(configFile, reader);
-  return reader;
+  openReaders(session, [{ root, configFile }], sinks.onDebug);
+  session.loads.get(configFile)?.();
+  const opened = await session.readers.get(configFile);
+  if (opened?.failure !== undefined) notice(session, sinks.onNotice, opened.failure);
+  return opened?.reader;
 }
 
 // ── Resolving the requests ──────────────────────────────────────────────────
@@ -848,14 +1203,8 @@ const byPosition = (left: DynamicKeyFinding, right: DynamicKeyFinding): number =
   left.line - right.line || left.column - right.column;
 
 /** Options of {@link resolveTypedKeys}. */
-export interface KeyTypeOptions {
-  /** The project's directory; without it (an in-memory project) no type is read. */
-  readonly root?: string | undefined;
-  /** Read types at all (config `keyTypes`). */
-  readonly enabled: boolean;
-  /** The tsconfig to read, relative to `root` (config `tsconfig`). Default: the nearest one. */
-  readonly tsconfig?: string | undefined;
-  /** The run's compilers; without one the call loads and stops its own. */
+export interface KeyTypeOptions extends KeyTypeProject {
+  /** The run's compilers (see {@link prepareKeyTypes}); without one the call loads and stops its own. */
   readonly session?: KeyTypeSession | undefined;
   readonly onDebug?: Debug;
   /** Told, once per session, when types that should have been read could not be. */
@@ -899,7 +1248,7 @@ async function readShapes(
     const reader = await openReader(session, root, options.tsconfig, options);
     if (reader === undefined) return undefined;
     const started = performance.now();
-    const shapes = reader.shapes(queries);
+    const shapes = await reader.shapes(queries);
     options.onDebug?.(
       `Key types: read ${queries.size} file(s) in ${Math.round(performance.now() - started)} ms.`,
     );
@@ -908,7 +1257,7 @@ async function readShapes(
     notice(session, options.onNotice, `reading them failed: ${messageOf(error)}`);
     return undefined;
   } finally {
-    if (options.session === undefined) session.close();
+    if (options.session === undefined) await session.close();
   }
 }
 
