@@ -86,10 +86,16 @@ export interface LoadedRegistrySource {
    * and no {@link RegistrySourceOptions.contractVersion}): its `version` is a placeholder.
    */
   readonly versioned: boolean;
+  /**
+   * The version a converted code list was given by {@link RegistrySourceOptions.contractVersion}
+   * or {@link RegistrySourceOptions.fallbackContractVersion}, when one was applied; `undefined`
+   * when its version is its own `contractVersion`, or a placeholder.
+   */
+  readonly givenVersion?: string | undefined;
 }
 
 /** What {@link readSource} reads, before any conversion. */
-type ReadSource = Omit<LoadedRegistrySource, "format" | "versioned">;
+type ReadSource = Omit<LoadedRegistrySource, "format" | "versioned" | "givenVersion">;
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -509,10 +515,13 @@ function convertSource(loaded: ReadSource, options: RegistrySourceOptions): Load
     return { ...loaded, format: "typedintl", versioned: true };
   }
   let result: ReturnType<typeof importCodeListV3>;
+  let givenVersion: string | undefined;
   try {
-    result = importCodeListV3(loaded.raw, { version: options.contractVersion });
+    givenVersion = options.contractVersion;
+    result = importCodeListV3(loaded.raw, { version: givenVersion });
     const fallback = options.fallbackContractVersion;
     if (!result.versioned && fallback !== undefined) {
+      givenVersion = fallback;
       result = importCodeListV3(loaded.raw, { version: fallback });
     }
   } catch (error) {
@@ -528,6 +537,7 @@ function convertSource(loaded: ReadSource, options: RegistrySourceOptions): Load
     text: `${JSON.stringify(result.registry, null, 2)}\n`,
     format: "code-list-v3",
     versioned: result.versioned,
+    ...(givenVersion === undefined ? {} : { givenVersion }),
   };
 }
 

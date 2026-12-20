@@ -379,6 +379,38 @@ describe("contract versions of code lists without contractVersion", () => {
     expect(output).not.toContain("versionDerived");
   });
 
+  it("pull reproduces a --contract-version pull from the lock, with or without the vendored copy", async () => {
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    const first = await pullContract(sources, { from: UPSTREAM, contractVersion: "2.3.0" });
+    expect(first.lock).toMatchObject({ version: "2.3.0", contractVersion: "2.3.0" });
+    const vendored = await sources.readFile("errors.registry.json");
+    const lockText = await sources.readFile("errors.registry.lock.json");
+    // The vendored copy is there: --frozen and a plain pull keep the explicit version.
+    for (const options of [{ frozen: true }, {}]) {
+      // oxlint-disable-next-line no-await-in-loop -- One pull after the other.
+      const again = await pullContract(sources, options);
+      expect(again.issues).toEqual([]);
+      expect(again.lock).toMatchObject({ version: "2.3.0", sha256: first.lock?.sha256 });
+      // oxlint-disable-next-line no-await-in-loop -- One pull after the other.
+      expect(await sources.readFile("errors.registry.json")).toBe(vendored);
+      // oxlint-disable-next-line no-await-in-loop -- One pull after the other.
+      expect(await sources.readFile("errors.registry.lock.json")).toBe(lockText);
+    }
+    expect((await checkContract(sources)).findings).toEqual([]);
+    // The vendored copy is gone: the lock alone says the version was explicit.
+    for (const options of [{ frozen: true }, {}]) {
+      const restored = createMemorySourceProvider({
+        [UPSTREAM]: text(codeList()),
+        "errors.registry.lock.json": lockText,
+      });
+      // oxlint-disable-next-line no-await-in-loop -- One project after the other.
+      const again = await pullContract(restored, options);
+      expect(again.issues).toEqual([]);
+      // oxlint-disable-next-line no-await-in-loop -- One project after the other.
+      expect(await restored.readFile("errors.registry.json")).toBe(vendored);
+    }
+  });
+
   it("pull derives the version from the changes since the vendored copy", async () => {
     const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
     const pull = async () => (await pullContract(sources, { from: UPSTREAM })).lock?.version;
@@ -479,7 +511,7 @@ describe("contract versions of code lists without contractVersion", () => {
     const repull = async (next: string) => {
       const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
       await pullContract(sources, { from: UPSTREAM, contractVersion: "1.4.2" });
-      // The lock's version is explicit here; a re-pull without one derives from it.
+      // The lock records the version --contract-version gave: a re-pull keeps it.
       const lock = await sources.readFile("errors.registry.lock.json");
       const restored = createMemorySourceProvider({
         [UPSTREAM]: next,
@@ -521,7 +553,8 @@ describe("contract versions of code lists without contractVersion", () => {
     expect(warnings).toEqual([
       expect.stringContaining("errors.registry.json is missing, so the changes since 1.0.0"),
     ]);
-    expect(await repull(added)).toBe("2.0.0");
+    // An explicit version is the user's to raise (with --contract-version), not derived.
+    expect(await repull(added)).toBe("1.4.2");
 
     // With the vendored copy there: the derived-version mark alone is not a change.
     const kept = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });

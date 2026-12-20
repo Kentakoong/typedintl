@@ -9,7 +9,6 @@ import { legacyNumberIssues } from "./import-registry.js";
 import {
   DERIVED_VERSION_HASH_BASE,
   derivedVersionMark,
-  isVersionDerived,
   fileHash,
   normalizeEol,
   registryHash,
@@ -48,6 +47,12 @@ export interface ContractLock {
   readonly name: string;
   /** Registry `version`. */
   readonly version: string;
+  /**
+   * The version a converted code list was pulled at with `--contract-version` (it has no
+   * `contractVersion` of its own). A pull without the flag, `--frozen` included, and `contract
+   * check` read the source at this version again; pull with `--contract-version` to change it.
+   */
+  readonly contractVersion?: string | undefined;
   /**
    * {@link registryHash} of the vendored registry: the contract hash, of its wire contract only
    * (no titles, descriptions or extensions), as in the headers of generated files and as
@@ -113,6 +118,7 @@ function parseLock(text: string, file: string): ContractLock {
     fileSha256: optional("fileSha256"),
     name: String(raw["name"]),
     version: String(raw["version"]),
+    contractVersion: optional("contractVersion"),
     sha256: String(raw["sha256"]),
     targets: targets.map((target) => parseLockTarget(target, file)),
     generated: Object.fromEntries(
@@ -592,6 +598,7 @@ export async function pullContract(
     ...sourceFields(loaded, keepSource),
     name: typeof json["name"] === "string" ? json["name"] : "",
     version: typeof json["version"] === "string" ? json["version"] : "",
+    ...(loaded.givenVersion === undefined ? {} : { contractVersion: loaded.givenVersion }),
     sha256: hash,
     fileSha256,
     targets,
@@ -634,7 +641,11 @@ async function loadForPull(
     throw new Error(`--contract-version "${contractVersion}" is not a semver version (1.2.0).`);
   }
   const from = resolveFrom(options, files.previous, files.lockFile);
-  const loaded = await loadRegistrySource(sources, from, options);
+  // A version given with --contract-version before is given again (a source's own wins).
+  const loaded = await loadRegistrySource(sources, from, {
+    ...options,
+    fallbackContractVersion: files.previous?.contractVersion,
+  });
   if (keepSource !== undefined && loaded.sourceText === undefined) {
     throw new Error(
       `--keep-source needs a source read as a file; ${loaded.spec} is a registry module.`,
@@ -801,13 +812,11 @@ async function checkAgainst(
   const against = await againstSource(sources, options, compared.lock);
   if (against === undefined) return { diff: undefined };
   const { vendored } = compared;
-  // What a pull would vendor now: a version derived as the pull derives it, or, for a copy
-  // vendored at an explicit version (--contract-version), the source read at that version.
-  const explicit = isObj(vendored) && !isVersionDerived(vendored) ? vendored["version"] : undefined;
+  // What a pull would vendor now: the source at the version the lock says --contract-version
+  // gave it, else with a version derived as the pull derives it.
   const loaded = await loadRegistrySource(sources, against, {
     ...options,
-    fallbackContractVersion:
-      typeof explicit === "string" && SEMVER_RE.test(explicit) ? explicit : undefined,
+    fallbackContractVersion: compared.lock.contractVersion,
   });
   const source = withDerivedVersion(loaded, vendored, {
     lock: compared.lock,
