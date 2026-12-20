@@ -1,6 +1,6 @@
 {
   "name": "@typedintl/core",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Type-safe, lightweight internationalization for TypeScript and modern web frameworks — no codegen.",
   "keywords": [
     "i18n",
