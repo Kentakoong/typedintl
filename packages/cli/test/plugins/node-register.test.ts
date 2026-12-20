@@ -68,6 +68,18 @@ describe.skipIf(!built)("node: an app (node-ns-app)", () => {
       },
     });
   }, 40_000);
+
+  it("with the hook: a route's code outside components reads its words with no preload", () => {
+    const root = fixtureCopy("node-ns-app");
+    // Each locale a cold request's: the loader's words load in it before the loader runs.
+    expect(run(root, "src/routes.mjs", ["th", "de", "en"], true)).toEqual({
+      th: "สวัสดี Ada",
+      de: "Hallo Ada",
+      en: "Hello Ada",
+      head: "Dein Warenkorb",
+      sent: ["de"],
+    });
+  }, 40_000);
 });
 
 describe.skipIf(!built)("node: a workspace package (vite-ns-workspace)", () => {

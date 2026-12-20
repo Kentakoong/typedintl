@@ -168,6 +168,20 @@ describe.skipIf(!built)("Vitest with the plugin in its config", () => {
     TIMEOUT,
   );
 
+  it.each(["node", "jsdom"] as const)(
+    "%s environment: a test reads a route's head and meta with no preload (vite-ns-routes)",
+    async (environment) => {
+      const outcome = await runTwice(fixtureCopy("vite-ns-routes"), environment);
+      expect(outcome.errors).toEqual([]);
+      expect(outcome.tests).toEqual(
+        coldAndWarm([
+          "test/route-reads.spec.ts > reads a route's head and a route module's meta with no preload, in every locale: passed",
+        ]),
+      );
+    },
+    TIMEOUT,
+  );
+
   it(
     "vitest related: an edit to any locale's file of a namespace runs the tests that use it",
     async () => {
