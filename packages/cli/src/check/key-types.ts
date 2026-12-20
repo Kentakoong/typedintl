@@ -508,7 +508,15 @@ interface NativeCompiler {
   closed: boolean;
   /** Reads under way: the compiler is stopped once they are done. */
   readonly reads: Set<Promise<unknown>>;
+  /** Rejects once the compiler's process has exited, stopped by the run or not. */
+  readonly died: Promise<never>;
+  /** Make every later write to the process a no-op. */
+  readonly mute: () => void;
 }
+
+/** `pending`, or the reason the compiler's process exited first: its answers would never come. */
+const unlessDied = <TValue>(compiler: NativeCompiler, pending: Promise<TValue>): Promise<TValue> =>
+  Promise.race([pending, compiler.died]);
 
 function nativeAdapter(mod: NativeModule, checker: NativeChecker): TypeAdapter<NativeType> {
   const flag = (name: string): number => mod.TypeFlags[name] ?? 0;
@@ -623,7 +631,7 @@ function openNative(
     .then(() => {
       // A request sent after the run stopped the compiler would write to a process that is gone.
       if (compiler.closed) throw new Error("The run is done.");
-      return compiler.api.updateSnapshot({ openProjects });
+      return unlessDied(compiler, compiler.api.updateSnapshot({ openProjects }));
     })
     .finally(() => {
       compiler.opening--;
@@ -640,7 +648,7 @@ function nativeReader(
 ): KeyTypeReader {
   return {
     async shapes(files) {
-      const opened = await snapshot;
+      const opened = await unlessDied(compiler, snapshot);
       if (compiler.closed) throw new Error("The run is done.");
       const projects = [configFile, ...referencedConfigs(configFile)].flatMap(
         (config) => opened.getProject(config) ?? [],
@@ -661,7 +669,7 @@ function nativeReader(
         compiler.reads.delete(reading),
       );
       compiler.reads.add(reading);
-      await Promise.all(reads);
+      await unlessDied(compiler, Promise.all(reads));
       return out;
     },
   };
@@ -734,36 +742,66 @@ export interface KeyTypeSession {
 /** The compiler's process: the API keeps it in a private field. */
 const processOf = (api: NativeApi): unknown => field(field(api, "client"), "process");
 
-/** Resolves once `child` has exited. */
-function exited(child: unknown): Promise<void> {
+const hasExited = (child: unknown): boolean =>
+  field(child, "exitCode") !== null || field(child, "signalCode") !== null;
+
+/** Rejects once `child` has exited, saying how; never, for no process. */
+function died(child: unknown): Promise<never> {
   const once = field(child, "once");
-  if (field(child, "exitCode") !== null || field(child, "signalCode") !== null) {
-    return Promise.resolve();
-  }
-  if (typeof once !== "function") return Promise.resolve();
-  return new Promise((resolve) => {
-    once.call(child, "exit", () => {
-      resolve();
+  const reason = (): Error =>
+    new Error(
+      `the TypeScript compiler exited (${String(field(child, "signalCode") ?? field(child, "exitCode"))})`,
+    );
+  if (typeof once !== "function") {
+    return new Promise(() => {
+      // No process to watch.
     });
+  }
+  return new Promise((_resolve, reject) => {
+    if (hasExited(child)) reject(reason());
+    else {
+      once.call(child, "exit", () => {
+        reject(reason());
+      });
+    }
   });
 }
 
 /**
- * Make every later write to `stdin` a no-op that succeeds. The API writes a request in steps, and
- * fails a write to a stopped process where nothing can handle it (an unhandled rejection): a
- * request it was still writing then goes nowhere, and is never answered.
+ * Guard the writes to a compiler's `stdin`. The API writes a request in steps, and fails a write
+ * to a process that has gone where nothing can handle it (an unhandled rejection): here a failed
+ * write succeeds, so its request waits for an answer, and the process's exit ({@link
+ * NativeCompiler.died}) fails it instead. After `mute()`, or once the stream is closed, a write is
+ * a no-op.
  */
-function silence(stdin: unknown): void {
-  if (typeof stdin !== "object" || stdin === null) return;
-  Reflect.set(stdin, "write", (...args: unknown[]): boolean => {
-    const done = args.findLast((arg) => typeof arg === "function");
-    if (typeof done === "function") {
-      queueMicrotask(() => {
-        Reflect.apply(done, undefined, []);
-      });
+function guardWrites(stdin: unknown): () => void {
+  const write = field(stdin, "write");
+  if (typeof stdin !== "object" || stdin === null || typeof write !== "function") {
+    return () => undefined;
+  }
+  let muted = false;
+  Reflect.set(stdin, "write", (...args: unknown[]): unknown => {
+    const at = args.findLastIndex((arg) => typeof arg === "function");
+    const callback = args[at];
+    const done = (): void => {
+      if (typeof callback === "function") Reflect.apply(callback, undefined, []);
+    };
+    if (muted || field(stdin, "destroyed") === true || field(stdin, "writableEnded") === true) {
+      queueMicrotask(done);
+      return true;
     }
-    return true;
+    const written: unknown = Reflect.apply(write, stdin, [
+      ...args.slice(0, at === -1 ? undefined : at),
+      done,
+    ]);
+    return written;
   });
+  // The failed write's error event, too.
+  const on = field(stdin, "on");
+  if (typeof on === "function") on.call(stdin, "error", () => undefined);
+  return () => {
+    muted = true;
+  };
 }
 
 /** Resolves once what was written to `stdin` before now is out, or the stream failed. */
@@ -782,26 +820,31 @@ async function stopNative(started: Promise<NativeCompiler>): Promise<void> {
   const compiler = await started.catch(() => undefined);
   if (compiler === undefined) return;
   compiler.closed = true;
+  const gone = compiler.died.catch(() => undefined);
   // A read under way is not cut off: it asks a few more questions, each answered at once.
-  await Promise.allSettled(compiler.reads);
+  await Promise.race([Promise.allSettled(compiler.reads), gone]);
+  const child = processOf(compiler.api);
+  // A process that exited on its own has nothing to stop, and would answer nothing.
+  if (hasExited(child)) {
+    compiler.mute();
+    return;
+  }
   // The API stops its process when the process is between requests; a project it is still
   // opening (one no check needed) would hold the run up until it is open.
-  const child = processOf(compiler.api);
   const kill = field(child, "kill");
   if (compiler.opening > 0 && typeof kill === "function") {
-    const stdin = field(child, "stdin");
-    silence(stdin);
-    await flushed(stdin);
-    const gone = exited(child);
+    compiler.mute();
+    await flushed(field(child, "stdin"));
     kill.call(child, "SIGKILL");
     await gone;
     return;
   }
   try {
-    await compiler.api.close();
+    await unlessDied(compiler, compiler.api.close());
   } catch {
     // Already gone.
   }
+  compiler.mute();
 }
 
 /**
@@ -854,18 +897,34 @@ function nativeCompiler(
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the native compiler's API, as far as it is read here
       const mod = (await import(pathToFileURL(entry).href)) as NativeModule;
       const api = new mod.API({ cwd });
+      // Start the process first, so its exit is seen from the start: a compiler that dies
+      // answers nothing, and the run would wait for it forever.
+      const client = field(api, "client");
+      const connect = field(client, "connect");
+      if (typeof connect === "function") await connect.call(client);
+      const child = processOf(api);
+      const mute = guardWrites(field(child, "stdin"));
+      const exit = died(child);
+      exit.catch(() => undefined);
       // The compiler is ready once its process answers: a run stopped before then would stop
       // nothing, and leave the process the next request starts running.
       const initialize = field(api, "ensureInitialized");
-      await (typeof initialize === "function"
-        ? initialize.call(api)
-        : api.updateSnapshot({ openProjects: [] }));
-      // A process stopped while a request is being written fails the write: the request fails
-      // with it, and is handled where it is read.
-      const stdin = field(processOf(api), "stdin");
-      const on = field(stdin, "on");
-      if (typeof on === "function") on.call(stdin, "error", () => undefined);
-      return { mod, api, last: Promise.resolve(), opening: 0, closed: false, reads: new Set() };
+      await Promise.race([
+        typeof initialize === "function"
+          ? initialize.call(api)
+          : api.updateSnapshot({ openProjects: [] }),
+        exit,
+      ]);
+      return {
+        mod,
+        api,
+        last: Promise.resolve(),
+        opening: 0,
+        closed: false,
+        reads: new Set<Promise<unknown>>(),
+        died: exit,
+        mute,
+      };
     })();
     // A compiler no check needs may fail to start unseen: `openReaders` reports it to the one that does.
     compiler.catch(() => undefined);

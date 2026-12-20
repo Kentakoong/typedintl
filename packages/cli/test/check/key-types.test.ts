@@ -5,7 +5,7 @@
  * service and a workspace.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -777,7 +777,8 @@ describe.each(COMPILERS)(
         const api = field(compiler, "api");
         const child = compilerProcess(compiler);
         const stdin = field(child, "stdin");
-        const send = field(stdin, "write");
+        // What goes to the pipe, under every wrapper of `write`.
+        const send = field(stdin, "_write");
         const update = field(api, "updateSnapshot");
         if (
           typeof send !== "function" ||
@@ -791,7 +792,7 @@ describe.each(COMPILERS)(
         }
         // Each write that reaches the process after it was told to stop.
         const late: unknown[] = [];
-        Reflect.set(stdin, "write", (...args: unknown[]): unknown => {
+        Reflect.set(stdin, "_write", (...args: unknown[]): unknown => {
           if (field(child, "killed") === true) late.push(args[0]);
           const written: unknown = Reflect.apply(send, stdin, args);
           return written;
@@ -823,11 +824,97 @@ describe.each(COMPILERS)(
         const [compiler] = session.natives.values();
         const started = await compiler;
         expect(typeof field(started?.api, "ensureInitialized")).toBe("function");
+        expect(typeof field(field(started?.api, "client"), "connect")).toBe("function");
         const child = compilerProcess(started);
         expect(typeof field(child, "kill")).toBe("function");
         expect(typeof field(field(child, "stdin"), "on")).toBe("function");
         expect(hasExited(child)).toBe(false);
         await session.close();
+      },
+    );
+
+    it.runIf(name === "TypeScript 7")(
+      "reports what it can when the compiler dies as it starts: the notice, then every finding",
+      async () => {
+        const childProcess: unknown = require("node:child_process");
+        const spawn = field(childProcess, "spawn");
+        if (
+          typeof childProcess !== "object" ||
+          childProcess === null ||
+          typeof spawn !== "function"
+        ) {
+          throw new TypeError("No spawn.");
+        }
+        // Each compiler is killed as soon as it starts, as an out-of-memory kill would.
+        Reflect.set(childProcess, "spawn", (...args: unknown[]): unknown => {
+          const child: unknown = Reflect.apply(spawn, childProcess, args);
+          const kill = field(child, "kill");
+          if (typeof kill === "function") kill.call(child, "SIGKILL");
+          return child;
+        });
+        syncBuiltinESMExports();
+        try {
+          const notices: string[] = [];
+          const result = await checkWorkspace(
+            createDiskSourceProvider(path.join(root, "workspace")),
+            {
+              onNotice: (message) => {
+                notices.push(message);
+              },
+            },
+          );
+          expect(result.packages).toHaveLength(2);
+          expect(notices).toHaveLength(1);
+          expect(notices[0]).toContain("the TypeScript compiler exited (SIGKILL)");
+        } finally {
+          Reflect.set(childProcess, "spawn", spawn);
+          syncBuiltinESMExports();
+        }
+      },
+    );
+
+    it.runIf(name === "TypeScript 7")(
+      "reports what it can when the compiler dies opening the projects",
+      async () => {
+        const sources = createDiskSourceProvider(path.join(root, "workspace"));
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace/apps/admin"), enabled: true },
+          { root: path.join(root, "workspace/apps/web"), enabled: true },
+        ]);
+        const [starting] = session.natives.values();
+        const compiler = await starting;
+        const api = field(compiler, "api");
+        const update = field(api, "updateSnapshot");
+        if (typeof update !== "function" || typeof api !== "object" || api === null) {
+          throw new TypeError("The compiler's API changed.");
+        }
+        // The compiler is killed as it is asked for the first snapshot.
+        Reflect.set(api, "updateSnapshot", (...args: unknown[]): unknown => {
+          const request: unknown = Reflect.apply(update, api, args);
+          const child = compilerProcess(compiler);
+          const kill = field(child, "kill");
+          if (typeof kill === "function") kill.call(child, "SIGKILL");
+          return request;
+        });
+        const notices: string[] = [];
+        try {
+          const result = await checkWorkspace(sources, {
+            keyTypeSession: session,
+            onNotice: (message) => {
+              notices.push(message);
+            },
+          });
+          expect(result.packages).toHaveLength(2);
+          expect(notices).toEqual([
+            expect.stringContaining(
+              "reading them failed: the TypeScript compiler exited (SIGKILL)",
+            ),
+          ]);
+        } finally {
+          await session.close();
+        }
+        expect(hasExited(compilerProcess(compiler))).toBe(true);
       },
     );
   },
