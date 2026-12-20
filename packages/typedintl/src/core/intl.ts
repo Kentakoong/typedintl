@@ -10,6 +10,7 @@ import {
 } from "@typedintl/shared";
 import { keyOf } from "./helpers.js";
 import { handleState } from "./namespace.js";
+import { createCheckedFormat, type ReportMissing, type TryFormat } from "./params-check.js";
 import { simpleSyntax } from "./syntax.js";
 import { trustedCatalogs } from "./trust.js";
 import type {
@@ -20,9 +21,16 @@ import type {
   MessageDescriptor,
   MissingBehavior,
   MissingTranslationEvent,
+  StrictParams,
   SyntaxAdapter,
   TranslationFn,
 } from "./types.js";
+
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
 
 type Catalog = Record<string, unknown>;
 type Params = Record<string, unknown> | undefined;
@@ -184,7 +192,8 @@ function mergeAtPath(
     if (!trustedCatalogs.has(data)) return isSafeTree(data) ? data : mergeObj({}, data);
     // Inline so production bundles fold the check and drop the message.
     if (
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
       process.env.NODE_ENV !== "production" &&
       !isSafeTree(data)
     ) {
@@ -204,6 +213,23 @@ function mergeAtPath(
 }
 
 /**
+ * `missing` for an app that sets none: `"key"` outside production (the key shows what is missing),
+ * `"empty"` in production, so users never see a raw key (the chain already ended at the main
+ * language). Bundlers replace `process.env.NODE_ENV`, Vite's dev server too without defining
+ * `process`, so the read is guarded by `try`, not `typeof process`: a browser in development still
+ * gets the key, and so does any runtime that defines neither.
+ *
+ * @internal
+ */
+export function defaultMissing(): MissingBehavior {
+  try {
+    return process.env.NODE_ENV === "production" ? "empty" : "key";
+  } catch {
+    return "key";
+  }
+}
+
+/**
  * The handler errors already logged, as `name` and message: each distinct error is logged once,
  * and at most {@link MAX_LOGGED} of them in all (a handler that throws on every miss stays quiet).
  */
@@ -212,7 +238,8 @@ const MAX_LOGGED = 10;
 
 /**
  * `handler`, never throwing: `t()` must not fail because `onMissing` or a `missing` function did.
- * Each distinct error is logged once, and a failed call answers the key.
+ * Each distinct error is logged once, and a failed call answers what the default `missing` would
+ * (`""` in production, the key elsewhere: see `defaultMissing`).
  */
 function contain<TResult>(
   handler: (event: MissingTranslationEvent) => TResult,
@@ -228,12 +255,24 @@ function contain<TResult>(
         loggedErrors.add(id);
         console.error(`[typedintl] ${name} threw:`, error);
       }
-      return event.key;
+      return defaultMissing() === "empty" ? "" : event.key;
     }
   };
 }
 
-function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEvent): string {
+/** An instance's `missing`: a function contained (see `contain`), else the option or the default. */
+function missingBehavior(missing: MissingBehavior | undefined): MissingBehavior {
+  return typeof missing === "function"
+    ? contain(missing, "missing")
+    : (missing ?? defaultMissing());
+}
+
+/**
+ * What a miss renders under `behavior`.
+ *
+ * @internal
+ */
+export function resolveMissing(behavior: MissingBehavior, event: MissingTranslationEvent): string {
   if (typeof behavior === "function") return behavior(event);
   return behavior === "empty" ? "" : event.key;
 }
@@ -253,7 +292,14 @@ interface Engine {
     expect: Expect,
   ) => { readonly value: unknown; readonly locale: string } | undefined;
   readonly formatMessage: (key: string, params: Params) => unknown;
-  readonly tryFormat: (key: string, template: string, params: Params, locale: string) => unknown;
+  /** Formats a call's first template (checked outside production). */
+  readonly tryFormat: TryFormat;
+  /**
+   * `key` formatted from the first locale along the active chain (after `after`, if given) that
+   * has it and formats (the main language last), reporting a fallback; `FORMAT_FAILED` when none
+   * does.
+   */
+  readonly formatAfter: (key: string, params: Params, after?: string) => unknown;
   readonly missingValue: (key: string) => string;
   readonly reportMissing: (
     key: string,
@@ -270,6 +316,8 @@ interface EngineDeps {
   readonly missing: MissingBehavior;
   /** Passed to the adapter's `format`; one object per view, so formatting allocates nothing. */
   readonly context: FormatContext | undefined;
+  /** `strictParams`; set only outside production (production builds never read it). */
+  readonly strictParams?: StrictParams | undefined;
 }
 
 /**
@@ -280,7 +328,7 @@ interface EngineDeps {
 function createTryFormat(
   syntax: SyntaxAdapter,
   context: FormatContext | undefined,
-  report: Engine["reportMissing"] | undefined,
+  report: ReportMissing | undefined,
 ): Engine["tryFormat"] {
   /** The key being formatted (formatting is synchronous). */
   let formatting = "";
@@ -298,7 +346,7 @@ function createTryFormat(
     const outer = formatting;
     formatting = key;
     try {
-      return syntax.format(template, params, locale, formatContext);
+      return syntax.format(template, params ?? undefined, locale, formatContext);
     } catch (error) {
       report?.(key, { reason: "format-error", error });
       return FORMAT_FAILED;
@@ -308,13 +356,37 @@ function createTryFormat(
   };
 }
 
-const createEngine = (deps: EngineDeps): Engine => {
-  const { catalogs, syntax, getLocale, chainFor, onMissing, missing, context } = deps;
+/**
+ * An engine's `tryFormat`, checking params outside production. The guard
+ * is inline, so production builds fold it and drop the check with its module; every guard of the
+ * check has this form:
+ * - `__TYPEDINTL_DEV__` is the Vite plugin's mark of a dev server, whose browser code reads
+ *   `process.env.NODE_ENV` (replaced) with no `process`.
+ * - Deno runs as production: its `process.env` throws without `--allow-env`. No `try`: Rollup
+ *   (Vite 7 and older) keeps all code inside one, so the check would ship.
+ */
+function createFormats(deps: EngineDeps, reportMissing: ReportMissing): TryFormat {
+  const { syntax, context, onMissing } = deps;
+  if (
+    ((typeof process === "object" && typeof Deno !== "object") ||
+      typeof __TYPEDINTL_DEV__ === "boolean") &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    return createCheckedFormat({
+      syntax,
+      strict: deps.strictParams ?? "warn",
+      report: reportMissing,
+      reportsEvents: onMissing !== undefined,
+      make: (report) => createTryFormat(syntax, context, report),
+    });
+  }
+  return createTryFormat(syntax, context, onMissing === undefined ? undefined : reportMissing);
+}
 
-  const reportMissing = (
-    key: string,
-    detail?: Partial<MissingTranslationEvent>,
-  ): MissingTranslationEvent => {
+const createEngine = (deps: EngineDeps): Engine => {
+  const { catalogs, syntax, getLocale, chainFor, onMissing, missing } = deps;
+
+  const reportMissing = (key: string, detail?: Partial<MissingTranslationEvent>) => {
     const event: MissingTranslationEvent = { locale: getLocale(), key, ...detail };
     onMissing?.(event);
     return event;
@@ -357,46 +429,58 @@ const createEngine = (deps: EngineDeps): Engine => {
     return resolveMissing(missing, reportMissing(key));
   };
 
-  const tryFormat = createTryFormat(
-    syntax,
-    context,
-    onMissing === undefined ? undefined : reportMissing,
-  );
-
   /** First non-string-mode match along the chain (for `list` / `map`), reporting fallbacks. */
   const find: Engine["find"] = (key, params, expect) => {
     const active = getLocale();
     for (const locale of chainFor(active)) {
       const value = findIn(locale, key, params, expect);
-      if (value !== undefined) {
-        if (locale !== active && onMissing !== undefined) {
-          reportMissing(key, { fallbackLocale: locale });
-        }
-        return { value, locale };
-      }
+      if (value === undefined) continue;
+      if (locale !== active && onMissing !== undefined)
+        reportMissing(key, { fallbackLocale: locale });
+      return { value, locale };
     }
     reportMissing(key);
     return undefined;
   };
 
-  const formatMessage: Engine["formatMessage"] = (key, params) => {
+  const tryFormat = createFormats(deps, reportMissing);
+
+  /** `key` from the chain's first locale, or the one after `after` (a call's later templates). */
+  const formatAfter: Engine["formatAfter"] = (key, params, after) => {
     const chain = chainFor(getLocale());
+    const start = after === undefined ? 0 : chain.indexOf(after) + 1;
+    let again = start > 0;
     // An indexed loop: with `for…of` here, `t("simple")` was ~20% slower.
-    for (let index = 0; index < chain.length; index++) {
+    for (let index = start; index < chain.length; index++) {
       const locale = chain[index] ?? "";
       const template = findIn(locale, key, params, isStr);
       if (typeof template !== "string") continue;
-      const result = tryFormat(key, template, params, locale);
+      const result = tryFormat(key, template, params, locale, again);
       if (result !== FORMAT_FAILED) {
         // The chain starts with the active locale; the event is built only for `onMissing`.
         if (index > 0 && onMissing !== undefined) reportMissing(key, { fallbackLocale: locale });
         return result;
       }
+      again = true;
     }
-    return missingValue(key);
+    return FORMAT_FAILED;
   };
 
-  return { findIn, hasIn, find, formatMessage, tryFormat, missingValue, reportMissing };
+  const formatMessage: Engine["formatMessage"] = (key, params) => {
+    const result = formatAfter(key, params);
+    return result === FORMAT_FAILED ? missingValue(key) : result;
+  };
+
+  return {
+    findIn,
+    hasIn,
+    find,
+    formatMessage,
+    tryFormat,
+    formatAfter,
+    missingValue,
+    reportMissing,
+  };
 };
 
 /** `t.list()`: every string entry of an array message, formatted. */
@@ -407,7 +491,9 @@ const translateList = (engine: Engine, key: string, params: Params): unknown[] =
     found.value.forEach((item: unknown, index: number) => {
       if (typeof item !== "string") return;
       const itemKey = `${key}.${index}`;
-      const result = engine.tryFormat(itemKey, item, params, found.locale);
+      let result = engine.tryFormat(itemKey, item, params, found.locale);
+      // An item that fails to format tries the rest of the chain (the main language last).
+      if (result === FORMAT_FAILED) result = engine.formatAfter(itemKey, params, found.locale);
       out.push(result === FORMAT_FAILED ? engine.missingValue(itemKey) : result);
     });
   }
@@ -864,7 +950,9 @@ function createNamespaceKeyOf(
  *
  * Lookups walk the chain: active locale → its BCP 47 parents present in `locales` (`fr-CA` → `fr`)
  * → `fallbackLocale` → `defaultLocale`. `t()` never throws, not even when `onMissing` or a
- * `missing` function does (each distinct error is logged once, up to 10).
+ * `missing` function does (each distinct error is logged once, up to 10). The one exception is
+ * opt-in: outside production, a param check set to throw (`CreateIntlOptions`; the
+ * `createTestIntl` default) throws a `TypeError` for a bad param, so a test fails.
  * The active locale starts at `options.locale` (when it is a key of `locales`), else `defaultLocale`.
  *
  * @param options - Locales, syntax, loader and missing-message behaviour.
@@ -888,6 +976,24 @@ export function createIntl<
   options: CreateIntlOptions<TLocales, TDefaultLocale, TSyntax>,
 ): IntlInstance<NonNullable<TLocales[TDefaultLocale]>, keyof TLocales & string, TSyntax["id"]> {
   return createIntlWith(options, simpleSyntax);
+}
+
+/**
+ * `deps` with the param check's option, only outside production: production builds carry no
+ * trace of it (the guard of `createFormats`).
+ */
+function withStrictParams<TDeps extends object>(
+  deps: TDeps,
+  options: { readonly strictParams?: StrictParams | undefined },
+): TDeps {
+  if (
+    ((typeof process === "object" && typeof Deno !== "object") ||
+      typeof __TYPEDINTL_DEV__ === "boolean") &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    Object.assign(deps, { strictParams: options.strictParams });
+  }
+  return deps;
 }
 
 /**
@@ -916,10 +1022,7 @@ export function createIntlWith<
     timeZone,
   } = options;
   const onMissing = options.onMissing && contain(options.onMissing, "onMissing");
-  const missing: MissingBehavior =
-    typeof options.missing === "function"
-      ? contain(options.missing, "missing")
-      : (options.missing ?? "key");
+  const missing = missingBehavior(options.missing);
   const isKnown = (locale: string): locale is TLocale => Object.hasOwn(locales, locale);
 
   let activeLocale: TLocale =
@@ -965,9 +1068,13 @@ export function createIntlWith<
 
   const keyOfNamespace = createNamespaceKeyOf(catalogs, done, locales, defaultLocale);
 
+  const engine: ViewDeps<TLocale>["engine"] = withStrictParams(
+    { catalogs, syntax, chainFor, onMissing, missing },
+    options,
+  );
   const viewOf = createViewCache<TLocale>({
     keyOfNamespace,
-    engine: { catalogs, syntax, chainFor, onMissing, missing },
+    engine,
     getActive: () => activeLocale,
     setLocale,
     loadChain: loadKnown,

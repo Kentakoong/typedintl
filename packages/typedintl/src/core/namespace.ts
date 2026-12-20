@@ -1,6 +1,9 @@
 import { isFn, isObj } from "@typedintl/shared";
 import type { BundledNamespace, CatalogObject, Namespace } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /**
  * The words of a bundled namespace (`./bundled.ts`), in every locale.
  *
@@ -285,7 +288,12 @@ const DEFAULT_WORDS = Symbol.for("typedintl.defaultWords");
  */
 export function freezeWords<TValue>(value: TValue): TValue {
   // Inline (not `isDev()`) so production bundles drop the walk.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") deepFreeze(value, 0);
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  )
+    deepFreeze(value, 0);
   return value;
 }
 

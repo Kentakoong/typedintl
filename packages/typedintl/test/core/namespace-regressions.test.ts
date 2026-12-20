@@ -153,6 +153,23 @@ describe("namespace runtime: failed render-time loads", () => {
     expect(t("ok")).toBe("OK");
     expect(calls).toEqual(["common/en"]);
   });
+
+  it('without `missing`, a miss shows its key in development and "" in production', async () => {
+    const dev = app();
+    await dev.i18n.preload("en");
+    expect(dev.i18n.intl.t.scope(dev.common)("ok")).toBe(`${dev.id("common")}.ok`);
+    vi.stubEnv("NODE_ENV", "production");
+    try {
+      const prod = app();
+      await prod.i18n.preload("en");
+      const t = prod.i18n.intl.t.scope(prod.common);
+      expect(t("ok")).toBe("");
+      await flush();
+      expect(t("ok")).toBe("OK");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
 
 describe("namespace sets: what one request sends", () => {

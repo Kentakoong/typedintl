@@ -6,7 +6,7 @@ import {
   primitiveStr,
   toFiniteNumber,
 } from "@typedintl/shared";
-import type { FormatContext, MessagePart, SyntaxAdapter } from "../../core/types.js";
+import type { FormatContext, MessagePart, ParamKind, SyntaxAdapter } from "../../core/types.js";
 import {
   createNumberMemo,
   DEFAULT_MEMO_SIZE,
@@ -16,6 +16,12 @@ import {
 } from "../../intl/plural.js";
 import { ICUSyntaxError } from "./errors.js";
 import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
+
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
 
 /** A template's IR, or what parsing it threw (thrown again on every use). */
 type ParseEntry = IRMessage | { readonly failed: unknown };
@@ -494,7 +500,7 @@ export function createICUAdapter(
     return out;
   };
 
-  return {
+  const adapter: SyntaxAdapter<"icu"> = {
     id: "icu",
     format(template, params, locale, context) {
       if (!NEEDS_PARSE_RE.test(template)) return template;
@@ -507,6 +513,57 @@ export function createICUAdapter(
       return toMessageParts(run(template, params, locale, context, true));
     },
   };
+  // Development only: production builds drop the statement whole, with `icuParamKinds` (the
+  // guard of `createEngine`, core/intl.ts).
+  if (
+    ((typeof process === "object" && typeof Deno !== "object") ||
+      typeof __TYPEDINTL_DEV__ === "boolean") &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    Object.assign(adapter, {
+      paramKinds: (template: string) =>
+        NEEDS_PARSE_RE.test(template) ? icuParamKinds(resolve(template)) : {},
+    });
+  }
+  return adapter;
+}
+
+/**
+ * The kind an argument used twice needs: what both uses accept (a tag wins, then a count, then a
+ * date; plain and `select` uses together take text).
+ */
+function mergeKind(first: ParamKind, second: ParamKind): ParamKind {
+  if (first === second) return first;
+  for (const kind of MERGE_ORDER) if (first === kind || second === kind) return kind;
+  return "text";
+}
+
+const MERGE_ORDER: readonly ParamKind[] = ["tag", "number", "date"];
+
+/** Adds the kind of every argument of `parts` (branches and tag contents included) to `kinds`. */
+function collectKinds(parts: readonly IRPart[], kinds: Map<string, ParamKind>): void {
+  const add = (name: string, kind: ParamKind): void => {
+    const known = kinds.get(name);
+    kinds.set(name, known === undefined ? kind : mergeKind(known, kind));
+  };
+  for (const part of parts) {
+    if (part.type === "var") add(part.name, "value");
+    else if (part.type === "format") add(part.name, part.kind === "number" ? "number" : "date");
+    else if (part.type === "match") {
+      add(part.name, part.kind === "select" ? "select" : "number");
+      for (const branchParts of Object.values(part.cases)) collectKinds(branchParts, kinds);
+    } else if (part.type === "tag") {
+      add(part.name, "tag");
+      collectKinds(part.children, kinds);
+    }
+  }
+}
+
+/** Development only (`SyntaxAdapter.paramKinds`): the kinds of a compiled message's arguments. */
+function icuParamKinds(ir: IRMessage): Record<string, ParamKind> {
+  const kinds = new Map<string, ParamKind>();
+  collectKinds(ir.parts, kinds);
+  return Object.fromEntries(kinds);
 }
 
 /** `formatToParts` output: strings become text parts; tags are already tag parts. */

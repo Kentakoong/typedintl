@@ -179,8 +179,12 @@ function snippetTsconfig(): object {
         "@typedintl/cli/next": rel("packages/cli/src/plugins/next.ts"),
       },
     },
-    // The build-time `define` constants the sources declare.
-    files: [...rel("packages/typedintl/src/env.d.ts"), ...rel("packages/cli/src/env.d.ts")],
+    // The build-time `define` constants and runtime globals the sources declare.
+    files: [
+      ...rel("packages/typedintl/src/env.d.ts"),
+      ...rel("packages/typedintl/src/providers/env.d.ts"),
+      ...rel("packages/cli/src/env.d.ts"),
+    ],
     include: ["**/*"],
     exclude: ["node_modules"],
   };

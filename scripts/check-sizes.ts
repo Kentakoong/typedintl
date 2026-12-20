@@ -61,7 +61,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4222 B + 1%.
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4404 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4583 B + 1%.
-    maxGzipBytes: 4630,
+    // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4704 B + 1%.
+    maxGzipBytes: 4760,
   },
   {
     name: "typedintl (defineI18n)",
@@ -234,7 +235,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~55 B: a namespace scoped from a scoped translator scopes from the root (its words are at its id). Measured 4302 B + 1%.
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4481 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4663 B + 1%.
-    maxGzipBytes: 4710,
+    // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4799 B + 1%.
+    maxGzipBytes: 4850,
   },
   {
     name: "@typedintl/core/syntax/i18next",
@@ -485,7 +487,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0 review, +~75 B: `use()` on every render (~45 B) and a new controlled locale starting its words before the render (~30 B). Measured 5293 B + 1%.
     // 0.4.0, +~125 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 5462 B + 1%.
     // 0.6.0, +~215 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 5691 B + 1%.
-    maxGzipBytes: 5740,
+    // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 5804 B + 1%.
+    maxGzipBytes: 5870,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -504,7 +507,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~380 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7474 B + 1%.
     // 0.4.0, +~130 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7700 B + 1%.
     // 0.6.0, +~140 B: the `createIntl` additions. Measured 7880 B + 1%.
-    maxGzipBytes: 7960,
+    // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 7994 B + 1%.
+    maxGzipBytes: 8080,
   },
   {
     // `createIntl` from the ICU entry defaults to its `icuSyntax`: no simple syntax (~0.6 KB less).
@@ -517,7 +521,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~300 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 6842 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7087 B + 1%.
     // 0.6.0, +~145 B: the `createIntl` additions. Measured 7257 B + 1%.
-    maxGzipBytes: 7345,
+    // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 7376 B + 1%.
+    maxGzipBytes: 7450,
     forbidInputs: [
       "node_modules/@formatjs/icu-messageformat-parser/",
       "node_modules/@formatjs/icu-skeleton-parser/",

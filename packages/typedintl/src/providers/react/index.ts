@@ -56,6 +56,12 @@ import {
   type ErasedReactTranslationFn,
 } from "./internal.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** Translation function whose rich-text results are rendered to a `ReactNode`. */
 export type ReactTranslationFn<TCatalog, TSyntaxId extends string = "simple"> = TranslationFn<
   TCatalog,
@@ -98,17 +104,17 @@ function sharedContext(): React.Context<IntlContextValue | null> {
   const realm: Record<symbol, ContextSlot | undefined> = globalThis;
   const found = realm[CONTEXT_SLOT];
   if (found?.react === createContext) {
-    // Read inside `try`, not behind `typeof process`: a Vite dev server replaces
-    // `process.env.NODE_ENV` in the browser, where there is no `process`. Production builds
-    // replace it too, and drop the warning.
-    try {
-      if (process.env.NODE_ENV !== "production" && found.version !== __TYPEDINTL_VERSION__) {
-        console.warn(
-          `[typedintl] Two versions of @typedintl/core are loaded (${found.version} and ${__TYPEDINTL_VERSION__}); they share one React context, but install one version so they agree.`,
-        );
-      }
-    } catch {
-      // No `process` and nothing replaced: no warning.
+    // The guard of the development param check (`createFormats`, core/intl.ts): a Vite dev
+    // browser warns too, Deno never reads its environment, and production builds drop it.
+    if (
+      ((typeof process === "object" && typeof Deno !== "object") ||
+        typeof __TYPEDINTL_DEV__ === "boolean") &&
+      process.env.NODE_ENV !== "production" &&
+      found.version !== __TYPEDINTL_VERSION__
+    ) {
+      console.warn(
+        `[typedintl] Two versions of @typedintl/core are loaded (${found.version} and ${__TYPEDINTL_VERSION__}); they share one React context, but install one version so they agree.`,
+      );
     }
     return found.context;
   }

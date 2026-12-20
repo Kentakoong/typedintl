@@ -51,6 +51,9 @@ import type {
   NextNavigationAdapter,
 } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 export type {
   IntlContextValue,
   IntlProviderProps,
@@ -87,7 +90,7 @@ class RequestScope {
 // The long, fix-naming messages are development-only: the NODE_ENV check is inline at each throw
 // (not a helper call) so production bundles fold it and keep only the short messages.
 const outsideRequestScopeMessage = (): string =>
-  typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+  typeof process === "object" && typeof Deno !== "object" && process.env.NODE_ENV !== "production"
     ? "[typedintl] setRequestLocale() called outside a React Server Component request scope; wrap the handler with runWithLocale()"
     : "[typedintl] setRequestLocale() called outside a request scope";
 
@@ -240,7 +243,7 @@ const setScopedRequestLocale = (locale: string): void => {
   if (scopedLocale === undefined) throw new Error(outsideRequestScopeMessage());
   const conflict = `[typedintl] setRequestLocale("${locale}") conflicts with the enclosing runWithLocale("${scopedLocale}") scope`;
   throw new Error(
-    typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+    typeof process === "object" && typeof Deno !== "object" && process.env.NODE_ENV !== "production"
       ? `${conflict}; pass "${locale}" to runWithLocale() instead`
       : conflict,
   );

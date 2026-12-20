@@ -30,6 +30,9 @@ import { setWireForm } from "./trust.js";
 import type { FieldPath } from "./types.js";
 import { mapIssueToCode } from "./zod-codes.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /** Field codes a server may send (origin `server` or `both`). */
 type ServerFieldCodeOf<TRegistry extends ErrorRegistry> = FieldCodeOf<TRegistry> &
   ServerCodeOf<TRegistry>;
@@ -409,7 +412,11 @@ function sendable(env: Env, error: unknown, resolved: Resolved): Resolved {
   const isServerError = (resolved.def.status ?? SERVER_ERROR) >= SERVER_ERROR;
   const requestId = isServerError ? (resolved.requestId ?? generateRef("req")) : resolved.requestId;
   // Inlined (not a helper call) so production builds drop the report.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     reportUndeclared(env, resolved.problem, requestId);
   }
   if (isServerError) notify(env, error, requestId ?? "");

@@ -24,6 +24,9 @@ import type {
   NextNavigationAdapter,
 } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 const EXTERNAL_HREF_RE = /^(?:[a-z][a-z\d+.-]*:|\/\/)/iu;
 const URL_SCHEME_RE = /^[a-z][a-z\d+.-]*$/u;
 const NAVIGABLE_SCHEMES: ReadonlySet<string> = new Set(["http", "https", "mailto", "tel"]);
@@ -49,7 +52,11 @@ export const isUnsafeHref = (href: string): boolean => {
 
 const warnUnsafeHref = (href: string): void => {
   // Inline (not a helper call) so production bundles drop the message.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     console.warn(
       `[typedintl] Refusing to navigate to "${href}": only http(s), mailto, and tel URLs are allowed. The link was rendered without an href.`,
     );
@@ -272,7 +279,7 @@ export function throwUnsupportedLocale(requested: string, locales: object): neve
   const message = `[typedintl] getTranslations(): unsupported locale "${requested}"`;
   // Inline dev check so production bundles keep only the short message.
   throw new RangeError(
-    typeof process !== "undefined" && process.env.NODE_ENV !== "production"
+    typeof process === "object" && typeof Deno !== "object" && process.env.NODE_ENV !== "production"
       ? `${message}. Expected one of: ${Object.keys(locales).join(", ")}.`
       : message,
   );

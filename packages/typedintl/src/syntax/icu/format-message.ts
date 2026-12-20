@@ -3,6 +3,12 @@ import { escapeParams } from "../../core/escape.js";
 import type { ParamsArgs, SyntaxAdapter } from "../../core/types.js";
 import type { ParseICUParams } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** Options of `formatMessage`. */
 export interface FormatMessageOptions {
   /** IANA time zone of dates in the message (`{d, date}`); the host's zone when unset. */
@@ -66,19 +72,19 @@ export function formatMessageWith(syntax: SyntaxAdapter): FormatMessage {
       // A renderer that returned something other than a string: its text, joined.
       return typeof out === "string" ? out : out.map((part) => primitiveStr(part) ?? "").join("");
     } catch (error) {
-      // Read inside `try`: a browser where no bundler replaced `process.env.NODE_ENV` has no
-      // `process`. Production builds replace it, and drop the warning.
-      try {
-        if (process.env.NODE_ENV !== "production") {
-          console.warn(
-            error instanceof Error && error.name === "ICUNotCompiledError"
-              ? `[typedintl] formatMessage: "${message}" is not a compiled catalog message (under the build plugins, pass a catalog's text)`
-              : `[typedintl] formatMessage could not format "${message}":`,
-            error,
-          );
-        }
-      } catch {
-        // No `process`: no warning.
+      // The guard of the development param check (`createFormats`, core/intl.ts): a Vite dev
+      // browser warns too, Deno never reads its environment, and production builds drop it.
+      if (
+        ((typeof process === "object" && typeof Deno !== "object") ||
+          typeof __TYPEDINTL_DEV__ === "boolean") &&
+        process.env.NODE_ENV !== "production"
+      ) {
+        console.warn(
+          error instanceof Error && error.name === "ICUNotCompiledError"
+            ? `[typedintl] formatMessage: "${message}" is not a compiled catalog message (under the build plugins, pass a catalog's text)`
+            : `[typedintl] formatMessage could not format "${message}":`,
+          error,
+        );
       }
       return message;
     }

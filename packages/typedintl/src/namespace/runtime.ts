@@ -1,7 +1,12 @@
 import { DEFAULT_CACHE_SIZE, isFn, isObj, isParentLocale, own } from "@typedintl/shared";
 import type { NamespacesSource } from "../core/define-types.js";
 import type { ResolvedSource } from "../core/glob.js";
-import { createChainResolver, createIntlWith } from "../core/intl.js";
+import {
+  createChainResolver,
+  createIntlWith,
+  defaultMissing,
+  resolveMissing,
+} from "../core/intl.js";
 import {
   awaitedInTest,
   freezeWords,
@@ -18,6 +23,9 @@ import type {
   MissingBehavior,
   MissingTranslationEvent,
 } from "../core/types.js";
+
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
 
 /** Most namespaces tracked per locale, and other per-instance bounds. */
 export const MAX_PATHS = 4096;
@@ -201,7 +209,11 @@ const isLoadable = (name: string): boolean => {
  */
 function forgetBundled(linked: Instance | undefined, id: string): void {
   // Inline (a helper call is not folded) so production bundles drop the loop.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     for (const locale of Object.keys(linked?.locales ?? {})) linked?.forget(locale, id);
   }
 }
@@ -296,7 +308,8 @@ function createStateReader(
     const state = stateOf(id);
     // Inline (a helper call is not folded) so production bundles drop the message.
     if (
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
       process.env.NODE_ENV !== "production" &&
       carriedOnly(state, locale)
     ) {
@@ -458,11 +471,25 @@ interface Hooks {
   ) => (event: MissingTranslationEvent) => string;
 }
 
+/** `Hooks.missing`: `notice` the miss, then answer as `createIntl` would (its default included). */
+const missingAfter =
+  (notice: (event: MissingTranslationEvent) => unknown): Hooks["missing"] =>
+  (behavior = defaultMissing()) =>
+  (event) => {
+    notice(event);
+    return resolveMissing(behavior, event);
+  };
+
 function warnRenderLoad(locale: string, namespace: string): void {
   // A server render has nothing to start a namespace ahead (no chunk request to join, no page that
   // carried the words): waiting for the load is its normal way, so only a browser is warned.
   // Inline (a helper call is not folded) so production bundles drop the message.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production" && isBrowser()) {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production" &&
+    isBrowser()
+  ) {
     warnOnce(
       `[typedintl] Namespace "${namespace}" (${locale}) started loading during render: nothing ` +
         "imported it ahead (the module that renders with it, or an import() the plugin saw)",
@@ -478,7 +505,11 @@ function warnRenderLoad(locale: string, namespace: string): void {
  */
 function warnMissLoad(event: MissingTranslationEvent, locale: string, namespace: string): void {
   // Inline (a helper call is not folded) so production bundles drop the messages.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     warnOnce(
       locale === event.locale
         ? `[typedintl] "${event.key}" was read before namespace "${namespace}" (${locale}) ` +
@@ -569,11 +600,7 @@ function createHooks(
       reported.set(key, snapshot ?? 0);
       report({ ...event, reason: "not-loaded", namespace });
     },
-    missing: (behavior) => (event) => {
-      notLoaded(event);
-      if (typeof behavior === "function") return behavior(event);
-      return behavior === "empty" ? "" : event.key;
-    },
+    missing: missingAfter(notLoaded),
   };
 }
 

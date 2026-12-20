@@ -270,19 +270,22 @@ function mainPlugin(state: PluginState): Plugin {
     name: "typedintl",
     enforce: "pre",
 
-    async config(userConfig) {
+    async config(userConfig, { command }) {
+      // A dev server marks itself for typedintl's development checks: its browser code reads
+      // `process.env.NODE_ENV` (replaced) but has no `process` to test for. Builds never get it.
+      const define = command === "serve" ? { define: { __TYPEDINTL_DEV__: "true" } } : {};
       // An installed (not linked) typedintl is pre-bundled in dev; include the modules the
       // transformed catalogs import so the first catalog does not trigger a re-optimization.
       const root = path.resolve(userConfig.root ?? process.cwd());
       state.viteRoot = root;
       await narrowFilters(state);
       const dir = typedintlPackageDir(options.root ?? root);
-      if (dir === undefined || !NODE_MODULES_RE.test(dir)) return undefined;
+      if (dir === undefined || !NODE_MODULES_RE.test(dir)) return define;
       const include =
         options.precompile === false
           ? [TRUST_SPECIFIER]
           : [TRUST_SPECIFIER, RUNTIME_SPECIFIER, PRECOMPILED_SPECIFIER];
-      return { optimizeDeps: { include } };
+      return { ...define, optimizeDeps: { include } };
     },
 
     async configResolved(resolved) {

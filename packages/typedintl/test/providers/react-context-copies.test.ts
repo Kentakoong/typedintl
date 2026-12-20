@@ -22,6 +22,7 @@ function patchSlot(patch: object): unknown {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("two copies of the React provider", () => {
@@ -47,6 +48,20 @@ describe("two copies of the React provider", () => {
       expect(second.IntlContext).toBe(first.IntlContext);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]?.[0])).toContain("Two versions of @typedintl/core");
+    } finally {
+      Reflect.set(globalThis, SLOT, slot);
+    }
+  });
+
+  it("does not warn in production", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const first = await loadCopy();
+    const slot = patchSlot({ version: "0.0.1" });
+    try {
+      const second = await loadCopy();
+      expect(second.IntlContext).toBe(first.IntlContext);
+      expect(warn).not.toHaveBeenCalled();
     } finally {
       Reflect.set(globalThis, SLOT, slot);
     }

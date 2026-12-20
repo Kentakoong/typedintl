@@ -1,5 +1,8 @@
 import { createBoundedCache, type BoundedCache } from "@typedintl/shared";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 export { createBoundedCache, type BoundedCache };
 
 /** Shared cache used when callers do not pass their own. */
@@ -83,7 +86,8 @@ function lookupIdentity(
   const last = keys.get(object);
   if (last?.ctor === ctor && last.locale === localeKey) {
     if (
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
       process.env.NODE_ENV !== "production" &&
       !unchanged(last.snapshot, object)
     ) {
@@ -132,7 +136,8 @@ function getIntl<TOptions extends object | undefined, TInstance extends object>(
     const key: LastKey = { ctor: Ctor, locale: localeKey, id };
     keys.set(
       object,
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+        typeof Deno !== "object" &&
         process.env.NODE_ENV !== "production" &&
         options !== undefined
         ? { ...key, snapshot: Object.entries(options) }

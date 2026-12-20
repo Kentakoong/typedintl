@@ -22,6 +22,12 @@ import { createReady } from "./persist.js";
 import { simpleSyntax } from "./syntax.js";
 import type { CatalogLoader, CatalogObject, IntlInstance, SyntaxAdapter } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** The catalog type of an app without `messages`: no string keys, namespaces typed by import. */
 // oxlint-disable-next-line typescript/no-generated-empty-object-type -- No keys on purpose: string scopes are not typed
 type NoCatalog = Record<never, never>;
@@ -62,7 +68,8 @@ function resolveSyntax(
   const adapter = typeof syntax === "object" ? syntax : defaultSyntax;
   // The dev check comes first and inline so production bundles fold it and drop the message.
   if (
-    typeof process !== "undefined" &&
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
     process.env.NODE_ENV !== "production" &&
     configured !== undefined &&
     configured !== adapter.id
@@ -87,7 +94,11 @@ function checkErrorsNamespace(
   config: I18nConfig | undefined,
 ): ErrorBindingLike | undefined {
   // Inline, with the reads inside, so production bundles drop the check.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     const configured = config?.errors?.namespace;
     const bound = errors?.namespace ?? "errors";
     if (
@@ -151,7 +162,11 @@ function warnUndeclared(
   declared: readonly string[] | undefined,
 ): void {
   // Inline, with the filter inside, so production bundles drop it all.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     const undeclared = loadLocales.filter((locale) => declared?.includes(locale) === false);
     if (undeclared.length > 0) {
       console.warn(
@@ -267,7 +282,8 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
         throw new Error(`[typedintl] Unknown locale "${locale}"`);
       }
       if (
-        typeof process !== "undefined" &&
+        typeof process === "object" &&
+        typeof Deno !== "object" &&
         process.env.NODE_ENV !== "production" &&
         !loaded.has(locale)
       ) {
@@ -284,7 +300,8 @@ function createPinning({ intl, isLocale, loaded, defaultLocale, binding }: Pinni
   const preload: ReturnType<typeof createPinning>["preload"] = async (locale, options) => {
     // Inline so production bundles drop the message. Under `namespaces()` (its hooks on `intl`).
     if (
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
       process.env.NODE_ENV !== "production" &&
       options?.namespaces === undefined &&
       Symbol.for("typedintl.ensure") in intl &&
@@ -390,6 +407,15 @@ export function defineI18nWith<
     missing: options.missing,
     timeZone: options.timeZone,
   };
+  // Only outside production, so production builds carry no trace of the option (the guard of
+  // `createEngine`, core/intl.ts).
+  if (
+    ((typeof process === "object" && typeof Deno !== "object") ||
+      typeof __TYPEDINTL_DEV__ === "boolean") &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    Object.assign(intlOptions, { strictParams: options.strictParams });
+  }
   const intl: ErasedIntl = (setup.create ?? createIntlWith)(intlOptions, intlOptions.syntax);
   const isLocale = (value: unknown): value is string =>
     typeof value === "string" && locales.includes(value);

@@ -47,6 +47,9 @@ import type {
   NextRouterLike,
 } from "./types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 export {
   IntlContext,
   IntlProvider,
@@ -416,7 +419,8 @@ function createBoundProvider<TCatalog, TLocale extends string, TSyntaxId extends
     const seeded = useMemo(() => (messages ? seededIntl(messages) : undefined), [messages]);
     const locale = props.locale ?? messages?.locale;
     if (
-      typeof process !== "undefined" &&
+      typeof process === "object" &&
+      typeof Deno !== "object" &&
       process.env.NODE_ENV !== "production" &&
       typeof window === "undefined" &&
       !props.intl &&
@@ -445,7 +449,11 @@ const createSetRequestLocale =
     // Server rendering shares this module between requests: switching the one client instance
     // there would leak the locale into concurrent requests. Use <IntlProvider locale> instead.
     if (typeof window === "undefined") {
-      if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+      if (
+        typeof process === "object" &&
+        typeof Deno !== "object" &&
+        process.env.NODE_ENV !== "production"
+      ) {
         console.warn(
           "[typedintl] setRequestLocale() in a client module is a no-op on the server; use <IntlProvider locale>",
         );

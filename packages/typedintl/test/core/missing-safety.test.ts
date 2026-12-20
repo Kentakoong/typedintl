@@ -23,6 +23,7 @@ const event = (detail: Partial<MissingTranslationEvent> = {}): MissingTranslatio
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -101,7 +102,20 @@ describe("logging a throwing handler", () => {
 });
 
 describe("a throwing missing function", () => {
-  it("answers the key, and is logged once", () => {
+  it('answers "" in production, as the default would', () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: {} },
+      missing: () => {
+        throw new Error("no fallback in production");
+      },
+    });
+    expect(call(intl.t, "a.b")).toBe("");
+  });
+
+  it("answers the key outside production, and is logged once", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const intl = createIntl({
       defaultLocale: "en",

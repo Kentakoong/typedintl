@@ -3,6 +3,9 @@ import type { Namespace } from "../core/types.js";
 import { type DehydratedNamespaces, isName, type StreamedNamespaces } from "./hydrate.js";
 import { MAX_PATHS, type Modules, tracked } from "./runtime.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 /** What a namespace set reads of a `defineI18n()` result. */
 export interface NamespaceSetI18n<TLocale extends string = string> {
   readonly intl: object;
@@ -70,7 +73,11 @@ interface Recorded {
 }
 
 const warnAtCap = (): void => {
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
     console.warn(
       `[typedintl] createNamespaceSet() recorded ${MAX_PATHS} namespaces: the rest are not ` +
         "sent with the page (create one set per request)",

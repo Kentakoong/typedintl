@@ -388,7 +388,7 @@ const filterMatches = (plugin: Plugin | undefined, file: string): boolean =>
 describe.skipIf(!existsSync(typedintlDist))("typedintl() hook filters", () => {
   it("narrow the transform filters to the catalog directories once the config loads", async () => {
     const [main, json] = typedintl({});
-    await callHook(main, "config", { root: fixture });
+    await callHook(main, "config", { root: fixture }, { command: "build", mode: "production" });
     const catalogFile = path.join(fixture, "src/i18n/locales/de/home.ts");
     expect(filterMatches(main, catalogFile)).toBe(true);
     expect(filterMatches(main, `${catalogFile}?v=1`)).toBe(true);
@@ -419,7 +419,7 @@ describe("typedintl() hook filters: glob forms", () => {
   it("read leading `/` and `./` globs relative to the root, as the CLI does", async () => {
     const dir = slashProject();
     const [main, json] = typedintl({ precompile: false });
-    await callHook(main, "config", { root: dir });
+    await callHook(main, "config", { root: dir }, { command: "build", mode: "production" });
     expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);
     expect(filterMatches(main, path.join(dir, "src/i18n/en.ts"))).toBe(true);
     expect(filterMatches(json, "/locales/en.json")).toBe(false);
@@ -432,7 +432,7 @@ describe("typedintl() hook filters: glob forms", () => {
     symlinkSync(real, link);
     outDirs.push(link);
     const [main, json] = typedintl({ precompile: false });
-    await callHook(main, "config", { root: link });
+    await callHook(main, "config", { root: link }, { command: "build", mode: "production" });
     for (const dir of [link, realpathSync.native(link)]) {
       expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);
       expect(filterMatches(main, path.join(dir, "src/i18n/en.ts"))).toBe(true);
@@ -445,7 +445,7 @@ describe("typedintl() hook filters: glob forms", () => {
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
       const [main] = typedintl({ precompile: false });
-      await callHook(main, "config", { root: fixture });
+      await callHook(main, "config", { root: fixture }, { command: "build", mode: "production" });
       const catalog = path.join(fixture, "src/i18n/locales/de/home.ts");
       expect(filterIncludes(main).map((re) => re.flags)).toEqual(["iu"]);
       expect(filterMatches(main, catalog.toUpperCase())).toBe(true);
@@ -457,7 +457,7 @@ describe("typedintl() hook filters: glob forms", () => {
   it("reload the setup when the resolved root differs from the `config` hook's", async () => {
     const dir = slashProject();
     const [main, json] = typedintl({ precompile: false });
-    await callHook(main, "config", { root: fixture });
+    await callHook(main, "config", { root: fixture }, { command: "build", mode: "production" });
     expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(false);
     await callHook(main, "configResolved", { root: dir, mode: "production" });
     expect(filterMatches(json, path.join(dir, "locales/en.json"))).toBe(true);

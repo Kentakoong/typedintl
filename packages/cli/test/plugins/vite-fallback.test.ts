@@ -42,7 +42,7 @@ const filterMatches = (plugin: Plugin | undefined, file: string): boolean => {
 describe("typedintl() hook filters: safety net", () => {
   it("stay broad, with a debug line, when a listed catalog would not pass them", async () => {
     const [main, json] = typedintl({ precompile: false });
-    await hook(main, "config")({ root: fixture });
+    await hook(main, "config")({ root: fixture }, { command: "build", mode: "production" });
     expect(filterMatches(json, stray)).toBe(true);
     expect(filterMatches(main, path.join(fixture, "src/entry.ts"))).toBe(true);
     expect(filterMatches(json, path.join(fixture, "node_modules/x/en.json"))).toBe(true);

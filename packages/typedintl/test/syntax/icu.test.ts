@@ -318,6 +318,8 @@ describe("typedintl/syntax/icu robustness", () => {
         },
       },
       syntax: createICUSyntax(),
+      // The adapter's own handling, as in production: the development param check is off.
+      strictParams: false,
       onMissing: (event) => {
         events.push({ key: event.key, reason: event.reason, param: event.param });
       },
@@ -357,6 +359,8 @@ describe("typedintl/syntax/icu robustness", () => {
         },
       },
       syntax: createICUSyntax(),
+      // The adapter's own handling, as in production: the development param check is off.
+      strictParams: false,
       onMissing: (e) => {
         events.push(e);
       },

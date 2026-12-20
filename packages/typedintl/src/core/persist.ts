@@ -1,5 +1,8 @@
 import type { PersistOption } from "./define-types.js";
 
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+
 const ONE_YEAR = 31_536_000;
 
 /** Reads and writes the chosen locale; every access is guarded (storage can be blocked). */
@@ -126,7 +129,11 @@ export type LoadErrorHandler = (error: unknown, context: { readonly locale: stri
 
 const reportLoadError: LoadErrorHandler = (error, { locale }) => {
   // Inline (not a helper call) so production bundles drop the message.
-  if (typeof process !== "undefined" && process.env.NODE_ENV !== "production")
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  )
     console.error(`[typedintl] Failed to load locale "${locale}":`, error);
 };
 

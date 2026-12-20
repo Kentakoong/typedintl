@@ -1,7 +1,19 @@
-import type { FormatContext, LeafPaths, LookupPath, SyntaxAdapter } from "@typedintl/core";
-import { own, primitiveStr } from "@typedintl/shared";
+import type {
+  FormatContext,
+  LeafPaths,
+  LookupPath,
+  ParamKind,
+  SyntaxAdapter,
+} from "@typedintl/core";
+import { isSafeKey, own, primitiveStr } from "@typedintl/shared";
 import type { Prettify, Trim } from "../../core/types.js";
 import { selectPlural } from "../../intl/plural.js";
+
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
 
 /** Every `{{…}}` placeholder body of `S`, untrimmed (`" price, currency "`). */
 type RawPlaceholders<S extends string> = S extends `${string}{{${infer K}}}${infer Rest}`
@@ -147,6 +159,29 @@ function toTime(value: unknown): number | undefined {
 }
 
 /**
+ * Development only (`SyntaxAdapter.paramKinds`): a `datetime` placeholder takes a date, number or
+ * string, any other a string or number (a placeholder used both ways, the latter).
+ */
+function i18nextParamKinds(template: string): Record<string, ParamKind> {
+  const kinds: Record<string, ParamKind> = {};
+  for (const [, body = ""] of template.matchAll(I18NEXT_RE)) {
+    const comma = body.indexOf(",");
+    const name = (comma === -1 ? body : body.slice(0, comma)).trim();
+    if (name.length === 0 || !isSafeKey(name)) continue;
+    const kind =
+      comma !== -1 &&
+      body
+        .slice(comma + 1)
+        .trim()
+        .startsWith("datetime")
+        ? "value"
+        : "text";
+    kinds[name] = kinds[name] === undefined || kinds[name] === kind ? kind : "text";
+  }
+  return kinds;
+}
+
+/**
  * Create an i18next-compatible syntax adapter: `{{var}}` interpolation, `{{var, format}}`
  * formatting and `_zero`/`_one`/`_two`/`_few`/`_many`/`_other` plural keys selected by a numeric
  * `count` param (`_ordinal_<category>` keys with `ordinal: true`).
@@ -201,7 +236,7 @@ export function createI18nextSyntax(options?: I18nextSyntaxOptions): SyntaxAdapt
       ? formatter.format(value)
       : undefined;
   };
-  return {
+  const adapter: SyntaxAdapter<"i18next"> = {
     id: "i18next",
     resolveKey(key, locale, params, has) {
       const n = own(params, "count");
@@ -229,6 +264,16 @@ export function createI18nextSyntax(options?: I18nextSyntaxOptions): SyntaxAdapt
       });
     },
   };
+  // Development only: production builds drop the statement whole, with `i18nextParamKinds` (the
+  // guard of `createEngine`, core/intl.ts).
+  if (
+    ((typeof process === "object" && typeof Deno !== "object") ||
+      typeof __TYPEDINTL_DEV__ === "boolean") &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    Object.assign(adapter, { paramKinds: i18nextParamKinds });
+  }
+  return adapter;
 }
 
 /**
