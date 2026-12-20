@@ -272,5 +272,16 @@ describe("degraded problems render their own message", () => {
     misses.length = 0;
     errors.present(degraded);
     expect(misses).toHaveLength(1);
+    // The missing params are reported once, through onIssue, never as a missing-params event.
+    for (const code of ["room.fixed", "room.limit", "room.any", "room.mix", "room.flag"]) {
+      misses.length = 0;
+      const problem = errors.from({ code, status: 409 });
+      expect(problem.kind).toBe("degraded");
+      errors.message(problem);
+      expect(misses.map((miss) => (miss as { reason?: string }).reason)).not.toContain(
+        "missing-params",
+      );
+      expect(misses).toHaveLength(1);
+    }
   });
 });
