@@ -311,12 +311,35 @@ function mergeList(
   addEntries(ctx, { start: node.start, end: node.end, items }, entries);
 }
 
+/** What a value is written as, in plain words. */
+const WRITTEN_AS: Readonly<Partial<Record<Expression["type"], string>>> = {
+  Identifier: "a constant",
+  CallExpression: "a call",
+  NewExpression: "a call",
+  ObjectExpression: "an object",
+  ArrayExpression: "a list",
+  BinaryExpression: "a concatenation",
+  MemberExpression: "a property of another value",
+  ArrowFunctionExpression: "a function",
+  FunctionExpression: "a function",
+  ConditionalExpression: "a condition",
+};
+
+function writtenAs(node: Expression): string {
+  if (node.type === "TemplateLiteral") {
+    return node.expressions.length === 0 ? "a text" : "a template with expressions";
+  }
+  if (node.type === "Literal")
+    return typeof node.value === "string" ? "a text" : "a value that is no text";
+  return WRITTEN_AS[node.type] ?? "an expression";
+}
+
 /** The edit of the value `written` to `value`, which differs from it. */
 function replaceValue(ctx: MergeContext, written: Expression, value: unknown, at: At): void {
   const node = unwrap(written);
   if (typeof value === "string") {
     if (!isStringLiteral(node)) {
-      refuse(ctx, at.path, `is written as ${node.type}, not a string literal`);
+      refuse(ctx, at.path, `is written as ${writtenAs(node)}, not as a text`);
     }
     const opening = ctx.code[node.start];
     const quote = opening === "'" || opening === "`" ? opening : '"';
@@ -328,10 +351,10 @@ function replaceValue(ctx: MergeContext, written: Expression, value: unknown, at
     mergeList(ctx, node, items, at);
     return;
   }
-  if (Array.isArray(value)) refuse(ctx, at.path, `is written as ${node.type}, not a list`);
+  if (Array.isArray(value)) refuse(ctx, at.path, `is written as ${writtenAs(node)}, not as a list`);
   if (!isObj(value)) refuse(ctx, at.path, "is imported as no message");
   if (node.type !== "ObjectExpression") {
-    refuse(ctx, at.path, `is written as ${node.type}, not an object literal`);
+    refuse(ctx, at.path, `is written as ${writtenAs(node)}, not as an object`);
   }
   mergeObject(ctx, node, value, at);
 }

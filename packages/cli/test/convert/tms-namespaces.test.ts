@@ -279,7 +279,7 @@ describe("import merges into hand-written language files", () => {
     await memory.writeFile("fr.json", JSON.stringify({ checkout: { brand: "Acme SA" } }));
     expect(await run(io, ["import", "-f", "json", "--in", "fr.json", "-l", "fr"])).toBe(2);
     expect(stderr.at(-1)).toContain(
-      'Cannot import into src/locales/fr/checkout.ts: "brand" is written as Identifier, not a string literal',
+      'Cannot import into src/locales/fr/checkout.ts: "brand" is written as a constant, not as a text',
     );
     expect(await memory.readFile("src/locales/fr/checkout.ts")).toBe(FR);
   });

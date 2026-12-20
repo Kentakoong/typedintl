@@ -127,6 +127,21 @@ describe("mergeWords", () => {
     expect(merge(code, current, { nav: { back: "R", a: "P" } })).toBe(code);
   });
 
+  it.each([
+    ['nav: "N"', { nav: { back: "B" } }, '"nav" is written as a text, not as an object'],
+    ["nav: { back: 'B' }", { nav: ["B"] }, '"nav" is written as an object, not as a list'],
+    ["nav: mk()", { nav: "N" }, '"nav" is written as a call, not as a text'],
+    ["nav: S", { nav: "N" }, '"nav" is written as a constant, not as a text'],
+    ['nav: "a" + "b"', { nav: "N" }, '"nav" is written as a concatenation, not as a text'],
+    [
+      "nav: `${S}!`",
+      { nav: "N" },
+      '"nav" is written as a template with expressions, not as a text',
+    ],
+  ])("names what a refused value is written as in plain words (%s)", (entry, imported, error) => {
+    expect(() => merge(`export default { ${entry} };`, {}, imported)).toThrow(error);
+  });
+
   it("merges a list item by item, keeping its comments and trailing comma", () => {
     const code =
       'export default {\n  steps: [\n    "Un", // first\n    "Deux",\n    "Trois",\n  ],\n};';
