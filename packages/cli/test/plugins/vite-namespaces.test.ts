@@ -326,7 +326,7 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespace chunk map (vite.bu
     });
   }, TIMEOUT);
 
-  it("writes each namespace's chunks, and each route chunk's namespaces past the entry's", () => {
+  it("writes each namespace's chunks, and each code chunk's namespaces", () => {
     const map = chunkMapOf(client);
     if (!isNamespaceChunks(map)) throw new TypeError("not a chunk map");
     for (const file of map.files) expect(existsSync(path.join(client.outDir, file))).toBe(true);
@@ -337,8 +337,13 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespace chunk map (vite.bu
     }
     const checkoutChunk = filesMatching(client, /^assets\/checkout-[\w-]+\.js$/u)[0] ?? "";
     const accountChunk = filesMatching(client, /^assets\/account-[\w-]+\.js$/u)[0] ?? "";
-    // The entry's namespace is the server's to record: no code chunk lists it.
-    expect(map.code).toEqual({ [accountChunk]: [ids.account], [checkoutChunk]: [ids.checkout] });
+    // The entry lists the namespace only it uses (what the app's root renders), each route chunk
+    // its own.
+    expect(map.code).toEqual({
+      "main.js": [ids.common],
+      [accountChunk]: [ids.account],
+      [checkoutChunk]: [ids.checkout],
+    });
     const checkoutWords = map.locales["de"]?.[ids.checkout]?.map((index) => map.files[index]);
     expect(checkoutWords).toEqual([onlyFileWith(client, GERMAN.checkout)]);
   });
@@ -365,10 +370,79 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespace chunk map (vite.bu
       { code: [checkoutChunk], locale: "de" },
     ]);
     expect(recorded).toEqual(cold);
+    // The entry (the root route's chunk, which a page preloads first) hints the words the app's
+    // root renders, before anything rendered.
+    const root: unknown = Reflect.apply(links, undefined, [
+      {},
+      { code: ["/main.js", `/${checkoutChunk}`], locale: "de" },
+    ]);
+    expect(root).toEqual([
+      { rel: "modulepreload", href: `/${onlyFileWith(client, GERMAN.common)}` },
+      { rel: "modulepreload", href: `/${words}` },
+    ]);
     // The browser's copy of the module is the empty stub: the client bundle has no map.
     expect(filesWith(client, ids.checkout).every((file) => !file.startsWith(".vite"))).toBe(true);
   });
 });
+
+describe.skipIf(!existsSync(coreDist))(
+  "typedintl() chunk map of an entry that uses a page's namespace",
+  () => {
+    it(
+      "lists the page's namespace for the page's chunk, not for the entry",
+      async () => {
+        // The entry reads the checkout's title too (as a route's `head()` in the entry does): the
+        // checkout chunk still names its namespace, and the entry, used by every page, does not.
+        const root = fixtureCopy("vite-ns-app");
+        const main = path.join(root, "src/main.ts");
+        writeFileSync(
+          main,
+          `${readFileSync(main, "utf8")}\nimport checkout from "#locales/checkout";\nexport const title = (): string => i18n.intl.t.scope(checkout)("title");\nglobalThis.pageNamespaces.checkout = checkout;\n`,
+        );
+        const run = await buildApp(root, { name: "entry-page" });
+        expect(run.warnings).toEqual([]);
+        const map = chunkMapOf(run);
+        if (!isNamespaceChunks(map)) throw new TypeError("not a chunk map");
+        const checkoutChunk = filesMatching(run, /^assets\/checkout-[\w-]+\.js$/u)[0] ?? "";
+        const accountChunk = filesMatching(run, /^assets\/account-[\w-]+\.js$/u)[0] ?? "";
+        expect(map.code).toEqual({
+          "main.js": [idOf(root, "common")],
+          [accountChunk]: [idOf(root, "account")],
+          [checkoutChunk]: [idOf(root, "checkout")],
+        });
+      },
+      TIMEOUT,
+    );
+
+    it(
+      "lists it for the page's chunk when the entry holds the module both import it from",
+      async () => {
+        // As TanStack Start splits a route file: the entry keeps the file itself, the page's chunk
+        // is the same file under a query. Both resolve their import of the namespace to one
+        // module, which the bundler puts in the entry: the page's chunk imports it from there.
+        const root = fixtureCopy("vite-ns-app");
+        const main = path.join(root, "src/main.ts");
+        writeFileSync(
+          main,
+          readFileSync(main, "utf8").replace(
+            'checkout: () => import("./routes/checkout"),',
+            'checkout: () => import("./routes/checkout.ts?page"),',
+          ) +
+            '\nimport { render as checkoutHead } from "./routes/checkout";\nglobalThis.pageNamespaces.head = checkoutHead;\n',
+        );
+        const run = await buildApp(root, { name: "entry-shared" });
+        expect(run.warnings).toEqual([]);
+        const map = chunkMapOf(run);
+        if (!isNamespaceChunks(map)) throw new TypeError("not a chunk map");
+        const checkoutChunk = filesMatching(run, /^assets\/checkout-[\w-]+\.js$/u)[0] ?? "";
+        expect(run.files.get(checkoutChunk)).toContain('from "../main.js"');
+        expect(map.code?.[checkoutChunk]).toEqual([idOf(root, "checkout")]);
+        expect(map.code?.["main.js"]).toEqual([idOf(root, "common")]);
+      },
+      TIMEOUT,
+    );
+  },
+);
 
 describe.skipIf(!existsSync(coreDist))("typedintl() whole-catalog apps (vite.build)", () => {
   it(

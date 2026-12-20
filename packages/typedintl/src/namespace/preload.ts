@@ -19,7 +19,8 @@ export interface NamespaceChunks {
   /**
    * Code chunk (relative to `base`) → the ids of the namespaces its modules import, with those of
    * the chunks it imports statically. A page that preloads a route's chunks can hint their words
-   * before anything rendered.
+   * before anything rendered. A chunk the entry loads lists the entry's own namespaces (what the
+   * app's root renders), not those a route definition reads for its page, which the page's lists.
    */
   readonly code?: Readonly<Record<string, readonly string[]>> | undefined;
 }

@@ -346,6 +346,16 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)(
         ).toEqual([
           { rel: "modulepreload", href: `/${filesWith(client, "Dein Warenkorb")[0] ?? "?"}` },
         ]);
+        // With the entry's chunk (the app's root renders the shell): the shell's words too.
+        expect(
+          Reflect.apply(links, undefined, [
+            {},
+            { code: ["/entry-client.js", `/${cartChunk}`], locale: "de" },
+          ]),
+        ).toEqual([
+          { rel: "modulepreload", href: `/${filesWith(client, "Hallo")[0] ?? "?"}` },
+          { rel: "modulepreload", href: `/${filesWith(client, "Dein Warenkorb")[0] ?? "?"}` },
+        ]);
 
         // The browser: loads what the server recorded, hydrates without a mismatch.
         markWordsChunks(client);
