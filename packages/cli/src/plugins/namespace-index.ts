@@ -215,6 +215,14 @@ export class NamespaceIndex {
     return this.listing;
   }
 
+  /**
+   * The catalog module at `file` in the last listing, if it was one: what a file was, read after it
+   * changed (a removed file is in no new listing).
+   */
+  listedAt(file: string): IndexedModule | undefined {
+    return this.indexed?.byFile.get(fileKey(file));
+  }
+
   /** The catalog module at `file`, if it is one. */
   async moduleAt(file: string): Promise<IndexedModule | undefined> {
     return (await this.load()).byFile.get(fileKey(file));
