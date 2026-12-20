@@ -1,4 +1,8 @@
-import type { Prettify, TagRenderers } from "../../core/types.js";
+// `TagRenderers` comes from the root entry on purpose: the `declare module` augmentation at the end
+// of this file only applies in a program that has loaded the root, and this import makes the
+// published chunk load it, so an app importing only `/syntax/icu` still gets typed params.
+import type { TagRenderers } from "@typedintl/core";
+import type { Prettify } from "../../core/types.js";
 
 type WS = " " | "\t" | "\n" | "\r";
 

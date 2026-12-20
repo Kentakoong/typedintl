@@ -1,10 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  clearLocaleCookie,
-  defineI18n,
-  localeCookie,
-  serializeLocaleCookie,
-} from "../../src/core/index.js";
+import { defineI18n, localeCookie, serializeLocaleCookie } from "../../src/core/index.js";
 import { namespaces } from "../../src/namespace/index.js";
 import * as server from "../../src/server/index.js";
 import { namespaceModules } from "../helpers/namespaces.js";
@@ -14,10 +9,10 @@ afterEach(() => {
 });
 
 describe("locale cookie helpers in the browser-safe core", () => {
-  it("are the server's own helpers", () => {
-    expect(server.serializeLocaleCookie).toBe(serializeLocaleCookie);
-    expect(server.clearLocaleCookie).toBe(clearLocaleCookie);
-    expect(server.localeCookie).toBe(localeCookie);
+  it("live in the root entry only, not in /server", () => {
+    for (const name of ["serializeLocaleCookie", "clearLocaleCookie", "localeCookie"]) {
+      expect(server).not.toHaveProperty(name);
+    }
   });
 
   it("write a header a browser takes as document.cookie", () => {
@@ -25,7 +20,7 @@ describe("locale cookie helpers in the browser-safe core", () => {
     expect(serializeLocaleCookie("th", options)).toBe(
       "lang=th; Max-Age=31536000; Path=/; Secure; SameSite=Lax",
     );
-    expect(clearLocaleCookie(options)).toBe(
+    expect(serializeLocaleCookie(null, options)).toBe(
       "lang=; Max-Age=0; Path=/; Secure; SameSite=Lax; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
     );
   });

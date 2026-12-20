@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { clearLocaleCookie } from "@typedintl/core/server";
+import { serializeLocaleCookie } from "@typedintl/core";
 import { i18nMiddleware, type I18nEnv } from "@typedintl/core/server/hono";
 import { Hono } from "hono";
 import { i18n } from "../src/i18n.ts";
@@ -18,7 +18,7 @@ site.use(
 site.get("/docs/:locale/intro", (c) => c.text(`intro in ${c.var.locale}`));
 site.get("/docs/api/health", (c) => c.text(`ok in ${c.var.locale}`));
 site.post("/docs/sign-out", (c) => {
-  c.header("Set-Cookie", clearLocaleCookie());
+  c.header("Set-Cookie", serializeLocaleCookie(null));
   return c.body(null, 204);
 });
 

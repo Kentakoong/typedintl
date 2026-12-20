@@ -39,7 +39,6 @@ export {
 } from "./missing-reporter.js";
 export { escapingSyntax } from "./escape.js";
 export {
-  clearLocaleCookie,
   localeCookie,
   serializeLocaleCookie,
   type LocaleCookie,
@@ -97,6 +96,7 @@ export type {
   SyntaxKeyMap,
   SyntaxParamMap,
   TagChildren,
+  TagRenderers,
   TranslationFn,
   UnknownParam,
   VariableList,

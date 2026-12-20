@@ -1,3 +1,5 @@
+// Imported from the root entry, not `../../core/types.js`: the `declare module` augmentation below
+// only applies in a program that has loaded the root, and this import makes the published file load it.
 import type {
   FormatContext,
   LeafPaths,

@@ -50,11 +50,13 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * views of a locale, and returns a message with nothing to format as written (5-7x faster), the
  * simple syntax finds a template's placeholders once, and `createIntl` reads `NODE_ENV` once for
  * the param check. Measured locally 12519 on Vite 8, 13143 on Vite 6, 12874 on Vite 7.
+ * 0.6.0, +~40 B: `t()` keeps up to twice as many keys per scope (a second generation). Measured
+ * locally 12559 on Vite 8, 13179 on Vite 6, 12918 on Vite 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 12_550,
-  vite6: 13_175,
-  vite7: 12_905,
+  vite: 12_590,
+  vite6: 13_215,
+  vite7: 12_950,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;

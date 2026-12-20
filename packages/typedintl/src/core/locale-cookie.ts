@@ -1,7 +1,7 @@
 import { assertLocaleCookie } from "./cookie-attributes.js";
 
-// The locale cookie as the server presets write it: no `node:` import, so a browser bundle can
-// import it from `@typedintl/core` (`@typedintl/core/server` re-exports the same functions).
+// The locale cookie as the server presets write it: no `node:` import, so a browser bundle and a
+// server alike import it from `@typedintl/core`.
 
 /** Options for the locale `Set-Cookie` header. */
 export interface SetLocaleCookieOptions {
@@ -72,40 +72,29 @@ export function serializeCookie(
  * A `Set-Cookie` value that stores `locale` in the locale cookie, for a response the presets do
  * not write (a server function that switches the locale). In the browser, assign it to
  * `document.cookie` when the user picks a language (without `httpOnly`, which a page cannot set).
+ * `null` deletes the cookie, e.g. on sign-out: pass the name, `path` and `domain` it was written
+ * with, as a cookie is only replaced by one with the same three.
  *
- * @param locale - The locale to store.
+ * @param locale - The locale to store, or `null` to delete the cookie.
  * @param options - Cookie name (default `"locale"`) and attributes (`maxAge`, `domain`, `secure`,
- * `sameSite`, ...).
- * @returns The header value.
- * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
+ * `sameSite`, ...); `maxAge` is ignored when deleting.
+ * @returns The header value; when deleting, with `Max-Age=0` and an `Expires` in the past.
+ * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie, or
+ * `SameSite=None` without `Secure`.
  * @example
  * ```ts
  * headers.append("Set-Cookie", serializeLocaleCookie("th", { maxAge: 31_536_000, secure: true }));
+ * headers.append("Set-Cookie", serializeLocaleCookie(null, { secure: true })); // sign-out
  * document.cookie = serializeLocaleCookie(picked, { maxAge: 31_536_000 }); // in the browser
  * ```
  */
 export function serializeLocaleCookie(
-  locale: string,
+  locale: string | null,
   options: SetLocaleCookieOptions = {},
 ): string {
-  return serializeCookie(options.name ?? "locale", locale, options);
-}
-
-/**
- * A `Set-Cookie` value that deletes the locale cookie, e.g. on sign-out. Pass the name, `path` and
- * `domain` it was written with: a cookie is only replaced by one with the same three. In the
- * browser, assign it to `document.cookie`.
- *
- * @param options - Cookie name (default `"locale"`) and attributes; `maxAge` is ignored.
- * @returns The header value (`Max-Age=0` and an `Expires` in the past).
- * @throws TypeError for a name, path or domain that is not valid in a cookie.
- * @example
- * ```ts
- * headers.append("Set-Cookie", clearLocaleCookie({ domain: ".example.com", secure: true }));
- * ```
- */
-export function clearLocaleCookie(options: SetLocaleCookieOptions = {}): string {
-  const cookie = serializeCookie(options.name ?? "locale", "", { ...options, maxAge: 0 });
+  const name = options.name ?? "locale";
+  if (locale !== null) return serializeCookie(name, locale, options);
+  const cookie = serializeCookie(name, "", { ...options, maxAge: 0 });
   return `${cookie}; Expires=Thu, 01 Jan 1970 00:00:00 GMT`;
 }
 

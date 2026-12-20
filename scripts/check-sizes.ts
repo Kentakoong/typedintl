@@ -128,7 +128,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // cookie collector: no `node:` import, so a client bundle can import it.
     name: "typedintl (locale cookie helpers)",
     entry: "packages/typedintl/dist/core/index.js",
-    exports: ["serializeLocaleCookie", "clearLocaleCookie", "localeCookie"],
+    exports: ["serializeLocaleCookie", "localeCookie"],
     // Measured 775 B + 1%.
     maxGzipBytes: 785,
   },
@@ -765,7 +765,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core",
     what: (size) =>
-      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, \`createMissingReporter\` (${size("typedintl (createMissingReporter)")}), \`escapingSyntax\` (${size("typedintl (escapingSyntax)")}), the locale cookie for the browser or a cookie collector (\`serializeLocaleCookie\`, \`clearLocaleCookie\`, \`localeCookie\`: ${size("typedintl (locale cookie helpers)")}), types`,
+      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, \`createMissingReporter\` (${size("typedintl (createMissingReporter)")}), \`escapingSyntax\` (${size("typedintl (escapingSyntax)")}), the locale cookie for the browser or a cookie collector (\`serializeLocaleCookie\`, \`localeCookie\`: ${size("typedintl (locale cookie helpers)")}), types`,
     gzip: (size) => size("typedintl (full barrel)"),
   },
   {
@@ -782,7 +782,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/server",
     what: () =>
-      "`detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers",
+      "`detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` helpers",
     gzip: (size) => size("@typedintl/core/server"),
   },
   {
@@ -845,7 +845,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/providers/tanstack-start",
     what: () =>
-      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions, `localeStep` (the same decision as a step between an app's own); `setupNamespaceHydration` and `routeChunks` for namespaces",
+      "`localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions, `localeStep` (the same decision as a step between an app's own), for TanStack Start 1.168 or newer; `setupNamespaceHydration` and `routeChunks` for namespaces",
     gzip: (size) => size("@typedintl/core/providers/tanstack-start"),
   },
   {

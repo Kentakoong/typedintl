@@ -434,6 +434,9 @@ function workspaceVersion(root: string, packageDir: string): string {
   return version;
 }
 
+/** TypeScript aliases from the CLI's devDependencies, installed beside the fixture's `typescript`. */
+const EXTRA_TYPESCRIPTS = ["typescript-5.9", "typescript-6.0"] as const;
+
 /**
  * Creates a second consumer with the peer dependencies and type packages installed, for the
  * `require()` and type checks. The type tooling defaults to the workspace's versions; CI's
@@ -468,6 +471,13 @@ function installTypesFixture(root: string, typesDir: string, tarballs: PackedTar
           typescript: env(
             "PACK_SMOKE_TYPESCRIPT",
             workspaceVersion(root, "node_modules/typescript"),
+          ),
+          // The other compilers the CLI is tested on, for the subpath-only check.
+          ...Object.fromEntries(
+            EXTRA_TYPESCRIPTS.map((alias) => [
+              alias,
+              `npm:typescript@${workspaceVersion(root, `packages/cli/node_modules/${alias}`)}`,
+            ]),
           ),
         },
       },
@@ -514,6 +524,53 @@ function checkRequire(typesDir: string, specifiers: readonly string[]): void {
     typesDir,
   );
 }
+
+/** One `tsc` run of {@link compile}. */
+interface Compile {
+  readonly tsc: Invocation;
+  /** Names the tsconfig file. */
+  readonly name: string;
+  readonly files: readonly string[];
+  readonly resolution: readonly [module: string, moduleResolution: string];
+  /** Start of the error message when it fails. */
+  readonly what: string;
+}
+
+/** Writes a strict tsconfig for `files` and runs `tsc` on it; throws with the compiler output. */
+function compile(typesDir: string, { tsc, name, files, resolution, what }: Compile): void {
+  const [module, moduleResolution] = resolution;
+  const tsconfig = `tsconfig.${name}.${moduleResolution}.json`;
+  writeFileSync(
+    join(typesDir, tsconfig),
+    JSON.stringify({
+      compilerOptions: {
+        strict: true,
+        noEmit: true,
+        skipLibCheck: false,
+        target: "es2022",
+        lib: ["es2022", "dom"],
+        module,
+        moduleResolution,
+        types: ["node"],
+      },
+      files,
+    }),
+  );
+  try {
+    run(tsc, ["-p", tsconfig, "--pretty", "false"], typesDir);
+  } catch (error) {
+    const output = isObj(error) ? `${str(error["stdout"]) ?? ""}${str(error["stderr"]) ?? ""}` : "";
+    throw new Error(
+      `[typedintl] pack-smoke: ${what} with moduleResolution ${moduleResolution}:\n${output}`,
+      { cause: error },
+    );
+  }
+}
+
+const RESOLUTIONS = [
+  ["esnext", "bundler"],
+  ["node16", "node16"],
+] as const;
 
 /**
  * Check 6: the published `.d.ts` files type-check (`skipLibCheck: false`) when a strict consumer
@@ -562,40 +619,64 @@ function checkTypes(typesDir: string, specifiers: readonly string[]): string {
     ].join("\n"),
   );
   const tsc = installedBin(typesDir, "typescript", "tsc");
-  for (const [module, moduleResolution] of [
-    ["esnext", "bundler"],
-    ["node16", "node16"],
-  ] as const) {
-    const tsconfig = `tsconfig.${moduleResolution}.json`;
-    writeFileSync(
-      join(typesDir, tsconfig),
-      JSON.stringify({
-        compilerOptions: {
-          strict: true,
-          noEmit: true,
-          skipLibCheck: false,
-          target: "es2022",
-          lib: ["es2022", "dom"],
-          module,
-          moduleResolution,
-          types: ["node"],
-        },
-        files: ["index.ts"],
-      }),
-    );
-    try {
-      run(tsc, ["-p", tsconfig, "--pretty", "false"], typesDir);
-    } catch (error) {
-      const output = isObj(error)
-        ? `${str(error["stdout"]) ?? ""}${str(error["stderr"]) ?? ""}`
-        : "";
-      throw new Error(
-        `[typedintl] pack-smoke: the published types fail with moduleResolution ${moduleResolution}:\n${output}`,
-        { cause: error },
-      );
-    }
+  for (const resolution of RESOLUTIONS) {
+    compile(typesDir, {
+      tsc,
+      name: "index",
+      files: ["index.ts"],
+      resolution,
+      what: "the published types fail",
+    });
   }
   return run(tsc, ["--version"], typesDir).trim();
+}
+
+/**
+ * Check 7: a program that imports only `@typedintl/core/syntax/icu` (and `/errors`), never the bare
+ * package, still gets ICU param types and the error-copy checks. The syntax's `declare module`
+ * augmentation of the root applies only where the root is loaded, so the published chunk must load
+ * it. Every `@ts-expect-error` here goes unused, and fails the compile, if it does not. Runs with
+ * the fixture's TypeScript and each of {@link EXTRA_TYPESCRIPTS}.
+ */
+function checkSubpathOnlyTypes(typesDir: string): string[] {
+  writeFileSync(
+    join(typesDir, "icu-only.ts"),
+    [
+      `import { defineErrors, errorMessages, p } from "@typedintl/core/errors";`,
+      `import { createIntl, icuSyntax } from "@typedintl/core/syntax/icu";`,
+      `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}", items: "{n, plural, one {# item} other {# items}}" } } as const });`,
+      `export const text: string = intl.t("hi", { name: "Smoke" });`,
+      `export const items: string = intl.t("items", { n: 2 });`,
+      "// @ts-expect-error -- `name` is required",
+      `intl.t("hi");`,
+      "// @ts-expect-error -- `nam` is not a param of the message",
+      `intl.t("hi", { nam: "Smoke" });`,
+      "// @ts-expect-error -- a plural counts a number",
+      `intl.t("items", { n: "many" });`,
+      `const errors = defineErrors({ name: "smoke", version: "1.0.0", domains: ["cart"], enums: { reason: ["expired", "used"] }, codes: { "cart.stale": { status: 409, params: { reason: p.enum("reason") } } } });`,
+      `const check = errorMessages(errors, icuSyntax, { part: true });`,
+      `check({ cart: { stale: { message: "{reason, select, expired {Expired.} other {Changed.}}" } } });`,
+      "// @ts-expect-error -- `refund` is not a value of the enum",
+      `check({ cart: { stale: { message: "{reason, select, refund {Refunded.} other {Changed.}}" } } });`,
+      "",
+    ].join("\n"),
+  );
+  const versions: string[] = [];
+  for (const alias of ["typescript", ...EXTRA_TYPESCRIPTS]) {
+    const tsc = installedBin(typesDir, alias, "tsc");
+    const version = run(tsc, ["--version"], typesDir).trim();
+    for (const resolution of RESOLUTIONS) {
+      compile(typesDir, {
+        tsc,
+        name: "icu-only",
+        files: ["icu-only.ts"],
+        resolution,
+        what: `a program importing only /syntax/icu loses its param types on ${version}`,
+      });
+    }
+    versions.push(version);
+  }
+  return versions;
 }
 
 async function main(): Promise<void> {
@@ -629,10 +710,11 @@ async function main(): Promise<void> {
       );
     }
     const tscVersion = checkTypes(typesDir, specifiers);
+    const subpathVersions = checkSubpathOnlyTypes(typesDir).join(", ");
     console.log(
       typesOnly
-        ? `pack:smoke --types-only PASSED (${tscVersion}, bundler and node16)`
-        : `pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check, shipped files, require(), types with ${tscVersion})`,
+        ? `pack:smoke --types-only PASSED (${tscVersion}, bundler and node16; /syntax/icu alone with ${subpathVersions})`
+        : `pack:smoke PASSED (all subpaths, react-server, zero client leaks, CLI check, shipped files, require(), types with ${tscVersion}, /syntax/icu alone with ${subpathVersions})`,
     );
   } finally {
     rmSync(workDir, { recursive: true, force: true });

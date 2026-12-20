@@ -656,14 +656,44 @@ const newEntry = (key: string): KeyEntry => ({ key, cur: UNRESOLVED, old: UNRESO
  * views keep one entry per key, not 300.
  */
 interface ScopeEntries {
-  /** By key relative to the scope (see `KeyEntry`). */
-  readonly joined: Map<string, KeyEntry>;
+  /** By key relative to the scope (see `KeyEntry`): the newest generation. */
+  joined: Map<string, KeyEntry>;
+  /**
+   * The generation `joined` replaced when it filled up, read after it: a working set of up to twice
+   * {@link DEFAULT_CACHE_SIZE} keys stays cached, and memory stays bounded by the two maps.
+   */
+  previous: Map<string, KeyEntry> | undefined;
   /** `t.match`'s, by base, then value. */
   matched: Map<string, Map<string, KeyEntry>> | undefined;
   matchCount: number;
 }
 
-const newEntries = (): ScopeEntries => ({ joined: new Map(), matched: undefined, matchCount: 0 });
+const newEntries = (): ScopeEntries => ({
+  joined: new Map(),
+  previous: undefined,
+  matched: undefined,
+  matchCount: 0,
+});
+
+/**
+ * A miss in `joined`: the entry of the previous generation, else a new one. A full map becomes the
+ * previous generation rather than being cleared, so one more key than fits does not drop every
+ * entry. An entry found in the previous generation stays there (moving it back would make a loop
+ * over more keys than `joined` holds evict what it is about to read).
+ */
+const remember = (shared: ScopeEntries, prefix: string, key: string): KeyEntry => {
+  const kept = shared.previous?.get(key);
+  if (kept !== undefined) return kept;
+  const entry = newEntry(prefix + key);
+  if (key.length <= MAX_MEMO_KEY) {
+    if (shared.joined.size >= DEFAULT_CACHE_SIZE) {
+      shared.previous = shared.joined;
+      shared.joined = new Map();
+    }
+    shared.joined.set(key, entry);
+  }
+  return entry;
+};
 
 /** What every translator of a view shares. */
 interface TranslatorLookups {
@@ -687,10 +717,12 @@ const createT = <TSyntaxId extends string>(
   // on every request). The memos are created on first use: most translators never scope or match.
   let entries: ScopeEntries | undefined;
   let scopes: Map<string, TranslationFn<unknown, TSyntaxId>> | undefined;
-  const join = (key: string): KeyEntry => newEntry(prefix + key);
   // `t()` reads every key through its entry, the root too; the other methods join only scoped keys.
-  const entryOf = (arg: unknown): KeyEntry =>
-    cached((entries ??= entriesOf(prefix)).joined, keyOf(arg), join);
+  const entryOf = (arg: unknown): KeyEntry => {
+    const key = keyOf(arg);
+    const shared = (entries ??= entriesOf(prefix));
+    return shared.joined.get(key) ?? remember(shared, prefix, key);
+  };
   const keyFor = prefix ? (arg: unknown): string => entryOf(arg).key : keyOf;
   const scope = (namespace: unknown, subtree?: string): TranslationFn<unknown, TSyntaxId> => {
     // A name is relative to this translator's scope; a namespace is not: its words are at its id,
