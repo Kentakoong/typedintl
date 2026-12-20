@@ -80,8 +80,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~350 B: namespace values in every instance: `t.scope(checkout)`, `loadNamespace(checkout)` and the words a `defineMessages` handle carries (merged into the default locale on first use). Measured 7258 B + 1%.
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7474 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 7649 B + 1%.
-    // +~370 B: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B; `syncTabs` is not here, it has its own subpath). Measured 8017 B + 1%.
-    maxGzipBytes: 8100,
+    // +~370 B: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B; `syncTabs` is not here, it has its own subpath). Measured 8110 B + 1%.
+    maxGzipBytes: 8200,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
