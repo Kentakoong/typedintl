@@ -251,30 +251,37 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: build --watch", (vite) 
     TIMEOUT,
   );
 
-  it(
-    "removing a locale's file, and writing it again, rebuilds without and with its words",
-    async () => {
+  it.each([
+    ["bundled", "fatal", "Etwas ist kaputt"],
+    ["loaded", "home", "Trautes Heim"],
+  ] as const)(
+    "removing a language file, and writing it back alone, rebuilds without and with its words: %s",
+    async (_kind, name, text) => {
       const root = fixtureCopy("ns-bundled");
       const next = await watchApp(root, { name: "watch", vite, entry: "src/app.mjs" });
-      const file = path.join(root, "src/locales/de/fatal.ts");
+      const file = path.join(root, `src/locales/de/${name}.ts`);
       const words = readFileSync(file, "utf8");
-      expect(filesWith(await next(), "Etwas ist kaputt")).toEqual(["app.js"]);
+      expect(filesWith(await next(), text)).toHaveLength(1);
       // The watcher has the file once it reports an edit of it: a removal before is never reported.
       const same = await next(() => {
         writeFileSync(file, words);
       }, file);
-      expect(filesWith(same, "Etwas ist kaputt")).toEqual(["app.js"]);
+      expect(filesWith(same, text)).toHaveLength(1);
       const without = await next(() => {
         rmSync(file, { force: true });
       }, file);
-      expect(filesWith(without, "Etwas ist kaputt")).toEqual([]);
-      // Nothing watches a file that no module imports: the next edit finds it.
-      const main = path.join(root, "src/locales/en/fatal.ts");
+      expect(filesWith(without, text)).toEqual([]);
+      // The build says which language it lacks.
+      expect(without.warnings).toContainEqual(
+        expect.stringContaining(`src/locales/de/${name}.ts was removed`),
+      );
+      // Written back alone, as a branch switch does: no module imports it now, and the build
+      // still watches it.
       const again = await next(() => {
         writeFileSync(file, words);
-        writeFileSync(main, `${readFileSync(main, "utf8")}\n`);
-      }, main);
-      expect(filesWith(again, "Etwas ist kaputt")).toEqual(["app.js"]);
+      }, file);
+      expect(filesWith(again, text)).toHaveLength(1);
+      expect(again.warnings).toEqual([]);
     },
     TIMEOUT,
   );

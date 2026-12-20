@@ -335,11 +335,17 @@ export async function watchApp(
   const vite = await loadVite(options.vite ?? "vite");
   const outDir = path.join(root, `.out-${options.name}`);
   created.push(outDir);
+  /** The warnings of the build running (each build starts its own list). */
+  let warnings: string[] = [];
+  const collect = (message: string): void => {
+    warnings.push(message);
+  };
   const watcher = await vite.build({
     root,
     base: "/",
     configFile: false,
-    logLevel: "silent",
+    logLevel: "warn",
+    customLogger: { ...vite.createLogger("warn"), warn: collect, warnOnce: collect },
     plugins: [typedintl({ precompile: true })],
     build: {
       outDir,
@@ -362,7 +368,7 @@ export async function watchApp(
     const dir = `${outDir}-${builds}`;
     created.push(dir);
     cpSync(outDir, dir, { recursive: true });
-    return { outDir: dir, files: filesOf(dir), warnings: [] };
+    return { outDir: dir, files: filesOf(dir), warnings };
   };
   let waiting: Waiting | undefined;
   const build = (at: Waiting["at"], file?: string): Promise<AppBuild> =>
@@ -374,6 +380,7 @@ export async function watchApp(
   });
   watcher.on("event", ({ code, error, result }) => {
     void result?.close();
+    if (code === "START") warnings = [];
     if (code === "START" && waiting?.at === "start") waiting.at = "end";
     if ((code !== "END" && code !== "ERROR") || waiting?.at !== "end") return;
     const { resolve, reject } = waiting;

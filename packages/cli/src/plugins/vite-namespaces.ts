@@ -15,6 +15,7 @@ import {
   fileOfUseModule,
   moduleIdOfUse,
   startCode,
+  type IndexedModule,
   type NamespaceHost,
   type NamespaceIndex,
 } from "./namespace-index.js";
@@ -106,6 +107,35 @@ async function edited(index: NamespaceIndex, server: ViteDevServer, file: string
 }
 
 /**
+ * The language files `vite build --watch` saw removed, until they are back. No module imports one
+ * then, so Rollup stops watching it (Vite 6 and 7): each build watches it again, so writing it back
+ * starts a build, and says which language it lacks.
+ */
+function removedFiles(index: Pick<NamespaceIndex, "listedAt">): {
+  readonly changed: (file: string, event: string) => void;
+  readonly watch: (build: { addWatchFile(id: string): void; warn(message: string): void }) => void;
+} {
+  const removed = new Map<string, IndexedModule>();
+  return {
+    changed: (file, event) => {
+      const listed = event === "delete" ? index.listedAt(file) : undefined;
+      if (listed === undefined) removed.delete(file);
+      else removed.set(file, listed);
+    },
+    watch: (build) => {
+      for (const [file, { module }] of removed) {
+        build.addWatchFile(file);
+        build.warn(
+          escapeControls(
+            `[typedintl] ${module.rel} was removed: this build has no "${module.locale}" words of namespace "${module.namespace}" until it is back.`,
+          ),
+        );
+      }
+    },
+  };
+}
+
+/**
  * Resolves each import of a default-locale catalog module (from code that is not a catalog) to a
  * namespace handle built in memory: the module's id and a loader per locale. Nothing is written.
  */
@@ -115,6 +145,7 @@ export function namespacesPlugin(
     Promise.resolve(false),
 ): Plugin {
   let serving = false;
+  const removed = removedFiles(index);
   return {
     name: "typedintl:namespaces",
     enforce: "pre",
@@ -125,13 +156,16 @@ export function namespacesPlugin(
 
     async buildStart() {
       for (const problem of (await index.load()).problems) this.warn(escapeControls(problem));
+      removed.watch(this);
     },
 
     // `vite build --watch`: what was read of the file is read again, and the listing with it (a
     // file that is gone, or one written since). A dev server's own watcher does this below.
-    watchChange(file) {
+    watchChange(id, { event }) {
       if (serving) return;
-      index.changed(path.resolve(cleanModuleId(file)));
+      const file = path.resolve(cleanModuleId(id));
+      removed.changed(file, event);
+      index.changed(file);
       index.reset();
     },
 
