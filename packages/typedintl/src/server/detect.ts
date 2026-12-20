@@ -36,8 +36,8 @@ export interface DetectLocaleConfig<TLocale extends string = string> {
    */
   pathname?: string | undefined;
   /**
-   * Path the app is served under, e.g. `"/staff"`: the locale is the first segment after it
-   * (`/staff/th/courses` names `th`), and a path outside it names no locale.
+   * Path the app is served under, e.g. `"/admin"`: the locale is the first segment after it
+   * (`/admin/th/courses` names `th`), and a path outside it names no locale.
    * @default "" (the site root)
    */
   basePath?: string | undefined;
@@ -421,7 +421,7 @@ export function normalizeBasePath(basePath: string | undefined): string {
 
 /**
  * `pathname` without the normalized `base`: `/` for the base itself, `undefined` for a path
- * outside it (`/staffroom` is not under `/staff`).
+ * outside it (`/admins` is not under `/admin`).
  */
 export function stripBase(pathname: string, base: string): string | undefined {
   if (base.length === 0) return pathname;

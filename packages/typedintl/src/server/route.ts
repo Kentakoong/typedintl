@@ -14,12 +14,12 @@ export type IgnoredPaths = readonly string[] | ((pathname: string) => boolean);
 
 /**
  * Locale routing for apps whose page URLs start with the locale (`/th/courses`, or
- * `/staff/th/courses` under a base path). Shared by `createLocaleMiddleware` and the TanStack
+ * `/admin/th/courses` under a base path). Shared by `createLocaleMiddleware` and the TanStack
  * Start and Hono middleware.
  */
 export interface LocaleRoutingOptions {
   /**
-   * Path the app is served under, e.g. `"/staff"`. The locale is the first segment after it, and
+   * Path the app is served under, e.g. `"/admin"`. The locale is the first segment after it, and
    * redirects keep it. A request outside it is never redirected.
    * @default "" (the site root)
    */
@@ -60,7 +60,7 @@ export interface LocaleRouteConfig<TLocale extends string = string>
 export interface LocaleRoute<TLocale extends string = string> extends DetectLocaleResult<TLocale> {
   /**
    * The request path without the base path and the locale segment: what the app's own routes see
-   * (`/courses` for `/staff/th/courses`). A path outside the base path is returned as it is.
+   * (`/courses` for `/admin/th/courses`). A path outside the base path is returned as it is.
    */
   pathname: string;
   /** Whether the request is outside `basePath` or under `ignoredPaths`, so never redirected. */
@@ -130,11 +130,11 @@ const isPageRequest = (request: Request): boolean =>
  * const route = resolveLocaleRoute(request, {
  *   locales: ["en", "th"],
  *   defaultLocale: "en",
- *   basePath: "/staff",
+ *   basePath: "/admin",
  *   redirect: true,
  *   ignoredPaths: ["/api", "/assets"],
  * });
- * if (route.redirect) return route.redirect; // `/staff/courses` → `/staff/th/courses`
+ * if (route.redirect) return route.redirect; // `/admin/courses` → `/admin/th/courses`
  * ```
  */
 export function resolveLocaleRoute<const TLocale extends string = string>(

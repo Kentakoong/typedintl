@@ -164,7 +164,7 @@ export function handle(request: Request): Response {
 
 With Hono, `i18nMiddleware(i18n)` from `@typedintl/core/server/hono` does this for you and sets `c.var.t`.
 
-When every page URL starts with the locale, the middleware can route too: pass `redirect: true` (and `basePath` for an app served under a path) to `createLocaleMiddleware`, Hono's `i18nMiddleware` or TanStack Start's `localeMiddleware`. `/staff/courses` then redirects to `/staff/th/courses` for a Thai reader, while `ignoredPaths` such as `/api` are left alone. A `preferred` function of the request (an account's language) wins over the path, the cookie and `Accept-Language`.
+When every page URL starts with the locale, the middleware can route too: pass `redirect: true` (and `basePath` for an app served under a path) to `createLocaleMiddleware`, Hono's `i18nMiddleware` or TanStack Start's `localeMiddleware`. `/admin/courses` then redirects to `/admin/th/courses` for a Thai reader, while `ignoredPaths` such as `/api` are left alone. A `preferred` function of the request (an account's language) wins over the path, the cookie and `Accept-Language`.
 
 ````ts
 import { createLocaleMiddleware } from "@typedintl/core/server";
@@ -172,7 +172,7 @@ import { createLocaleMiddleware } from "@typedintl/core/server";
 export const withLocale = createLocaleMiddleware({
   locales: ["en", "th"],
   defaultLocale: "en",
-  basePath: "/staff",
+  basePath: "/admin",
   redirect: true,
   ignoredPaths: ["/api", "/assets"],
   preferred: (request) => request.headers.get("x-account-locale"),

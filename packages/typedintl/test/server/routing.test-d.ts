@@ -17,7 +17,7 @@ describe("locale routing types", () => {
     const route = resolveLocaleRoute(request, {
       locales: ["en", "th"],
       defaultLocale: "en",
-      basePath: "/staff",
+      basePath: "/admin",
       redirect: true,
       ignoredPaths: (path) => path.startsWith("/api"),
     });
@@ -46,7 +46,7 @@ describe("locale routing types", () => {
     });
     expectTypeOf(hono).returns.toEqualTypeOf<Promise<void>>();
     expectTypeOf(hono).parameter(0).toEqualTypeOf<HonoContextLike>();
-    const start = localeMiddleware(i18n, { redirect: true, basePath: "/staff" });
+    const start = localeMiddleware(i18n, { redirect: true, basePath: "/admin" });
     expectTypeOf(start.options.type).toEqualTypeOf<"request">();
   });
 

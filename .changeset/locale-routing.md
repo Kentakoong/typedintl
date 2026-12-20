@@ -4,8 +4,8 @@
 
 Locale routing for apps whose page URLs start with the locale, so an app no longer writes its own. New options on `createLocaleMiddleware` (`@typedintl/core/server`), `i18nMiddleware` (`@typedintl/core/server/hono`) and `localeMiddleware` (`@typedintl/core/providers/tanstack-start`):
 
-- `basePath`: the path the app is served under (`/staff`). The locale is the first segment after it. `detectLocale` and `detectLocaleDetails` take it too, so an app no longer passes a made-up `pathname`.
-- `redirect`: a `GET` or `HEAD` page request whose path does not name its locale exactly is answered with a redirect to the URL that does (`/staff/courses` to `/staff/th/courses`, `/TH/courses` to `/th/courses`), keeping the query. A redirect that depends on the cookie, `Accept-Language` or the preferred locale is a `307` with `Cache-Control: no-store` and `Vary`; one that only fixes the case of the locale segment is a `308`. TanStack Start never redirects a server function call.
+- `basePath`: the path the app is served under (`/admin`). The locale is the first segment after it. `detectLocale` and `detectLocaleDetails` take it too, so an app no longer passes a made-up `pathname`.
+- `redirect`: a `GET` or `HEAD` page request whose path does not name its locale exactly is answered with a redirect to the URL that does (`/admin/courses` to `/admin/th/courses`, `/TH/courses` to `/th/courses`), keeping the query. A redirect that depends on the cookie, `Accept-Language` or the preferred locale is a `307` with `Cache-Control: no-store` and `Vary`; one that only fixes the case of the locale segment is a `308`. TanStack Start never redirects a server function call.
 - `ignoredPaths`: prefixes (`"/api"` covers `/api/users`, not `/apis`) or a test of the path, never redirected.
 - `trailingSlash`: whether redirect URLs end with a slash, as the app's router wants them.
 - `preferred`: a function of the request (it may be async) that returns the user's own choice, such as an account's language. It wins over the path, the cookie and `Accept-Language`, and a page in another locale redirects to it. Hono checks `?lang=` first.

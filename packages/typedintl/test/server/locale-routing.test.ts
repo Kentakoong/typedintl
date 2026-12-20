@@ -40,15 +40,15 @@ const summary = (response: Response | undefined) =>
 
 describe("detectLocaleDetails basePath", () => {
   it("reads the first segment after the base path, and nothing outside it", () => {
-    const config = { ...base, basePath: "/staff/" };
-    expect(detectLocaleDetails(request("http://x/staff/th/courses"), config)).toEqual({
+    const config = { ...base, basePath: "/admin/" };
+    expect(detectLocaleDetails(request("http://x/admin/th/courses"), config)).toEqual({
       locale: "th",
       source: "path",
     });
     // The base path's own first segment is no locale, and a path outside the base names none.
-    expect(detectLocaleDetails(request("http://x/staff"), config).source).toBe("default");
+    expect(detectLocaleDetails(request("http://x/admin"), config).source).toBe("default");
     expect(detectLocaleDetails(request("http://x/th/courses"), config).source).toBe("default");
-    expect(detectLocaleDetails(request("http://x/staffroom/th"), config).source).toBe("default");
+    expect(detectLocaleDetails(request("http://x/admins/th"), config).source).toBe("default");
     // Without it, the root's first segment (as before).
     expect(detectLocaleDetails(request("http://x/th/courses"), base).locale).toBe("th");
   });
@@ -57,36 +57,36 @@ describe("detectLocaleDetails basePath", () => {
 describe("resolveLocaleRoute", () => {
   const config = {
     ...base,
-    basePath: "/staff",
+    basePath: "/admin",
     redirect: true,
     ignoredPaths: ["/api", "/favicon.ico/"],
   } as const;
 
   it("redirects a path without a locale to the detected one, keeping the base path and query", () => {
     const route = resolveLocaleRoute(
-      request("http://x/staff/courses/42?tab=2#top", { cookie: "locale=th" }),
+      request("http://x/admin/courses/42?tab=2#top", { cookie: "locale=th" }),
       config,
     );
     expect(route).toMatchObject({ locale: "th", source: "cookie", pathname: "/courses/42" });
     expect(summary(route.redirect)).toEqual({
       status: 307,
-      location: "http://x/staff/th/courses/42?tab=2",
+      location: "http://x/admin/th/courses/42?tab=2",
       cache: "no-store",
       vary: "Accept-Language, Cookie",
     });
-    expect(summary(resolveLocaleRoute(request("http://x/staff"), config).redirect)?.location).toBe(
-      "http://x/staff/en",
+    expect(summary(resolveLocaleRoute(request("http://x/admin"), config).redirect)?.location).toBe(
+      "http://x/admin/en",
     );
     expect(
       summary(
-        resolveLocaleRoute(request("http://x/staff/", { "accept-language": "zh-CN" }), config)
+        resolveLocaleRoute(request("http://x/admin/", { "accept-language": "zh-CN" }), config)
           .redirect,
       )?.location,
-    ).toBe("http://x/staff/zh-CN");
+    ).toBe("http://x/admin/zh-CN");
   });
 
   it("leaves a path that names the locale exactly alone", () => {
-    const route = resolveLocaleRoute(request("http://x/staff/th/courses"), config);
+    const route = resolveLocaleRoute(request("http://x/admin/th/courses"), config);
     expect(route).toEqual({
       locale: "th",
       source: "path",
@@ -94,7 +94,7 @@ describe("resolveLocaleRoute", () => {
       ignored: false,
       redirect: undefined,
     });
-    expect(resolveLocaleRoute(request("http://x/staff/zh-CN"), config)).toMatchObject({
+    expect(resolveLocaleRoute(request("http://x/admin/zh-CN"), config)).toMatchObject({
       locale: "zh-CN",
       pathname: "/",
       redirect: undefined,
@@ -102,10 +102,10 @@ describe("resolveLocaleRoute", () => {
   });
 
   it("fixes the case of a locale segment with a cacheable 308", () => {
-    const route = resolveLocaleRoute(request("http://x/staff/TH/courses?x=1"), config);
+    const route = resolveLocaleRoute(request("http://x/admin/TH/courses?x=1"), config);
     expect(summary(route.redirect)).toEqual({
       status: 308,
-      location: "http://x/staff/th/courses?x=1",
+      location: "http://x/admin/th/courses?x=1",
       cache: null,
       vary: null,
     });
@@ -117,20 +117,20 @@ describe("resolveLocaleRoute", () => {
   });
 
   it("moves a page in another locale to the preferred one, and swaps its segment", () => {
-    const route = resolveLocaleRoute(request("http://x/staff/en/courses"), {
+    const route = resolveLocaleRoute(request("http://x/admin/en/courses"), {
       ...config,
       preferred: "th",
     });
     expect(route.source).toBe("preferred");
     expect(summary(route.redirect)).toMatchObject({
       status: 307,
-      location: "http://x/staff/th/courses",
+      location: "http://x/admin/th/courses",
       cache: "no-store",
     });
   });
 
   it("never redirects ignored paths, paths outside the base, or what is not GET or HEAD", () => {
-    for (const path of ["/staff/api", "/staff/api/users", "/staff/favicon.ico", "/other/page"]) {
+    for (const path of ["/admin/api", "/admin/api/users", "/admin/favicon.ico", "/other/page"]) {
       const route = resolveLocaleRoute(request(`http://x${path}`), config);
       expect({ path, ignored: route.ignored, redirect: route.redirect }).toEqual({
         path,
@@ -139,17 +139,17 @@ describe("resolveLocaleRoute", () => {
       });
     }
     // `/apis` is not under `/api`.
-    expect(resolveLocaleRoute(request("http://x/staff/apis"), config).redirect).toBeDefined();
-    expect(resolveLocaleRoute(request("http://x/staff/page", {}, "POST"), config)).toMatchObject({
+    expect(resolveLocaleRoute(request("http://x/admin/apis"), config).redirect).toBeDefined();
+    expect(resolveLocaleRoute(request("http://x/admin/page", {}, "POST"), config)).toMatchObject({
       ignored: false,
       redirect: undefined,
     });
     expect(
-      resolveLocaleRoute(request("http://x/staff/page", {}, "HEAD"), config).redirect,
+      resolveLocaleRoute(request("http://x/admin/page", {}, "HEAD"), config).redirect,
     ).toBeDefined();
     const byTest = { ...config, ignoredPaths: (path: string) => path.endsWith(".xml") };
-    expect(resolveLocaleRoute(request("http://x/staff/sitemap.xml"), byTest).ignored).toBe(true);
-    expect(resolveLocaleRoute(request("http://x/staff/sitemap"), byTest).ignored).toBe(false);
+    expect(resolveLocaleRoute(request("http://x/admin/sitemap.xml"), byTest).ignored).toBe(true);
+    expect(resolveLocaleRoute(request("http://x/admin/sitemap"), byTest).ignored).toBe(false);
   });
 
   it("follows trailingSlash, collapses repeated slashes and stays on the request's origin", () => {
@@ -157,10 +157,10 @@ describe("resolveLocaleRoute", () => {
       resolveLocaleRoute(request(url), { ...config, trailingSlash }).redirect?.headers.get(
         "Location",
       );
-    expect(location("http://x/staff/courses/", false)).toBe("http://x/staff/en/courses");
-    expect(location("http://x/staff/courses", true)).toBe("http://x/staff/en/courses/");
-    expect(location("http://x/staff", true)).toBe("http://x/staff/en/");
-    expect(location("http://x/staff//evil.com/x", false)).toBe("http://x/staff/en/evil.com/x");
+    expect(location("http://x/admin/courses/", false)).toBe("http://x/admin/en/courses");
+    expect(location("http://x/admin/courses", true)).toBe("http://x/admin/en/courses/");
+    expect(location("http://x/admin", true)).toBe("http://x/admin/en/");
+    expect(location("http://x/admin//evil.com/x", false)).toBe("http://x/admin/en/evil.com/x");
     expect(location("http://x//evil.com", false)).toBeUndefined();
     expect(
       resolveLocaleRoute(request("http://x//evil.com"), {
@@ -171,7 +171,7 @@ describe("resolveLocaleRoute", () => {
   });
 
   const vary = (extra: object) =>
-    resolveLocaleRoute(request("http://x/staff/a"), {
+    resolveLocaleRoute(request("http://x/admin/a"), {
       ...config,
       ...extra,
     }).redirect?.headers.get("Vary");
@@ -261,24 +261,24 @@ const run = (middleware: ReturnType<typeof localeMiddleware>, incoming: Request)
 describe("TanStack Start localeMiddleware routing", () => {
   it("throws the redirect, which Start sends, for a page that names no locale", async () => {
     const middleware = localeMiddleware(i18n, {
-      basePath: "/staff",
+      basePath: "/admin",
       redirect: true,
       ignoredPaths: ["/api"],
     });
     const thrown: unknown = await run(
       middleware,
-      request("http://x/staff/courses", { cookie: "locale=th" }),
+      request("http://x/admin/courses", { cookie: "locale=th" }),
     ).catch((error: unknown) => error);
     expect(thrown).toBeInstanceOf(Response);
     expect(summary(thrown instanceof Response ? thrown : undefined)).toMatchObject({
       status: 307,
-      location: "http://x/staff/th/courses",
+      location: "http://x/admin/th/courses",
       cache: "no-store",
     });
-    expect(await run(middleware, request("http://x/staff/th/courses"))).toMatchObject({
+    expect(await run(middleware, request("http://x/admin/th/courses"))).toMatchObject({
       locale: "th",
     });
-    expect((await run(middleware, request("http://x/staff/api/x"))).locale).toBe("en");
+    expect((await run(middleware, request("http://x/admin/api/x"))).locale).toBe("en");
   });
 
   it("never redirects a server function call, which runs in its page's locale", async () => {
@@ -293,8 +293,8 @@ describe("TanStack Start localeMiddleware routing", () => {
   });
 
   it("reads the path after basePath and takes an async preferred locale", async () => {
-    const underBase = localeMiddleware(i18n, { basePath: "/staff" });
-    expect((await run(underBase, request("http://x/staff/th/a"))).locale).toBe("th");
+    const underBase = localeMiddleware(i18n, { basePath: "/admin" });
+    expect((await run(underBase, request("http://x/admin/th/a"))).locale).toBe("th");
     const preferred = localeMiddleware(i18n, { preferred: () => Promise.resolve("th") });
     const result = await run(preferred, request("http://x/en/a"));
     expect(result.locale).toBe("th");

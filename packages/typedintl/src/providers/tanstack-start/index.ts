@@ -96,7 +96,7 @@ const withVary = async (response: Response, extra: readonly string[]): Promise<R
  * code is imported on first request, so the module is safe in the isomorphic `start.ts`.
  *
  * With `redirect`, a page request whose path does not name its locale is answered with a redirect
- * to the URL that does (`/staff/courses` → `/staff/th/courses`), except server function calls and
+ * to the URL that does (`/admin/courses` → `/admin/th/courses`), except server function calls and
  * `ignoredPaths`; see `LocaleRoutingOptions` of `@typedintl/core/server`.
  *
  * @param i18n - The `defineI18n()` result.
