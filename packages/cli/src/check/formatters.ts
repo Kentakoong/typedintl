@@ -214,7 +214,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "orphan-language-file":
     "A language file of another locale checks itself against its namespace (satisfies TranslationOf) but the namespace has no main-language file: nothing loads or checks its words.",
   "duplicate-key":
-    "A catalog defines the same key twice (a dotted key next to the nested one, or two files for one namespace); one message is lost.",
+    "A catalog defines the same key twice (a dotted key next to the nested one, or two files for one namespace); one message is lost. Also a namespace's key that lies where a deeper namespace is (payment in checkout beside checkout.payment), whose words export and import cannot tell apart.",
   "icu-syntax": "A message is not valid ICU MessageFormat.",
   "icu-parity": "A translation's placeholders or tags differ from the default locale.",
   "plural-completeness": "A plural message lacks CLDR categories the locale uses.",

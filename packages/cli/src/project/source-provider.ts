@@ -135,7 +135,10 @@ export function createMemorySourceProvider(
       const norm = normalizePosixPath(filePath);
       const content = files.get(norm);
       if (content === undefined) {
-        return Promise.reject(new Error(`Virtual file not found: ${filePath}`));
+        const missing = Object.assign(new Error(`Virtual file not found: ${filePath}`), {
+          code: "ENOENT",
+        });
+        return Promise.reject(missing);
       }
       return Promise.resolve(content);
     },
@@ -276,6 +279,16 @@ function pruneMatchers(ignore: readonly string[]): readonly RegExp[] {
 
 const isInside = (parent: string, child: string): boolean =>
   child === parent || child.startsWith(`${parent}${path.sep}`);
+
+/**
+ * Whether a failed {@link SourceProvider.readFile} means the file does not exist (`ENOENT`). Any
+ * other failure (no permission, a directory) means it is there and could not be read: never take
+ * it for missing, or a write would replace it.
+ *
+ * @param error - What `readFile` rejected with.
+ * @returns `true` only for a missing file.
+ */
+export const isMissingFile = (error: unknown): boolean => errorCode(error) === "ENOENT";
 
 function errorCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && typeof error.code === "string"

@@ -11,7 +11,13 @@ describe("@typedintl/cli security hardening", () => {
       "common.greeting": "Hello",
     });
 
-    expect(res).toEqual({ common: { greeting: "Hello" } });
+    // `constructor` and `prototype` are keys like any other: own properties, no pollution.
+    expect(res).toEqual({
+      constructor: { prototype: { polluted2: "yes" } },
+      prototype: { polluted3: "yes" },
+      common: { greeting: "Hello" },
+    });
+    expect(Object.hasOwn(res, "constructor")).toBe(true);
     expect(Reflect.get({}, "polluted")).toBeUndefined();
     expect(Reflect.get({}, "polluted2")).toBeUndefined();
     expect(Reflect.get({}, "polluted3")).toBeUndefined();
@@ -20,8 +26,12 @@ describe("@typedintl/cli security hardening", () => {
       '{"__proto__":{"polluted":"yes"},"constructor":{"prototype":{"polluted2":"yes"}},"ok":"fine"}',
       "json",
     );
-    expect(importedJson.messages).toEqual({ ok: "fine" });
+    expect(importedJson.messages).toEqual({
+      constructor: { prototype: { polluted2: "yes" } },
+      ok: "fine",
+    });
     expect(Reflect.get({}, "polluted")).toBeUndefined();
+    expect(Reflect.get({}, "polluted2")).toBeUndefined();
   });
 
   it("disables external entity / DTD expansion (XXE) in XLIFF import while keeping XML roundtrip", () => {

@@ -85,7 +85,7 @@ typedintl migrate --from i18next --in public/locales --out src/locales --dry-run
 typedintl migrate --to namespaces --workspace --dry-run
 ```
 
-`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and context keys to ICU. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
+`--from i18next`, `--from next-intl` and `--from json` write one namespace module per file in one run, even in a fresh project: `defineMessages` for the default locale, `satisfies TranslationOf<typeof ns>` for the others. They convert plurals, ordinals and `_male`/`_female` context keys to ICU. A whole-locale file (`en.json`) becomes one namespace per top-level object. `migrate` prints the `catalogs` pattern and the `"#locales/*"` import to set. A language file that exists is left as it is (`--force` overwrites it). `--to icu` writes ICU JSON instead. `--dry-run` previews the result. See [Migrating](https://github.com/Kentakoong/typedintl/wiki/Migrating-to-typedintl).
 
 typedintl loads catalogs from TypeScript or JavaScript modules only. `check` reports each JSON catalog (a JSON file named for a locale where the `catalogs` globs look) with the command that converts it, and the build plugins fail on one. Other JSON, such as `tsconfig.json` or fixtures, is not a catalog. Once the language files are written and `check` passes, delete the JSON files.
 
@@ -110,7 +110,7 @@ typedintl import --format po --in fr.po --locale fr
 
 `export` reads the locale's namespace modules, every key below its namespace (`checkout.title`), with the default locale as the source. A locale with no files yet exports the source keys, untranslated. A value it cannot read without running the module, such as a spread of an import, is left out with a warning.
 
-`import` merges each namespace's words into its language file of that locale, key by key: it replaces the string literals of the keys that changed and adds the missing keys. Keys the file holds and the import lacks stay, and so do comments, quotes and formatting. It refuses, and writes nothing, when a changed key is not a literal or the file does not parse. A new file goes where the `catalogs` pattern puts it. `--in` and `--out` take one language file or a JSON file instead.
+`import` merges each namespace's words into its language file of that locale, key by key: it replaces the string literals of the keys that changed and adds the missing keys. Keys the file holds and the import lacks stay, and so do comments, quotes and formatting. The words take the default locale's shape, so lists stay lists and flat JSON keys nest where the default locale nests them. In another locale, keys the default locale lacks are left out with a warning. It refuses, and writes nothing, when a changed key is not a literal, a file does not parse or cannot be read, or a file cannot be written there. A new file goes where the `catalogs` pattern puts it. `--in` and `--out` take one language file or a JSON file instead.
 
 ## Build plugins
 
@@ -363,7 +363,7 @@ A rule that throws is reported once, at the first message it threw on, with its 
 - `language-file-import`: A source file imports a language file by its path (./locales/en/checkout, @acme/ui/locales/en/button) instead of the namespace's name (#locales/checkout, @acme/ui/locales/button).
 - `language-file-form`: A language file departs from its role's form: the main language default-exports defineMessages({ ... }) with no check (and no options but a literal { bundled: true }), every other one default-exports plain words with satisfies TranslationOf<typeof ns> against its own namespace, imported as a type; or a default-locale catalog module mentions defineMessages but is not read as a namespace.
 - `orphan-language-file`: A language file of another locale checks itself against its namespace (satisfies TranslationOf) but the namespace has no main-language file: nothing loads or checks its words.
-- `duplicate-key`: A catalog defines the same key twice (a dotted key next to the nested one, or two files for one namespace); one message is lost.
+- `duplicate-key`: A catalog defines the same key twice (a dotted key next to the nested one, or two files for one namespace); one message is lost. Also a namespace's key that lies where a deeper namespace is (payment in checkout beside checkout.payment), whose words export and import cannot tell apart.
 - `icu-syntax`: A message is not valid ICU MessageFormat.
 - `icu-parity`: A translation's placeholders or tags differ from the default locale.
 - `plural-completeness`: A plural message lacks CLDR categories the locale uses.
@@ -438,7 +438,7 @@ See [CI](https://github.com/Kentakoong/typedintl/wiki/CI) for a full workflow.
 
 The package exports the functions behind each command, such as `checkProject`, `checkWorkspace` and `compileProject`. The binary and the plugins are the supported interface. See [Programmatic use](https://github.com/Kentakoong/typedintl/wiki/CLI-Reference#programmatic-use).
 
-`loadCatalogs` reads a project's catalogs, or every package's in a workspace, as one message per key and locale, and `readIcu` reads an ICU message's AST, arguments, tags and visible text. Use them for your own reports and scripts:
+`loadCatalogs` reads a project's catalogs, or every package's in a workspace, as one message per key and locale, and `readIcu` reads an ICU message's arguments, params, tags and visible text. Use them for your own reports and scripts:
 
 ```ts
 import { loadCatalogs, readIcu } from "@typedintl/cli";

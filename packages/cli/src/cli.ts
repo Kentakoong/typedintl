@@ -1306,9 +1306,21 @@ function reportWritten(
     readonly files: readonly string[];
     readonly placed: number;
     readonly unplaced: readonly string[];
+    readonly extra: readonly string[];
+    readonly partial: readonly string[];
   },
 ): number {
   for (const file of written.files) ctx.io.stdout(`-> ${shown(file)}`);
+  if (written.extra.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${written.extra.length} keys are not in the default locale (${sample(written.extra)}): they were not written, as its language files define the keys. Add them there first.`,
+    );
+  }
+  if (written.partial.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${written.partial.length} lists are translated only in part, and their language file holds no items to fill the rest (${sample(written.partial)}): they were not written. Translate every item.`,
+    );
+  }
   if (written.placed === 0) {
     return ctx.fail(
       written.unplaced.length > 0

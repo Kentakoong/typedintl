@@ -421,6 +421,18 @@ function evalAstExpression(expr: Expression, env: EvalEnv): ParsedValueNode | un
   return undefined;
 }
 
+/** The local name `export { x as default }` (no `from`) default-exports, if the statement does. */
+function defaultSpecifier(
+  stmt: Extract<Statement, { type: "ExportNamedDeclaration" }>,
+): string | undefined {
+  if (stmt.source !== null) return undefined;
+  for (const spec of stmt.specifiers) {
+    const exported = spec.exported.type === "Identifier" ? spec.exported.name : spec.exported.value;
+    if (exported === "default" && spec.local.type === "Identifier") return spec.local.name;
+  }
+  return undefined;
+}
+
 function isExpressionDeclaration(decl: unknown): decl is Expression {
   if (!isObj(decl) || typeof decl["type"] !== "string") return false;
   return (
@@ -501,6 +513,7 @@ export function parseModuleCatalog(
   const program = parseProgram(filePath, source, starts);
   const vars = new Map<string, Expression>();
   let defaultExpr: Expression | undefined;
+  let defaultName: string | undefined;
   let firstExportedObj: Expression | undefined;
 
   for (const stmt of program.body) {
@@ -508,15 +521,17 @@ export function parseModuleCatalog(
       collectDeclarations(stmt.declarations, vars);
     } else if (stmt.type === "ExportDefaultDeclaration") {
       if (isExpressionDeclaration(stmt.declaration)) defaultExpr = stmt.declaration;
-    } else if (
-      stmt.type === "ExportNamedDeclaration" &&
-      stmt.declaration?.type === "VariableDeclaration"
-    ) {
-      firstExportedObj ??= collectDeclarations(stmt.declaration.declarations, vars);
+    } else if (stmt.type === "ExportNamedDeclaration") {
+      if (stmt.declaration?.type === "VariableDeclaration") {
+        firstExportedObj ??= collectDeclarations(stmt.declaration.declarations, vars);
+      }
+      defaultName ??= defaultSpecifier(stmt);
     }
   }
 
-  const target = defaultExpr ?? firstExportedObj;
+  // `export { words as default }` default-exports `words`, wherever it is declared.
+  const named = defaultName === undefined ? undefined : vars.get(defaultName);
+  const target = defaultExpr ?? (defaultName === undefined ? firstExportedObj : named);
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
   const env: EvalEnv = { vars, starts, unresolved, memo: new Map(), budget: nodeBudget(source) };
   return target ? (evalAstExpression(target, env) ?? empty) : empty;
@@ -1204,8 +1219,102 @@ async function mergeCatalogFiles(
   };
   const merges = await Promise.all(listed.map((it) => loadFile(it.file, it.locale, it.namespace)));
   for (const merge of merges) merge();
+  reportNamespaceOverlaps(listed, acc);
   // Merge order decides which value wins; a locale's files stay in path order for reports.
   for (const catalog of acc.map.values()) catalog.files.sort();
+}
+
+/** Namespaces by the path of each of their ancestors (`checkout` for `checkout.payment`). */
+function ancestorsOf(namespaces: Iterable<string>): Map<string, string> {
+  const ancestors = new Map<string, string>();
+  for (const namespace of namespaces) {
+    const segments = namespace.split(".");
+    for (let at = 1; at < segments.length; at++) {
+      const path = segments.slice(0, at).join(".");
+      if (!ancestors.has(path)) ancestors.set(path, namespace);
+    }
+  }
+  return ancestors;
+}
+
+/** The namespaces of each locale of `listed`, each with its first file. */
+function namespacesByLocale(
+  listed: readonly ListedCatalogFile[],
+): Map<string, Map<string, string>> {
+  const byLocale = new Map<string, Map<string, string>>();
+  for (const it of listed) {
+    const namespaces = byLocale.get(it.locale) ?? new Map<string, string>();
+    if (!namespaces.has(it.namespace)) namespaces.set(it.namespace, it.file);
+    byLocale.set(it.locale, namespaces);
+  }
+  return byLocale;
+}
+
+/** Whether some namespace of `namespaces` is below another. */
+function hasNested(namespaces: ReadonlyMap<string, string>): boolean {
+  if (namespaces.has("")) return namespaces.size > 1;
+  return [...namespaces.keys()].some((namespace) =>
+    namespace
+      .split(".")
+      .some((_, at, segments) => at > 0 && namespaces.has(segments.slice(0, at).join("."))),
+  );
+}
+
+/**
+ * The namespace the key `key` of the namespace `own` lies in or leads to (a deeper one of
+ * `namespaces`), if any.
+ */
+function overlappedNamespace(
+  key: string,
+  own: string,
+  namespaces: ReadonlyMap<string, string>,
+  ancestors: ReadonlyMap<string, string>,
+): string | undefined {
+  const segments = key.split(".");
+  for (let at = own === "" ? 0 : own.split(".").length; at < segments.length; at++) {
+    const path = segments.slice(0, at + 1).join(".");
+    if (path !== own && namespaces.has(path)) return path;
+  }
+  return ancestors.get(key);
+}
+
+/**
+ * Keys of `listed` that lie where a deeper namespace of their locale is, or a message on its way
+ * (`payment.title` of `checkout` beside `checkout.payment`), as duplicates with their `namespace`:
+ * one per file and namespace.
+ */
+function reportNamespaceOverlaps(
+  listed: readonly ListedCatalogFile[],
+  acc: CatalogAccumulator,
+): void {
+  const namespaceOf = new Map(listed.map((it) => [it.file, it.namespace]));
+  for (const [locale, namespaces] of namespacesByLocale(listed)) {
+    const catalog = acc.map.get(locale);
+    // No namespace below another: nothing can overlap.
+    if (catalog === undefined || !hasNested(namespaces)) continue;
+    const ancestors = ancestorsOf([...namespaces.keys()].filter((namespace) => namespace !== ""));
+    const reported = new Set<string>();
+    for (const [key, leaf] of catalog.leaves) {
+      const own = namespaceOf.get(leaf.file);
+      const namespace =
+        own === undefined ? undefined : overlappedNamespace(key, own, namespaces, ancestors);
+      const file = namespace === undefined ? undefined : namespaces.get(namespace);
+      const id = `${leaf.file}\0${namespace ?? ""}`;
+      if (namespace === undefined || file === undefined || file === leaf.file || reported.has(id)) {
+        continue;
+      }
+      reported.add(id);
+      acc.duplicates.push({
+        locale,
+        key,
+        file: leaf.file,
+        line: leaf.line,
+        column: leaf.column,
+        previous: { file, line: 1, column: 1 },
+        namespace,
+      });
+    }
+  }
 }
 
 /** The catalogs {@link loadCatalogs} built, by the map it returned: {@link loadMoreCatalogs} extends them. */

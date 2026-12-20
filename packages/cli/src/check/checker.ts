@@ -1140,6 +1140,17 @@ const formatPosition = (at: CatalogPosition): string => `${at.file}:${at.line}:$
 function reportDuplicateKeys(emit: Emit, duplicates: readonly CatalogDuplicateKey[]): void {
   for (const duplicate of duplicates) {
     const { key, locale, previous } = duplicate;
+    if (duplicate.namespace !== undefined) {
+      emit("duplicate-key", "error", {
+        locale,
+        key,
+        file: duplicate.file,
+        line: duplicate.line,
+        column: duplicate.column,
+        message: `"${key}" in locale "${locale}" lies where the namespace "${duplicate.namespace}" (${previous.file}) is: export and import cannot tell their words apart. Rename the key, or move it into that namespace.`,
+      });
+      continue;
+    }
     emit("duplicate-key", "error", {
       locale,
       key,
