@@ -290,11 +290,14 @@ function renderKey(
   const prepared = prepare(env, key, params, context);
   if (prepared === undefined) return undefined;
   const { values, unknown } = prepared;
-  const text =
-    unknown.size === 0
-      ? translate(env, key, values)
-      : unprinted(env, key, values, probeSets(env, unknown));
-  return text === undefined ? undefined : { text, values };
+  if (unknown.size === 0) return { text: translate(env, key, values), values };
+  const text = unprinted(env, key, values, probeSets(env, unknown));
+  if (text === undefined) return undefined;
+  // The probes reported nothing: the render that is kept reports as a known problem's does (a
+  // message served from the fallback locale reports its miss), and gives the same text.
+  const shown = { ...values };
+  for (const name of unknown.keys()) delete shown[name];
+  return { text: translate(env, key, shown), values };
 }
 
 /** A message's text and the values it rendered with. */

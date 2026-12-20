@@ -244,6 +244,28 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     },
   );
 
+  it("refuses a nest after a blind line, on a stack where the child cannot prove it", () => {
+    const deep = `${"[".repeat(100_000)}${"]".repeat(100_000)}`;
+    const tail = '`;\nexport default { a: "x" };\n';
+    // A template value closes on a line the gate cannot read, so the next line is template text:
+    // a quote, a comment opener or a backtick there is not code, and may hide the nest.
+    const heads: readonly string[] = [
+      "const t = `${ 1 / 2 }\n' ` + ",
+      'const t = `${ 1 / 2 }\n" ` + ',
+      "const t = `${ 1 / 2 }\n/* ` + ",
+      "const t = `${ 1 / 2 }\n` + ",
+      "const t = `${ { a: 1 / 2 } }\n' ` + ",
+      "const t = `${ `${ 1 / 2 }` }\n' ` + ",
+    ];
+    for (const head of heads) {
+      const source = `${head}${deep} + \` '\n\` + \`}${tail}`;
+      expect(isSureToParse(source, false, true)).toBe(false);
+      // The gate refuses it; were it sure, the parse in this process would crash it.
+      const parsed = parseCatalogModule("en.ts", source, undefined, () => false);
+      expect(parsed.errors.length).toBeGreaterThan(0);
+    }
+  });
+
   it("names why a parse in a child failed", () => {
     const crash = parseCatalogModule("en.ts", words(bang));
     // macOS's crash reporter can hold a crashed child for a minute; the child is then stopped as
