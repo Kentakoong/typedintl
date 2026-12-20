@@ -224,22 +224,47 @@ describe("withoutLocale and withLocale", () => {
     }
   });
 
-  it("withLocale.unsafe leaves an outside link as it is, and withLocale stays a path", () => {
-    for (const href of [
-      "https://x.test/c",
-      "HTTP://x.test/th/c?a#b",
-      "mailto:a@x.test",
-      "tel:+6621234567",
-    ]) {
-      expect(routes.withLocale.unsafe(href, "th")).toBe(href);
-    }
-    // Script schemes, and a scheme spelled with a tab, are paths, never links.
-    expect(routes.withLocale.unsafe("javascript:alert(1)", "th")).toBe("/th/javascript:alert(1)");
-    expect(routes.withLocale.unsafe("java\tscript:alert(1)", "th").startsWith("/th/")).toBe(true);
-    expect(routes.withLocale.unsafe("data:text/html,x", "th").startsWith("/th/")).toBe(true);
-    expect(routes.withLocale.unsafe("//evil.test/x", "th")).toBe("/th/evil.test/x");
+  const outside = [
+    "https://x.test/c",
+    "HTTP://x.test/th/c?a#b",
+    "mailto:a@x.test",
+    "tel:+6621234567",
+  ];
+  const hostile = [
+    ...outside,
+    "javascript:alert(1)",
+    "java\tscript:alert(1)",
+    "data:text/html,x",
+    "//evil.test/x",
+    "///evil.test",
+    "/\\evil.test",
+    "\\\\evil.test",
+    " https://evil.test",
+    "ht\ttps://evil.test",
+    "\nhttps://evil.test",
+  ];
+
+  it("withLocale and withLocale.unsafe return a same-site path for every input", () => {
     const build: (path: string, locale: "th") => string = routes.withLocale;
-    expect(build("https://x.test/c", "th").startsWith("/th/")).toBe(true);
+    for (const input of hostile) {
+      for (const out of [routes.withLocale.unsafe(input, "th"), build(input, "th")]) {
+        expect({ input, out, path: out.startsWith("/th/") && !out.startsWith("//") }).toEqual({
+          input,
+          out,
+          path: true,
+        });
+      }
+    }
+  });
+
+  it("localizeHref leaves an outside link as it is, and localizes any other href", () => {
+    for (const href of outside) expect(routes.localizeHref(href, "th")).toBe(href);
+    // Script schemes, a scheme spelled with a control character and `//host` are paths.
+    for (const input of hostile.filter((href) => !outside.includes(href))) {
+      expect(routes.localizeHref(input, "th")).toBe(routes.withLocale.unsafe(input, "th"));
+    }
+    expect(routes.localizeHref("/courses?x=1", "th")).toBe("/th/courses?x=1");
+    expect(routes.localizeHref("#top", "th")).toBe("#top");
   });
 
   it("keeps an empty href, and a query or hash alone, as they are", () => {

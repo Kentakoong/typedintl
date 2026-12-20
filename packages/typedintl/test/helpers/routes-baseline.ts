@@ -252,15 +252,6 @@ export function defineLocalizedRoutes<TLocale extends string>(
   };
 
   const unsafe = (pathname: string, locale: TLocale, params?: RouteParamValues): string => {
-    // An outside link, spelled with its scheme first (no control character in it), stays as it is.
-    const scheme = /^([a-z]+):/iu.exec(pathname)?.[1]?.toLowerCase();
-    if (
-      scheme === "mailto" ||
-      scheme === "tel" ||
-      (/^https?$/u.test(scheme ?? "") && pathname.slice(scheme?.length).startsWith("://"))
-    ) {
-      return pathname;
-    }
     const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
     if (head.startsWith("#") || head.startsWith("?")) return encodeSuffix(head);
     const { suffix, stripped, found } = resolve(pathname);
@@ -306,6 +297,13 @@ export function defineLocalizedRoutes<TLocale extends string>(
     defaultLocale,
     prefixMode,
     withLocale: { unsafe },
+    localizeHref: (href: string, locale: TLocale, params?: RouteParamValues): string => {
+      // An outside link, spelled with its scheme first (no control character in it), stays as it is.
+      const scheme = /^([a-z]+):/iu.exec(href)?.[1]?.toLowerCase();
+      const web =
+        (scheme === "http" || scheme === "https") && href.slice(scheme.length).startsWith("://");
+      return web || scheme === "mailto" || scheme === "tel" ? href : unsafe(href, locale, params);
+    },
     withoutLocale: (pathname: string): string => {
       const head = pathname.replaceAll(CONTROL_CHARS_RE, "").trimStart();
       if (head === "" || head.startsWith("?") || head.startsWith("#")) return head;

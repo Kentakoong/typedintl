@@ -435,7 +435,13 @@ export function defineI18nWith<
   ) {
     Object.assign(intlOptions, { strictParams: options.strictParams });
   }
-  const intl: ErasedIntl = (setup.create ?? createIntlWith)(intlOptions, intlOptions.syntax);
+  // `ready()` sets `switching`, so it is told of each switch asked for while it starts.
+  const switches: { switching?: (locale: string) => void } = {};
+  const intl: ErasedIntl = (setup.create ?? createIntlWith)(
+    intlOptions,
+    intlOptions.syntax,
+    switches,
+  );
   const isLocale = (value: unknown): value is string =>
     typeof value === "string" && locales.includes(value);
   const { forLocale, preload } = createPinning({ intl, isLocale, loaded, defaultLocale, binding });
@@ -446,6 +452,7 @@ export function defineI18nWith<
       getLocale: intl.getLocale,
       setLocale: (locale) => intl.setLocale(locale),
       subscribe: intl.subscribe,
+      switches,
     },
     options.persist,
     options.onLoadError,

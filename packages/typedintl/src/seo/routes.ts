@@ -114,15 +114,14 @@ export interface UnsafeLocalize<TLocale extends string = string> {
    * Localize any pathname, unchecked against the route table. Use for concrete paths (e.g. the
    * current `usePathname()`) or routes built at runtime.
    *
-   * An outside link, one that starts with `http://`, `https://`, `mailto:` or `tel:`, is returned as
-   * it is, so a link list needs no guard for them; any other scheme (`javascript:`) is read as a
-   * path. The typed `withLocale` always returns a path.
+   * Always a path on this site, whatever the input (an absolute URL or `//host` is read as a
+   * path), so it is safe to redirect to. For a link that may point elsewhere, use `localizeHref`.
    *
-   * @param pathname - Canonical, localized or concrete pathname, or an outside link.
+   * @param pathname - Canonical, localized or concrete pathname.
    * @param locale - Target locale.
    * @param params - Values for dynamic segments. Without them, a pathname that matches no route is
    * used as written: a request path like `/a/:x` or `/a/[x]` is a path, not a template.
-   * @returns The localized pathname, percent-encoded (see {@link LocalizeFn}), or the outside link.
+   * @returns The localized pathname, percent-encoded (see {@link LocalizeFn}).
    * @throws {Error} When `params` is given and a dynamic segment has no value.
    */
   // Method syntax keeps `LocalizedRoutes<"en" | "fr">` assignable to `LocalizedRouteHelpers<string>`.
@@ -179,6 +178,24 @@ export interface LocalizedRouteHelpers<TLocale extends string = string> {
   readonly withLocale: UnsafeLocalize<TLocale>;
   /** Alias of `withLocale`. */
   readonly build: UnsafeLocalize<TLocale>;
+  /**
+   * An href for a link: an outside link, one that starts with `http://`, `https://`, `mailto:` or
+   * `tel:` as given, is returned as it is; any other href is localized as `withLocale.unsafe`
+   * does (a script scheme such as `javascript:`, or `//host`, becomes a path). For a link list
+   * that mixes the site's pages and other sites. Its output can be another site, so never
+   * redirect to it with a visitor's input: use `withLocale.unsafe` for that.
+   *
+   * @param href - A pathname, or an outside link.
+   * @param locale - Target locale.
+   * @param params - Values for dynamic segments, as `withLocale.unsafe` takes them.
+   * @returns The outside link, or the localized pathname.
+   * @example
+   * ```ts
+   * routes.localizeHref("https://docs.example.com", "th"); // "https://docs.example.com"
+   * routes.localizeHref("/courses", "th"); // "/th/courses"
+   * ```
+   */
+  localizeHref(this: void, href: string, locale: TLocale, params?: RouteParamValues): string;
   /**
    * Convert a localized pathname back to its canonical form, keeping any `?query` or `#hash`.
    * Pathnames compare decoded, so a percent-encoded `usePathname()` resolves like the raw one. An
@@ -710,7 +727,7 @@ function withLocale<TLocale extends string>(
  * path here.
  */
 const HTTP_URL_RE = /^https?:\/\//iu;
-/** An outside link `withLocale.unsafe` leaves as it is: `http(s)://`, `mailto:` or `tel:`, as given. */
+/** An outside link `localizeHref` leaves as it is: `http(s)://`, `mailto:` or `tel:`, as given. */
 const OUTSIDE_LINK_RE = /^(?:https?:\/\/|mailto:|tel:)/iu;
 
 function withoutLocale<TLocale extends string>(
@@ -823,10 +840,10 @@ export function defineLocalizedRoutes<
   const context = buildContext({ locales, defaultLocale, prefixMode, trailingSlash }, routeEntries);
 
   const unsafe = (pathname: string, locale: TLocale, params?: RouteParamValues): string =>
-    OUTSIDE_LINK_RE.test(pathname) ? pathname : withLocale(context, pathname, locale, params);
+    withLocale(context, pathname, locale, params);
   const build: LocalizeFn<TLocale, RouteKey<TPathnames>> = Object.assign(
     (pathname: string, locale: TLocale, params?: RouteParamValues) =>
-      withLocale(context, pathname, locale, params),
+      unsafe(pathname, locale, params),
     { unsafe },
   );
 
@@ -838,6 +855,8 @@ export function defineLocalizedRoutes<
     pathnames,
     withLocale: build,
     withoutLocale: (pathname) => withoutLocale(context, pathname),
+    localizeHref: (href, locale, params) =>
+      OUTSIDE_LINK_RE.test(href) ? href : unsafe(href, locale, params),
     build,
     match: (pathname) => matchRoute(context, pathname),
     getAvailableLocales: (pathname) => getAvailableLocales(context, pathname),

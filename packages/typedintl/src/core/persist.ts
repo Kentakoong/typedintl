@@ -71,6 +71,8 @@ export interface ReadyTarget {
   readonly getLocale: () => string;
   readonly setLocale: (locale: string) => Promise<void>;
   readonly subscribe: (listener: (locale: string) => void) => () => void;
+  /** Where to put the listener told the locale of each switch as it is asked for. */
+  readonly switches: { switching?: (locale: string) => void };
 }
 
 const browserLanguages = (): readonly string[] =>
@@ -194,17 +196,20 @@ export function createReady(
   /**
    * While `ready()` activates its first locale: what the loads announce meanwhile (the locale still
    * active) is no change to store. The first locale is stored once active, unless `initial: false`;
-   * a locale the user picks meanwhile (neither the one active before nor the first) is stored once
-   * the load settles, even when it fails.
+   * the last switch asked for meanwhile (a user's pick of a configured locale) is stored once the
+   * load settles, even when it fails, if it is then the active locale.
    */
   let quiet = false;
-  let before: string | undefined;
+  /** `ready()`'s own switch is being asked for: no pick. */
+  let own = false;
   let picked: string | undefined;
+  target.switches.switching = (locale) => {
+    if (quiet && !own && target.locales.includes(locale)) picked = locale;
+  };
   const sync = (locale: string): void => {
     if (locale === synced) return;
     synced = locale;
     if (!quiet) store?.write(locale);
-    else if (locale !== before && locale !== initial) picked = locale;
     document.documentElement.lang = locale;
   };
   let initial: string | undefined;
@@ -223,10 +228,12 @@ export function createReady(
       target.subscribe(sync);
     }
     quiet = true;
-    before = target.getLocale();
     picked = undefined;
     try {
-      await target.setLocale(initial);
+      own = true;
+      const switched = target.setLocale(initial);
+      own = false;
+      await switched;
       quiet = typeof persist === "object" && persist.initial === false;
       synced = undefined;
       sync(target.getLocale());
@@ -236,8 +243,10 @@ export function createReady(
       document.documentElement.lang = target.getLocale();
       started = undefined;
     } finally {
+      own = false;
       quiet = false;
-      if (picked !== undefined) store?.write(picked);
+      // Only a pick that became the locale: not one whose load failed or that a later switch left.
+      if (picked !== undefined && picked === target.getLocale()) store?.write(picked);
     }
   };
   return () => {

@@ -916,6 +916,8 @@ interface LocaleSwitchDeps {
   readonly mounted: ReturnType<typeof createMounted>;
   readonly options: NamespaceRuntimeOptions;
   readonly isKnown: (locale: string) => boolean;
+  /** Its `switching`, read at each switch, is told the locale asked for (the base is not told). */
+  readonly asked: { readonly switching?: ((locale: string) => void) | undefined } | undefined;
 }
 
 /** An instance's locale switch: `setLocale`, and `prepare`, which starts its loads alone. */
@@ -942,6 +944,7 @@ function createLocaleSwitch({
   mounted,
   options,
   isKnown,
+  asked,
 }: LocaleSwitchDeps): LocaleSwitch {
   let switches = 0;
   /** The locale `prepare` started last, until a switch. */
@@ -962,6 +965,7 @@ function createLocaleSwitch({
   };
   return {
     setLocale: async (locale) => {
+      asked?.switching?.(locale);
       const id = ++switches;
       prepared = undefined;
       const current = base.getLocale();
@@ -1016,8 +1020,9 @@ export function namespaceSource(
     catalogs,
     locales,
     load: modules.load,
-    create: (intlOptions, syntax) => {
+    create: (intlOptions, syntax, outer) => {
       const { onMissing, fallbackLocale } = intlOptions;
+      const known = intlOptions.locales;
       let read = noRead;
       let forget = noForget;
       const base = createIntlWith(
@@ -1035,7 +1040,7 @@ export function namespaceSource(
           },
         },
       );
-      const choice = { all: () => Object.keys(intlOptions.locales), fallback: defaultLocale };
+      const choice = { all: () => Object.keys(known), fallback: defaultLocale };
       const starter = createStarter(hooks, modules, base.getLocale, choice);
       const intl = wrapViews({
         // `setLocale`, and `prepare` (a render in a new locale starts its loads).
@@ -1046,7 +1051,8 @@ export function namespaceSource(
           modules,
           mounted,
           options,
-          isKnown: (locale) => Object.hasOwn(intlOptions.locales, locale),
+          isKnown: (locale) => Object.hasOwn(known, locale),
+          asked: outer,
         }),
         ensure: (locale, namespace) => {
           starter.settle(locale);
@@ -1063,12 +1069,8 @@ export function namespaceSource(
       })(base);
       linked = {
         intl: base,
-        chainFor: createChainResolver(
-          intlOptions.locales,
-          fallbackLocale,
-          intlOptions.defaultLocale,
-        ),
-        locales: intlOptions.locales,
+        chainFor: createChainResolver(known, fallbackLocale, intlOptions.defaultLocale),
+        locales: known,
         read: (locale, path) => read(locale, path),
         forget: (locale, namespace) => {
           forget(locale, namespace);
