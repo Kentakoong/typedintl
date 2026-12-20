@@ -504,6 +504,8 @@ interface NativeCompiler {
   last: Promise<unknown>;
   /** Snapshots asked for and not yet open. */
   opening: number;
+  /** The run is done: no snapshot is asked for any more. */
+  closed: boolean;
 }
 
 function nativeAdapter(mod: NativeModule, checker: NativeChecker): TypeAdapter<NativeType> {
@@ -616,7 +618,11 @@ function openNative(
   ];
   compiler.opening++;
   const snapshot = compiler.last
-    .then(() => compiler.api.updateSnapshot({ openProjects }))
+    .then(() => {
+      // A request sent after the run stopped the compiler would write to a process that is gone.
+      if (compiler.closed) throw new Error("The run is done.");
+      return compiler.api.updateSnapshot({ openProjects });
+    })
     .finally(() => {
       compiler.opening--;
     });
@@ -718,16 +724,36 @@ export interface KeyTypeSession {
   close(): Promise<void>;
 }
 
+/** The compiler's process: the API keeps it in a private field. */
+const processOf = (api: NativeApi): unknown => field(field(api, "client"), "process");
+
+/** Resolves once `child` has exited. */
+function exited(child: unknown): Promise<void> {
+  const once = field(child, "once");
+  if (field(child, "exitCode") !== null || field(child, "signalCode") !== null) {
+    return Promise.resolve();
+  }
+  if (typeof once !== "function") return Promise.resolve();
+  return new Promise((resolve) => {
+    once.call(child, "exit", () => {
+      resolve();
+    });
+  });
+}
+
 /** Stop a native compiler; one still opening a project is stopped at once, not waited for. */
 async function stopNative(started: Promise<NativeCompiler>): Promise<void> {
   const compiler = await started.catch(() => undefined);
   if (compiler === undefined) return;
+  compiler.closed = true;
   // The API stops its process when the process is between requests; a project it is still
   // opening (one no check needed) would hold the run up until it is open.
-  const child = field(field(compiler.api, "client"), "process");
+  const child = processOf(compiler.api);
   const kill = field(child, "kill");
   if (compiler.opening > 0 && typeof kill === "function") {
+    const gone = exited(child);
     kill.call(child, "SIGKILL");
+    await gone;
     return;
   }
   try {
@@ -786,7 +812,19 @@ function nativeCompiler(
     compiler = (async () => {
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the native compiler's API, as far as it is read here
       const mod = (await import(pathToFileURL(entry).href)) as NativeModule;
-      return { mod, api: new mod.API({ cwd }), last: Promise.resolve(), opening: 0 };
+      const api = new mod.API({ cwd });
+      // The compiler is ready once its process answers: a run stopped before then would stop
+      // nothing, and leave the process the next request starts running.
+      const initialize = field(api, "ensureInitialized");
+      await (typeof initialize === "function"
+        ? initialize.call(api)
+        : api.updateSnapshot({ openProjects: [] }));
+      // A process stopped while a request is being written fails the write: the request fails
+      // with it, and is handled where it is read.
+      const stdin = field(processOf(api), "stdin");
+      const on = field(stdin, "on");
+      if (typeof on === "function") on.call(stdin, "error", () => undefined);
+      return { mod, api, last: Promise.resolve(), opening: 0, closed: false };
     })();
     // A compiler no check needs may fail to start unseen: `openReaders` reports it to the one that does.
     compiler.catch(() => undefined);
@@ -796,8 +834,9 @@ function nativeCompiler(
 }
 
 /**
- * The reader of `configFile` on the compiler API. It loads on the main thread, so it starts once
- * the project's scan threads have their files ({@link loadKeyTypes}), or when a key needs it.
+ * The reader of `configFile` on the compiler API. It loads on the main thread, and only once a
+ * key built from variables needs it: a project whose keys are all written out never loads
+ * TypeScript.
  */
 function classicOpen(
   session: KeyTypeSession,
@@ -916,7 +955,7 @@ export interface KeyTypeProject {
  * Start opening the TypeScript projects of `projects` in `session`, before their files are
  * scanned: TypeScript 7's compiler opens them in its own process while the check goes on (the
  * first project alone, so its check waits the least, then the others together); TypeScript 5
- * and 6 load in process once each project's scan is under way ({@link loadKeyTypes}). Nothing is
+ * and 6 load in process, and only once a scan finds a key built from variables. Nothing is
  * reported here: a project that has no key built from variables never waits for its types, and
  * one that does hears why they could not be read when {@link resolveTypedKeys} needs them.
  *
@@ -935,21 +974,6 @@ export function prepareKeyTypes(
     return configFile === undefined || !existsSync(configFile) ? [] : [{ root, configFile }];
   });
   openReaders(session, found, onDebug);
-}
-
-/**
- * Load the in-process reader of `project` ({@link prepareKeyTypes} only starts TypeScript 7, which
- * runs in its own process), soon: a check calls this once its scan threads have their files, so
- * the main thread loads TypeScript 5 or 6 while they scan.
- *
- * @param session - The run's compilers.
- * @param project - The project being scanned.
- */
-export function loadKeyTypes(session: KeyTypeSession, project: KeyTypeProject): void {
-  const { root, enabled, tsconfig } = project;
-  const configFile = enabled && root !== undefined ? configFileOf(root, tsconfig) : undefined;
-  const load = configFile === undefined ? undefined : session.loads.get(configFile);
-  if (load !== undefined) setImmediate(load);
 }
 
 async function openReader(

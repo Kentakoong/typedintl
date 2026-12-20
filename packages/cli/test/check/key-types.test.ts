@@ -481,6 +481,22 @@ const dynamic = (diagnostics: readonly Diagnostic[]): string =>
 // A compiler loads in each test, slowly under coverage on a CI runner.
 const TIMEOUT = 60_000;
 
+/** The workspace's findings with each compiler: every compiler finds the same. */
+const WORKSPACE_FINDINGS = new Map<string, string>();
+
+function field(value: unknown, name: string): unknown {
+  if (typeof value !== "object" || value === null) return undefined;
+  const found: unknown = Reflect.get(value, name);
+  return found;
+}
+
+/** The process of a native compiler of a key-type session, where the compiler's API keeps it. */
+const compilerProcess = (compiler: unknown): unknown =>
+  field(field(field(compiler, "api"), "client"), "process");
+
+const hasExited = (child: unknown): boolean =>
+  field(child, "exitCode") !== null || field(child, "signalCode") !== null;
+
 describe.each(COMPILERS)(
   "keys built from variables, read with $name",
   { timeout: TIMEOUT },
@@ -700,16 +716,70 @@ describe.each(COMPILERS)(
       expect(summary(alone.result.diagnostics)).toEqual(["info:unused-dynamic-key:size.medium"]);
     });
 
-    it("closes without waiting for the projects no check needed", async () => {
-      const session = createKeyTypeSession();
-      prepareKeyTypes(session, [
-        { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
-        { root: path.join(root, "vite"), enabled: true, tsconfig: "tsconfig.none.json" },
-      ]);
-      // The native compiler may still be opening its project: closing stops it, unreported.
-      await session.close();
-      expect(session.readers.size).toBe(0);
-      expect(session.natives.size).toBe(0);
+    it("finds the same in every run and with every compiler", async () => {
+      const sources = createDiskSourceProvider(path.join(root, "workspace-many"));
+      // Side by side, each run with its own compilers.
+      const runs = await Promise.all([1, 2, 3].map(() => checkWorkspace(sources)));
+      const [first, ...others] = runs.map((run) => JSON.stringify(run.diagnostics));
+      for (const other of others) expect(other).toBe(first);
+      // The compilers checked before this one found the same.
+      expect(first).toBe(WORKSPACE_FINDINGS.values().next().value ?? first);
+      WORKSPACE_FINDINGS.set(name, first ?? "");
     });
+
+    it("closes while the compiler starts: nothing rejects unhandled, no process is left", async () => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+          { root: path.join(root, "workspace-many/apps/admin"), enabled: true },
+          { root: path.join(root, "vite"), enabled: true, tsconfig: "tsconfig.none.json" },
+        ]);
+        const compilers = [...session.natives.values()];
+        const started = Date.now();
+        // The native compiler is starting, then opening the projects: closing stops it at once.
+        await session.close();
+        expect(Date.now() - started).toBeLessThan(5000);
+        expect(session.readers.size).toBe(0);
+        expect(session.natives.size).toBe(0);
+        // A request the run would still have sent, and its failure, come within a few turns.
+        await new Promise((resolve) => {
+          setTimeout(resolve, 200);
+        });
+        for (const compiler of compilers) {
+          // oxlint-disable-next-line eslint/no-await-in-loop -- each compiler's process
+          expect(hasExited(compilerProcess(await compiler))).toBe(true);
+        }
+        expect(compilers).toHaveLength(name === "TypeScript 7" ? 1 : 0);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    });
+
+    it.runIf(name === "TypeScript 7")(
+      "finds the compiler's process and handshake where the API keeps them",
+      async () => {
+        // The run stops a compiler still opening a project by its process, a private field of
+        // the API: an API that moves it fails here, not by leaving processes running.
+        const session = createKeyTypeSession();
+        prepareKeyTypes(session, [
+          { root: path.join(root, "workspace-many/apps/docs"), enabled: true },
+        ]);
+        const [compiler] = session.natives.values();
+        const started = await compiler;
+        expect(typeof field(started?.api, "ensureInitialized")).toBe("function");
+        const child = compilerProcess(started);
+        expect(typeof field(child, "kill")).toBe("function");
+        expect(typeof field(field(child, "stdin"), "on")).toBe("function");
+        expect(hasExited(child)).toBe(false);
+        await session.close();
+      },
+    );
   },
 );
