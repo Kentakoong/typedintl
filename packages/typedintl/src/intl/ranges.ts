@@ -1,4 +1,4 @@
-import { getDateTimeFormat, getListFormat, getNumberFormat, getSegmenter } from "./cache.js";
+import { getDateTimeFormat, getListFormat, getNumberFormat } from "./cache.js";
 
 /**
  * Ranges, durations and word counts. Standalone functions, not members of `createIntlFormatters`,
@@ -208,20 +208,4 @@ export function formatDuration(
   return getListFormat(locale, { type: "unit", style }).format(
     present.map(({ unit, amount }, at) => written(unit, amount, at === 0)),
   );
-}
-
-/**
- * Count the words of a text as the locale's segmenter finds them: spaces and punctuation are not
- * words, and languages written without spaces (Thai, Japanese) are split.
- *
- * @param locale - BCP 47 locale.
- * @param text - Text to count.
- * @returns The number of words.
- */
-export function countWords(locale: string, text: string): number {
-  let count = 0;
-  for (const part of getSegmenter(locale, { granularity: "word" }).segment(text)) {
-    if (part.isWordLike === true) count++;
-  }
-  return count;
 }

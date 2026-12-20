@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import { trustedCatalog, trustedCatalogs } from "../../src/core/trust.js";
+import { workerWordsFile } from "../../src/internal/index.js";
 import {
   namespaces,
   readWordsWith,
@@ -13,7 +14,6 @@ import {
   wordsFiles,
   wordsFromAssets,
   wordsFromDirectory,
-  workerWordsFile,
 } from "../../src/namespace/index.js";
 import { hasCompiled, registerCompiled } from "../../src/syntax/icu/runtime/index.js";
 

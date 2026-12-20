@@ -479,6 +479,36 @@ describe("check --print-inputs", () => {
     }
   });
 
+  it("lists the customRules module, the tsconfig files and the declaration files", async () => {
+    const sources = createMemorySourceProvider({
+      "package.json": "{}",
+      "typedintl.config.json": JSON.stringify({
+        catalogs: "locales/{locale}.ts",
+        locales: ["en"],
+        customRules: "rules/custom.mjs",
+      }),
+      "locales/en.ts": catalogModule({}),
+    });
+    const lines = (await run(sources, ["check", "--print-inputs"])).stdout.split("\n");
+    expect(lines).toEqual(
+      expect.arrayContaining(["rules/custom.mjs", "tsconfig.json", "jsconfig.json", "**/*.d.ts"]),
+    );
+    // Declaration files are read, so the default exclusion of them is not printed.
+    expect(lines).not.toContain("!**/*.d.ts");
+    const off = createMemorySourceProvider({
+      "package.json": "{}",
+      "typedintl.config.json": JSON.stringify({
+        catalogs: "locales/{locale}.ts",
+        locales: ["en"],
+        keyTypes: false,
+      }),
+      "locales/en.ts": catalogModule({}),
+    });
+    const quiet = (await run(off, ["check", "--print-inputs"])).stdout.split("\n");
+    expect(quiet).not.toContain("tsconfig.json");
+    expect(quiet).toContain("!**/*.d.ts");
+  });
+
   it("lists the config and what it extends, the catalogs, the sources and the exclusions", async () => {
     const sources = createMemorySourceProvider({
       "package.json": "{}",

@@ -14,7 +14,12 @@ import {
   type WorkspaceProject,
 } from "../project/workspace-packages.js";
 import type { CheckResult, Diagnostic, SourceProvider } from "../types.js";
-import { checkProjectCached, type CheckCache, type CheckOptions } from "./checker.js";
+import {
+  checkProjectCached,
+  type CheckCache,
+  type CheckOptions,
+  type CheckRunOptions,
+} from "./checker.js";
 
 export { cleanGlob, findWorkspacePackages, parseWorkspaceYaml };
 import { createKeyTypeSession } from "./key-types.js";
@@ -100,9 +105,9 @@ export function memoryView(sources: SourceProvider, dir: string): SourceProvider
 
 /** `onReferences` for the package at `dir`: its references say which package they are from. */
 const scopedReferences = (
-  onReferences: CheckOptions["onReferences"],
+  onReferences: CheckRunOptions["onReferences"],
   dir: string,
-): CheckOptions["onReferences"] =>
+): CheckRunOptions["onReferences"] =>
   onReferences === undefined
     ? undefined
     : (references) => {
@@ -293,9 +298,22 @@ function combine(
  * for (const pkg of result.packages) console.log(pkg.dir, pkg.errors);
  * ```
  */
-export async function checkWorkspace(
+export function checkWorkspace(
   sources: SourceProvider,
   options: WorkspaceCheckOptions = {},
+): Promise<WorkspaceCheckResult> {
+  return checkWorkspaceRun(sources, options);
+}
+
+/** {@link WorkspaceCheckOptions} and what only the CLI uses (internal). */
+export interface WorkspaceRunOptions extends WorkspaceCheckOptions {
+  readonly onReferences?: CheckRunOptions["onReferences"];
+}
+
+/** {@link checkWorkspace} with the options only the CLI uses (internal). */
+export async function checkWorkspaceRun(
+  sources: SourceProvider,
+  options: WorkspaceRunOptions = {},
 ): Promise<WorkspaceCheckResult> {
   const found = await findWorkspacePackages(sources);
   const dirs = (options.packages ?? found).map((dir) => cleanGlob(dir));

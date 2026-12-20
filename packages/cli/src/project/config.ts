@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { CheckMessage, CheckResultOf } from "@typedintl/core/config";
-import { mergeConfigs, missingRequiredLocales } from "@typedintl/core/config";
+import { mergeConfigs, missingRequiredLocales } from "@typedintl/core/internal";
 import { isObj } from "@typedintl/shared";
 import * as zod from "zod/mini";
 import { compileCatalogPattern, type CompiledCatalogPattern } from "../catalog/patterns.js";
@@ -14,6 +14,7 @@ import {
   type SourceProvider,
 } from "../types.js";
 import { importProjectModule, resolveProjectFile } from "./project-path.js";
+// oxlint-disable-next-line import/max-dependencies -- the core runtime the CLI shares sits on `/internal`
 import { compileGlobs, matchesAnyGlob } from "./source-provider.js";
 
 const RuleSeveritySchema = zod.enum(["off", "info", "warning", "error"]);

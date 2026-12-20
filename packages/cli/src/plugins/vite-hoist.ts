@@ -5,6 +5,7 @@ import type { Environment, Plugin } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import {
   DEFINE_PREFIX,
+  INTERNAL_SPECIFIER,
   NAMESPACE_SPECIFIER,
   fileOfUseModule,
   type NamespaceHost,
@@ -636,6 +637,9 @@ interface Resolver {
   ) => Promise<{ id: string; external: unknown } | null>;
 }
 
+/** The runtime names that live on the internal entry. */
+const INTERNAL_RUNTIME_RE = /^(?:routeReads|withReads|readsLoaded) as /u;
+
 /** A module's edits: its code, the namespace handles it imports, and the runtime it calls. */
 function createEdits(code: string) {
   const output = new MagicString(code);
@@ -656,10 +660,18 @@ function createEdits(code: string) {
     const imports = [...handles].map(
       ([file, name]) => `import ${name} from ${JSON.stringify(`${DEFINE_PREFIX}${file}`)};\n`,
     );
-    const names = [...runtime].join(", ");
-    output.prepend(
-      `import { ${names} } from ${JSON.stringify(NAMESPACE_SPECIFIER)};\n${imports.join("")}`,
-    );
+    // The reads helpers are internal runtime (not public API), so they come from their own entry.
+    const internal = [...runtime].filter((name) => INTERNAL_RUNTIME_RE.test(name));
+    const names = [...runtime].filter((name) => !INTERNAL_RUNTIME_RE.test(name));
+    const lines = [
+      ...(names.length === 0
+        ? []
+        : [`import { ${names.join(", ")} } from ${JSON.stringify(NAMESPACE_SPECIFIER)};\n`]),
+      ...(internal.length === 0
+        ? []
+        : [`import { ${internal.join(", ")} } from ${JSON.stringify(INTERNAL_SPECIFIER)};\n`]),
+    ];
+    output.prepend(`${lines.join("")}${imports.join("")}`);
     return { code: output.toString(), map: output.generateMap({ hires: "boundary" }) };
   };
   return { code, output, runtime, nameOf, result };

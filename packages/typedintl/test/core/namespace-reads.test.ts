@@ -1,13 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import { registry } from "../../src/core/namespace.js";
-import {
-  createNamespaceSet,
-  namespaces,
-  readsLoaded,
-  routeReads,
-  withReads,
-} from "../../src/namespace/index.js";
+import { readsLoaded, routeReads, withReads } from "../../src/internal/index.js";
+import { createNamespaceSet, namespaces } from "../../src/namespace/index.js";
 import { runWithLocale } from "../../src/server/context.js";
 import { flush, inBrowser, namespaceModules } from "../helpers/namespaces.js";
 

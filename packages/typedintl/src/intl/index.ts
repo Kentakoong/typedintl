@@ -17,7 +17,6 @@ export {
 } from "./formatters.js";
 export { selectPlural } from "./plural.js";
 export {
-  countWords,
   formatDateRange,
   formatDuration,
   formatNumberRange,

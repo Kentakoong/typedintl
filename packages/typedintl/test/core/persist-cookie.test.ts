@@ -38,6 +38,7 @@ const setup = (persist: PersistOptions) => () => tab(persist);
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("persist cookie attributes", () => {
@@ -75,5 +76,19 @@ describe("persist cookie validation", () => {
     expect(setup({ storage: "cookie", sameSite: "None", secure: true })).not.toThrow();
     // Local storage writes no cookie.
     expect(setup({ storage: "localStorage", sameSite: "None" })).not.toThrow();
+  });
+
+  it("checks in development only: a production build leaves the check out", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    expect(setup({ storage: "cookie", sameSite: "None" })).not.toThrow();
+  });
+
+  it("checks in a browser a dev server marks, which has no process", () => {
+    vi.stubGlobal("process", undefined);
+    // Nothing marks development: the build counts as production.
+    expect(setup({ storage: "cookie", sameSite: "None" })).not.toThrow();
+    vi.stubGlobal("__TYPEDINTL_DEV__", true);
+    vi.stubGlobal("process", { env: { NODE_ENV: "development" } });
+    expect(setup({ storage: "cookie", sameSite: "None" })).toThrow(/SameSite=None without Secure/u);
   });
 });
