@@ -1,9 +1,12 @@
-/** The public catalog reader: `loadCatalogs` for a project or a workspace, and `readIcu`. */
+/**
+ * The public catalog readers: `loadCatalogs` for a project or a workspace, `readCatalogFile` for
+ * one file, and `readIcu`.
+ */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { loadCatalogs, readIcu } from "../../src/index.js";
+import { loadCatalogs, readCatalogFile, readIcu } from "../../src/index.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 
 const temps: string[] = [];
@@ -94,6 +97,122 @@ describe("loadCatalogs", () => {
         sources: createMemorySourceProvider({ ".typedintlrc.json": '{ "nope": 1 }' }),
       }),
     ).rejects.toThrow('unknown key "nope"');
+  });
+});
+
+describe("readCatalogFile", () => {
+  const MAIN = [
+    'import { defineMessages } from "@typedintl/core";',
+    "",
+    "export default defineMessages(",
+    '  { title: "Hi", steps: [{ label: "One" }], "nav.home": "Home", nested: { deep: "Deep" } },',
+    "  { bundled: true },",
+    ");",
+    "",
+  ].join("\n");
+  const OTHER = [
+    'import type { TranslationOf } from "@typedintl/core";',
+    'import type checkout from "#locales/checkout";',
+    "",
+    'export default { title: "Hallo" } satisfies TranslationOf<typeof checkout>;',
+    "",
+  ].join("\n");
+
+  it("reads a language file's words synchronously, without running it", () => {
+    const { words, messages } = readCatalogFile("locales/checkout/en.ts", MAIN);
+    expect(words).toEqual({
+      title: "Hi",
+      steps: [{ label: "One" }],
+      "nav.home": "Home",
+      nested: { deep: "Deep" },
+    });
+    expect([...messages]).toEqual([
+      ["title", "Hi"],
+      ["steps.0.label", "One"],
+      ["nav.home", "Home"],
+      ["nested.deep", "Deep"],
+    ]);
+    expect(readCatalogFile("de.ts", OTHER).words).toEqual({ title: "Hallo" });
+  });
+
+  it("reads the file from disk, and a JSON file as JSON, anywhere", () => {
+    const root = onDisk({
+      "service/emails/th.json": JSON.stringify({ subject: { welcome: "ยินดีต้อนรับ" } }),
+      "app/locales/checkout/en.ts": MAIN,
+    });
+    expect(readCatalogFile(path.join(root, "service/emails/th.json")).messages).toEqual(
+      new Map([["subject.welcome", "ยินดีต้อนรับ"]]),
+    );
+    expect(readCatalogFile(path.join(root, "app/locales/checkout/en.ts")).words["title"]).toBe(
+      "Hi",
+    );
+  });
+
+  it("names the file and the place of what it cannot read", () => {
+    expect(() => readCatalogFile("en.ts", "export default { a: make() };\n")).toThrow(
+      /^en\.ts:1:21: a value typedintl cannot read without running the file \(call /u,
+    );
+    expect(() => readCatalogFile("en.ts", "export default { a: `x${y}` };\n")).toThrow(
+      "en.ts:1:21: a value typedintl cannot read without running the file (template literal with expressions)",
+    );
+    expect(() => readCatalogFile("en.ts", "export default {\n  a: ;\n")).toThrow(
+      /^en\.ts:2:\d+: /u,
+    );
+    expect(() => readCatalogFile("en.ts", "const words = 1;\n")).toThrow(
+      "en.ts: exports no catalog object (export default { ... }, or defineMessages({ ... }))",
+    );
+    expect(() => readCatalogFile("en.ts", 'export default "Hi";\n')).toThrow(
+      "en.ts: exports no catalog object (export default { ... }, or defineMessages({ ... }))",
+    );
+    expect(() => readCatalogFile("th.json", '{ "a": null }')).toThrow(
+      "th.json: a: a value is a string, a list or an object, not null",
+    );
+    expect(() => readCatalogFile("th.json", "{")).toThrow(/^th\.json: /u);
+  });
+});
+
+const notWords = (value: string): string => `export default { a: "A", b: ${value} };\n`;
+
+describe("readCatalogFile: only words", () => {
+  it("throws on code, values that are not strings, and keys of an object's own machinery", () => {
+    for (const [value, what] of [
+      ["() => 1", "a function"],
+      ["function () {}", "a function"],
+      ['class { static { fetch("x"); } }', "a class"],
+      ["1", "a number"],
+      ["true", "a boolean"],
+      ["null", "null"],
+    ] as const) {
+      expect(() => readCatalogFile("en.ts", notWords(value))).toThrow(
+        `en.ts:1:29: ${what}, not words`,
+      );
+    }
+    expect(() => readCatalogFile("en.ts", 'export default { hero() { return "x"; } };\n')).toThrow(
+      "en.ts:1:18: a function, not words",
+    );
+    expect(() => readCatalogFile("en.ts", 'export default { __proto__: { a: "A" } };\n')).toThrow(
+      'en.ts:1:18: the key "__proto__" names a part of every object, not a word',
+    );
+    expect(() =>
+      readCatalogFile("en.ts", "const a = { b };\nconst b = { a };\nexport default a;\n"),
+    ).toThrow(/^en\.ts:\d+:\d+: a constant that refers to itself/u);
+  });
+
+  it("throws on JSON values that are not strings, prototype keys and deep nesting", () => {
+    expect(() => readCatalogFile("th.json", '{ "a": 1 }')).toThrow(
+      "th.json: a: a value is a string, a list or an object, not number",
+    );
+    expect(() => readCatalogFile("th.json", '{ "__proto__": { "a": "A" } }')).toThrow(
+      'th.json: __proto__: the key "__proto__" names a part of every object, not a word',
+    );
+    const deep = `${'{"a":'.repeat(100_000)}"x"${"}".repeat(100_000)}`;
+    expect(() => readCatalogFile("th.json", deep)).toThrow(SyntaxError);
+    expect(() => readCatalogFile("th.json", deep)).toThrow(/^th\.json: /u);
+  });
+
+  it("refuses a module nested too deep to parse safely, naming the file", () => {
+    const deep = `export default ${"{ a: ".repeat(6000)}"x"${" }".repeat(6000)};\n`;
+    expect(() => readCatalogFile("en.ts", deep)).toThrow(/^en\.ts: .*nested/u);
   });
 });
 

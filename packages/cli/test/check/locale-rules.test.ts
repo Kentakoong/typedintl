@@ -488,6 +488,172 @@ describe("language-file-form", () => {
   });
 });
 
+/** The new rules' findings for `app(files)`, as `line:column message`. */
+const messages = async (
+  files: Record<string, string>,
+  config: CliConfigInput = CONFIG,
+): Promise<string[]> =>
+  (await findings(app(files), config)).map((d) => `${d.line ?? ""}:${d.column ?? ""} ${d.message}`);
+
+describe("language-file-form: a language file holds words, nothing that runs", () => {
+  const en = "src/locales/checkout/en.ts";
+  const th = "src/locales/checkout/th.ts";
+
+  it("reports values only running the file gives, prototype keys and statements that run", async () => {
+    const result = await messages({
+      [en]: [
+        'import { defineMessages } from "@typedintl/core";',
+        'console.log("loaded");',
+        "export function helper(): string {",
+        '  return "x";',
+        "}",
+        "let count = 1;",
+        "export default defineMessages({",
+        '  title: "Checkout",',
+        "  total: helper(),",
+        '  [key]: "Key",',
+        "  note: `${count} items`,",
+        '  constructor: "Build",',
+        "});",
+        "",
+      ].join("\n"),
+    });
+    expect(result).toEqual([
+      `2:1 ${en} (the main language, en) holds code, not words (an expression statement): a language file holds imports, constants, types and its default export.`,
+      `3:1 ${en} (the main language, en) holds code, not words (a function): a language file holds imports, constants, types and its default export.`,
+      `6:1 ${en} (the main language, en) holds code, not words (a \`let\` declaration): a language file holds imports, constants, types and its default export.`,
+      `9:10 ${en} (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.`,
+      `10:3 ${en} (the main language, en) holds a value typedintl cannot read without running the file (computed key or accessor): its words are not checked. Write the words themselves.`,
+      `11:9 ${en} (the main language, en) holds a value typedintl cannot read without running the file (template literal with expressions): its words are not checked. Write the words themselves.`,
+      `12:3 ${en} (the main language, en) has the key "constructor", which names a part of every object, not a word: rename it.`,
+    ]);
+  });
+
+  it("reports functions, classes and methods among the words, and code a constant runs", async () => {
+    const result = await messages({
+      [en]: [
+        'import { defineMessages } from "@typedintl/core";',
+        'import "./evil.js";',
+        'const pwn = execSync("id");',
+        "const once = (() => 1)();",
+        "const a = { b };",
+        "const b = { a };",
+        "export default defineMessages({",
+        '  title: "Checkout",',
+        '  c: class { static { fetch("x"); } },',
+        "  d: () => 1,",
+        '  hero() { return "x"; },',
+        "  loop: a,",
+        "});",
+        "",
+      ].join("\n"),
+    });
+    expect(result).toEqual([
+      `2:1 ${en} (the main language, en) holds code, not words (a side-effect import): a language file holds imports, constants, types and its default export.`,
+      `3:13 ${en} (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.`,
+      `4:14 ${en} (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.`,
+      `6:13 ${en} (the main language, en) holds a constant that refers to itself ("a"), which typedintl cannot read: its words are not checked. Write the words themselves.`,
+      `9:6 ${en} (the main language, en) holds code, not words (a class): a language file holds imports, constants, types and its default export.`,
+      `10:6 ${en} (the main language, en) holds code, not words (a function): a language file holds imports, constants, types and its default export.`,
+      `11:3 ${en} (the main language, en) holds code, not words (a function): a language file holds imports, constants, types and its default export.`,
+    ]);
+  });
+
+  it("refuses a language file nested too deep to parse safely, and goes on", async () => {
+    const deep = `${"{ a: ".repeat(6000)}"x"${" }".repeat(6000)}`;
+    const result = await checkProject(
+      createMemorySourceProvider(app({ [th]: other("#locales/checkout", deep) })),
+      CONFIG,
+    );
+    expect(
+      result.diagnostics.filter((d) => d.rule === "invalid-catalog").map((d) => d.message),
+    ).toEqual([
+      `Cannot parse catalog ${th}: nested deeper than 1000 brackets, more than a catalog needs and more than is read safely. Its messages were skipped.`,
+    ]);
+  });
+
+  it("with `wordsOnly`, reports numbers, booleans and null among the words", async () => {
+    const strict: CliConfigInput = {
+      ...CONFIG,
+      rules: { ...CONFIG.rules, "language-file-form": ["error", { wordsOnly: true }] },
+    };
+    const result = await messages(
+      { [th]: other("#locales/checkout", `{ title: "ชำระเงิน", a: 1, b: true, c: null }`) },
+      strict,
+    );
+    expect(result).toEqual([
+      `4:40 ${th} holds a number, not words: a language file's values are strings, lists and objects of them (wordsOnly).`,
+      `4:46 ${th} holds a boolean, not words: a language file's values are strings, lists and objects of them (wordsOnly).`,
+      `4:55 ${th} holds null, not words: a language file's values are strings, lists and objects of them (wordsOnly).`,
+    ]);
+    expect(
+      await messages({ [th]: other("#locales/checkout", `{ title: "ชำระเงิน", a: 1 }`) }),
+    ).toEqual([]);
+  });
+
+  it("reports `__proto__`, which sets an object's prototype, in another language too", async () => {
+    const result = await messages({
+      [th]: other("#locales/checkout", `{ title: "ชำระเงิน", __proto__: { x: "y" } }`),
+    });
+    expect(result).toEqual([
+      `4:37 ${th} has the key "__proto__", which names a part of every object, not a word: rename it.`,
+    ]);
+  });
+
+  it("reads constants, types, spreads and error catalogs as words", async () => {
+    const result = await messages({
+      [en]: [
+        'import { defineMessages } from "@typedintl/core";',
+        'import { errorMessages } from "@typedintl/core/errors";',
+        'import { registry } from "../../registry";',
+        "",
+        "type Words = Record<string, string>;",
+        'const base = { title: "Checkout" } satisfies Words;',
+        "export default defineMessages({",
+        "  ...base,",
+        '  errors: errorMessages(registry, "icu")({ auth: { locked: { message: "Locked." } } }),',
+        "} as const);",
+        "",
+      ].join("\n"),
+    });
+    expect(result).toEqual([]);
+  });
+
+  it("with `wordsOnly`, holds only type imports, defineMessages and its words written inline", async () => {
+    const strict: CliConfigInput = {
+      ...CONFIG,
+      rules: { ...CONFIG.rules, "language-file-form": ["error", { wordsOnly: true }] },
+    };
+    const result = await messages(
+      {
+        [en]: [
+          'import { defineMessages } from "@typedintl/core";',
+          'import { registry } from "../../registry";',
+          "",
+          "type Words = Record<string, string>;",
+          'const base = { title: "Checkout" } satisfies Words;',
+          "export default defineMessages({",
+          "  ...base,",
+          '  steps: ["Cart", "Pay"],',
+          "} as const);",
+          "",
+        ].join("\n"),
+        [th]: other("#locales/checkout", `{ title: "ชำระเงิน", steps: ["ตะกร้า", "จ่าย"] }`),
+      },
+      strict,
+    );
+    expect(result).toEqual([
+      `2:1 ${en} (the main language, en) imports "../../registry" as a value: a language file imports only types and defineMessages from @typedintl/core (wordsOnly).`,
+      `4:1 ${en} (the main language, en) has a statement besides its imports and default export (a type): it writes its words inline in the default export (wordsOnly).`,
+      `5:1 ${en} (the main language, en) has a statement besides its imports and default export (a \`const\` declaration): it writes its words inline in the default export (wordsOnly).`,
+      `7:3 ${en} (the main language, en) spreads words in: it writes its words inline in the default export (wordsOnly).`,
+      `9:6 ${en} (the main language, en) marks its words \`as const\`: defineMessages keeps their literal types, and a translation is checked against them (wordsOnly).`,
+    ]);
+    // The shared form passes, lists included.
+    expect(await messages({}, strict)).toEqual([]);
+  });
+});
+
 /** A project without namespace modules whose en `checkout` file is `en`. */
 const plainApp = (en: string): Record<string, string> => ({
   "src/locales/checkout/en.ts": en,
@@ -522,7 +688,10 @@ describe("language-file-form: undetected namespace modules", () => {
       "src/locales/checkout/en.ts":
         'import { defineMessages as words } from "@typedintl/core";\n\nconst checkout = words({ title: "Checkout" });\nexport default checkout;\n',
     });
-    expect(await findings(files)).toEqual([]);
+    // Its form is right; only its words, behind the alias, are more than the check reads.
+    expect((await findings(files)).map((d) => d.message)).toEqual([
+      "src/locales/checkout/en.ts (the main language, en) holds a value typedintl cannot read without running the file (call that is not composeCatalogs/errorMessages/variableList): its words are not checked. Write the words themselves.",
+    ]);
   });
 
   it("says nothing of plain catalogs", async () => {

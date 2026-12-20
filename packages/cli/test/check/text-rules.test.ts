@@ -1184,6 +1184,30 @@ describe("suppressions", () => {
     },
   );
 
+  it("reads a directive only at the start of a comment, not one a comment names", async () => {
+    const root = onDisk({
+      "src/a.tsx": [
+        "// Rules are silenced with typedintl-ignore-next-line -- a reason, above the line.",
+        "export const note = 1;",
+        "/**",
+        " * typedintl-ignore-next-line -- a product name",
+        " */",
+        "export const A = () => <p>Acme Cloud</p>;",
+        "/* See typedintl-ignore-next-line in the docs. */",
+        "export const B = () => <p>Hello there</p>;",
+        "",
+      ].join("\n"),
+      "locales/en.ts": catalogModule({}),
+    });
+    const result = await checkProject(createDiskSourceProvider(root), {
+      catalogs: ["locales/*.ts"],
+      include: ["src/**/*.tsx"],
+      workers: false,
+    });
+    expect(of(result, "stale-suppression")).toEqual([]);
+    expect(of(result, "hardcoded-text").map((d) => d.line)).toEqual([8]);
+  });
+
   it("reports a comment on a key the types now resolve as stale", async () => {
     const root = onDisk({
       "tsconfig.json": JSON.stringify({

@@ -86,6 +86,7 @@ const RULE_OPTION_SHAPES = {
     ignore: zod.optional(StringListSchema),
   },
   "namespace-size": { max: zod.optional(zod.number()) },
+  "language-file-form": { wordsOnly: zod.optional(zod.boolean()) },
 } as const satisfies Partial<Record<CheckRuleId, zod.core.$ZodLooseShape>>;
 
 type RuleWithOptions = keyof typeof RULE_OPTION_SHAPES;
@@ -691,10 +692,16 @@ function parseConfigText(file: string, raw: string): unknown {
 const errorCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 
+/** The `[typedintl] ` that opens an error of typedintl's own (`extendConfig`): the CLI adds its own. */
+const OWN_PREFIX_RE = /^\[typedintl\] /u;
+
 /** Explain a failed `import()` of a config module. */
 function importError(file: string, error: unknown): Error {
   const code = errorCode(error);
-  const reason = error instanceof Error ? error.message : String(error);
+  const reason = (error instanceof Error ? error.message : String(error)).replace(
+    OWN_PREFIX_RE,
+    "",
+  );
   if (TS_CONFIG_RE.test(file) && code === "ERR_UNKNOWN_FILE_EXTENSION") {
     return new Error(
       `Cannot load ${file}: Node.js ${process.version} cannot import TypeScript. Use Node.js >= 22.18 ` +

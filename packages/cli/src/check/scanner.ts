@@ -458,7 +458,8 @@ const RAW_TEXT_ELEMENTS: ReadonlySet<string> = new Set([
   "kbd",
   "samp",
 ]);
-const IGNORE_COMMENT_RE = /\btypedintl-ignore-next-line\b([\s\S]*)$/u;
+/** The directive opens the comment (after a JSDoc-style `*`): one a comment's prose names is no directive. */
+const IGNORE_COMMENT_RE = /^[\s*]*typedintl-ignore-next-line\b([\s\S]*)$/u;
 /** The reason of a directive: text after `--` (other text stays free for rule IDs). */
 const REASON_RE = /^\s*--\s*([\s\S]*)$/u;
 const HAS_LETTER_RE = /\p{L}/u;

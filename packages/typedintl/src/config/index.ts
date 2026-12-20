@@ -148,6 +148,16 @@ export interface NamespaceSizeOptions {
   readonly max?: number | undefined;
 }
 
+/** Options of `language-file-form`. */
+export interface LanguageFileFormOptions {
+  /**
+   * Hold only type imports, `defineMessages` from `@typedintl/core` and the words written inline in
+   * the default export: no named `const`, spread, `as const`, other value import or other statement.
+   * @default false
+   */
+  readonly wordsOnly?: boolean | undefined;
+}
+
 /** The options a built-in rule takes, as the second item of its `rules` entry. */
 export interface CheckRuleOptions {
   readonly untranslated: UntranslatedOptions;
@@ -155,6 +165,7 @@ export interface CheckRuleOptions {
   readonly "cjk-latin-spacing": CjkLatinSpacingOptions;
   readonly "key-case": KeyCaseOptions;
   readonly "namespace-size": NamespaceSizeOptions;
+  readonly "language-file-form": LanguageFileFormOptions;
 }
 
 /** A `rules` entry: a severity, or for a rule with options `[severity, options]`. */

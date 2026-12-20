@@ -166,6 +166,54 @@ const findingKey = (diagnostic: Diagnostic): string =>
  */
 const UNUSED_RULES: ReadonlySet<string> = new Set(["unused-key", "unused-namespace"]);
 
+/**
+ * The `dynamicPrefixes` entries of package `index` that the others make redundant: each key under
+ * one that the package does not read is read from source by another package that loads its file,
+ * so the merged run reports none of them unused without the entry. A package that leaves a key
+ * unreported without reading it (its `ignoreUnused`, its own `dynamicPrefixes`, `unused-key` off)
+ * does not count.
+ */
+function redundantInWorkspace(
+  checked: readonly PackageCheck[],
+  index: number,
+  reads: readonly ReadonlySet<string>[],
+): Diagnostic[] {
+  const { dir, configFile } = checked[index]?.setup ?? { dir: "", configFile: "" };
+  const readElsewhere = (position: { file: string; line: number; column: number }): boolean => {
+    const at = `${fromRoot(dir, position.file)}:${position.line}:${position.column}`;
+    return reads.some((read, otherIndex) => otherIndex !== index && read.has(at));
+  };
+  return (checked[index]?.check.prefixCandidates ?? [])
+    .filter((candidate) => candidate.unread.every((position) => readElsewhere(position)))
+    .flatMap((candidate) => rebase(dir, configFile, [candidate.diagnostic]));
+}
+
+/** A package of the workspace and its check. */
+interface PackageCheck {
+  readonly setup: PackageSetup;
+  readonly check: CachedCheck;
+}
+
+/** Each package's `dynamicPrefixes` entries the others make redundant, into its findings. */
+function addRedundantPrefixes(findings: PackageFindings[], checked: readonly PackageCheck[]): void {
+  // What each package reads of the others' files, relative to the root.
+  const reads = checked.map(
+    ({ setup, check }) =>
+      new Set(
+        check.foreignReads.map(
+          ({ file, line, column }) => `${fromRoot(setup.dir, file)}:${line}:${column}`,
+        ),
+      ),
+  );
+  for (const index of checked.keys()) {
+    const redundant = redundantInWorkspace(checked, index, reads);
+    const own = findings[index];
+    if (own !== undefined && redundant.length > 0) {
+      findings[index] = { ...own, diagnostics: [...own.diagnostics, ...redundant] };
+    }
+  }
+}
+
 /** A finding of the workspace, and the package it counts for. */
 interface MergedFinding {
   readonly diagnostic: Diagnostic;
@@ -385,8 +433,7 @@ export async function checkWorkspaceRun(
       notices.pass,
     );
     for (const [index, { setup, check }] of checked.entries()) {
-      const { dir, configFile, config } = setup;
-      const { result, catalogFiles } = check;
+      const [{ dir, configFile, config }, { result, catalogFiles }] = [setup, check];
       references.pass(index, scopedReferences(options.onReferences, dir));
       const failOnWarnings = config.failOnWarnings === true;
       findings.push({
@@ -397,6 +444,7 @@ export async function checkWorkspaceRun(
       });
       packages.push({ dir, configFile, stats: result.stats, failOnWarnings });
     }
+    if (wholeWorkspace) addRedundantPrefixes(findings, checked);
   } finally {
     // A scan still under way when a check failed stops before the pool and compilers do.
     await ahead?.stop();

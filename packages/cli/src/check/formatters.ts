@@ -196,7 +196,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "unused-dynamic-key":
     "A default-locale key is under a key built from variables (status.${status}) whose TypeScript types never give it. Without the types it counts as used, so this is not unused-key. Info by default.",
   "redundant-dynamic-prefix":
-    "A dynamicPrefixes entry is no longer needed: every key under it is read from source without it, such as through a variable whose TypeScript type gives its keys. Info by default.",
+    "A dynamicPrefixes entry is no longer needed: every key under it is read from source without it, such as through a variable whose TypeScript type gives its keys. Under check --workspace, a shared package's entry counts the reads of the packages that import its keys. Info by default.",
   "key-types-unread":
     "The TypeScript types that keys built from variables need could not be read (a missing named tsconfig, a compiler that failed or exited), so those keys were resolved by their syntax alone. An error under strict.",
   "indirect-namespace":
@@ -212,7 +212,7 @@ const RULE_DESCRIPTIONS: Readonly<Record<CheckRuleId, string>> = {
   "language-file-import":
     "A source file imports a language file by its path (./locales/en/checkout, @acme/ui/locales/en/button) instead of the namespace's name (#locales/checkout, @acme/ui/locales/button).",
   "language-file-form":
-    "A language file departs from its role's form: the main language default-exports defineMessages({ ... }) with no check (and no options but a literal { bundled: true }), every other one default-exports plain words with satisfies TranslationOf<typeof ns> against its own namespace, imported as a type; or a default-locale catalog module mentions defineMessages but is not read as a namespace.",
+    "A language file departs from its role's form: the main language default-exports defineMessages({ ... }) with no check (and no options but a literal { bundled: true }), every other one default-exports plain words with satisfies TranslationOf<typeof ns> against its own namespace, imported as a type; or a default-locale catalog module mentions defineMessages but is not read as a namespace. Every language file holds its words and nothing that runs: no function, class or method (among the words too), let or other statement, side-effect import, value the check cannot read without running it (a call, also in a constant the words do not use, a computed key, a template with values, a constant that refers to itself) or key `__proto__`, `constructor` or `prototype`. With { wordsOnly: true } it holds only type imports, defineMessages from @typedintl/core and its words written inline in the default export, all strings: no named const, spread, as const, other value import, number, boolean or null.",
   "orphan-language-file":
     "A language file of another locale checks itself against its namespace (satisfies TranslationOf) but the namespace has no main-language file: nothing loads or checks its words.",
   "duplicate-key":

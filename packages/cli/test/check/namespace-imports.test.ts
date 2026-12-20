@@ -78,6 +78,10 @@ const summary = (diagnostics: readonly Diagnostic[]): string[] =>
 const check = (files: Record<string, string>, config: CliConfigInput = CONFIG) =>
   checkProject(createMemorySourceProvider(files), config);
 
+/** The `redundant-dynamic-prefix` findings of a result. */
+const redundant = (result: { diagnostics: readonly Diagnostic[] }): Diagnostic[] =>
+  result.diagnostics.filter((d) => d.rule === "redundant-dynamic-prefix");
+
 describe("namespaces imported through package.json imports", () => {
   it("resolves #locales/<namespace> through the package's imports entry", async () => {
     const result = await check(
@@ -250,6 +254,59 @@ describe("namespaces of another workspace package, through its exports", () => {
       "undefined-key:apps/web/src/App.tsx:5",
       "unused-key:packages/ui/locales/button/en.ts:3",
     ]);
+  });
+
+  it("names a shared package's dynamicPrefixes entry the packages that import it make redundant", async () => {
+    // packages/ui reads `cancel` and apps/web reads `ok`: run together, nothing under `button` is
+    // unused without the entry, though packages/ui alone needs it.
+    const files = workspace();
+    files["packages/ui/typedintl.config.json"] = JSON.stringify({
+      ...JSON.parse(files["packages/ui/typedintl.config.json"] ?? "{}"),
+      dynamicPrefixes: ["button"],
+    });
+    const all = await checkAll(files);
+    expect(redundant(all)).toMatchObject([
+      { key: "button", file: "packages/ui/typedintl.config.json", severity: "info" },
+    ]);
+    expect(redundant(all)[0]?.message).toBe(
+      '"dynamicPrefixes" entry "button" is no longer needed: the 2 key(s) under it are all read from source, here or by the packages that import them. Remove it from the config.',
+    );
+    // Not every package checked: another one may be the reader.
+    const some = await checkWorkspace(createMemorySourceProvider(files), {
+      packages: ["packages/ui"],
+      configure: (config) => ({ ...config, workers: false }),
+    });
+    expect(redundant(some)).toEqual([]);
+    // A key no package reads still needs the entry.
+    files["apps/web/src/App.tsx"] = (files["apps/web/src/App.tsx"] ?? "").replace(
+      'useTranslations(button)("ok")',
+      '"ok"',
+    );
+    expect(redundant(await checkAll(files))).toEqual([]);
+  });
+
+  it("counts only an importer's reads from source, not keys it leaves unreported", async () => {
+    // apps/web stops reading `ok`, but reports no unused key for it: by rule, ignoreUnused or its
+    // own dynamicPrefixes. packages/ui's entry is then what keeps `ok` from being reported.
+    const files = workspace();
+    files["packages/ui/typedintl.config.json"] = JSON.stringify({
+      ...JSON.parse(files["packages/ui/typedintl.config.json"] ?? "{}"),
+      dynamicPrefixes: ["button"],
+    });
+    files["apps/web/src/App.tsx"] = (files["apps/web/src/App.tsx"] ?? "").replace(
+      'useTranslations(button)("ok")',
+      '"ok"',
+    );
+    const webConfig = files["apps/web/typedintl.config.json"] ?? "{}";
+    for (const quiet of [
+      `"rules": { "unused-key": "off" }`,
+      `"ignoreUnused": ["@acme/ui:button.*", "button.*"]`,
+      `"dynamicPrefixes": ["button"]`,
+    ]) {
+      files["apps/web/typedintl.config.json"] = webConfig.replace(/^\{/u, `{${quiet},`);
+      // oxlint-disable-next-line no-await-in-loop -- one config after the other
+      expect(redundant(await checkAll(files))).toEqual([]);
+    }
   });
 
   it("matches ignoreUnused against another package's keys with or without the package prefix", async () => {
