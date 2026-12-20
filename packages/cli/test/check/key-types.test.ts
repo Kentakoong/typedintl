@@ -260,6 +260,12 @@ const TRANSLATOR_PARAMS: Tree = {
     "}",
     "",
     "declare function useScoped(): { t: T };",
+    "declare function createIntl(options: object): { t: T };",
+    "",
+    'export function NotOurs(kind: "add" | "remove"): string {',
+    "  const intl = createIntl({});",
+    "  return intl.t(kind);",
+    "}",
     "",
     'export function Scoped(kind: "add" | "remove"): string {',
     "  const { t } = useScoped();",
@@ -300,12 +306,17 @@ const MODULE_TRANSLATORS: Tree = {
     "  return t(`nav.${kind}`);",
     "}",
   ],
+  // A local file that re-exports typedintl's factories.
+  "src/intl-factories.ts": [
+    "export declare function createIntl(options: object): { t: (key: string) => string };",
+    "export declare function defineI18n(options: object): { intl: { t: (key: string) => string } };",
+  ],
   // Nothing is handed in at the top of a module, and typedintl's factories make root translators.
   "src/factories.ts": [
-    "declare function createIntl(options: object): { t: (key: string) => string };",
-    "declare function defineI18n(options: object): { intl: { t: (key: string) => string } };",
+    'import { createIntl, defineI18n as makeI18n } from "./intl-factories";',
     "",
     "export const { t } = createIntl({});",
+    "const shared = makeI18n({});",
     "",
     'export function topLevel(kind: "home" | "away"): string {',
     "  return t(`nav.${kind}`);",
@@ -317,9 +328,14 @@ const MODULE_TRANSLATORS: Tree = {
     "}",
     "",
     'export function defined(kind: "home" | "near"): string {',
-    "  const i18n = defineI18n({});",
+    "  const i18n = makeI18n({});",
     "  const { intl } = i18n;",
     "  return [i18n.intl.t(`nav.${kind}`), intl.t(`nav.${kind}`)].join();",
+    "}",
+    "",
+    'export function moduleFactory(kind: "about" | "beyond"): string {',
+    "  const { intl } = shared;",
+    "  return intl.t(`nav.${kind}`);",
     "}",
   ],
 };
@@ -711,8 +727,9 @@ describe.each(COMPILERS)(
       const untyped = await check("translator-params", { keyTypes: false });
       expect(summary(result.diagnostics)).toEqual(summary(untyped.result.diagnostics));
       expect(summary(result.diagnostics)).toContain("info:dynamic-key:");
-      // `props.t(…)`, `const { t } = props`, `this.t(…)` and `t` from a function that is no hook.
-      expect(result.diagnostics.filter((d) => d.rule === "dynamic-key")).toHaveLength(6);
+      // `props.t(…)`, `const { t } = props`, `this.t(…)`, `t` from a function that is no hook, and
+      // from a `createIntl` that is not typedintl's.
+      expect(result.diagnostics.filter((d) => d.rule === "dynamic-key")).toHaveLength(7);
     });
 
     it("reads keys by type through the `t` of an imported, module-level or factory-made object", async () => {
@@ -726,6 +743,7 @@ describe.each(COMPILERS)(
         "undefined-typed-key:src/factories.ts:nav.far:12",
         "undefined-typed-key:src/factories.ts:nav.near:18",
         "undefined-typed-key:src/factories.ts:nav.near:18",
+        "undefined-typed-key:src/factories.ts:nav.beyond:23",
         "undefined-typed-key:src/objects.ts:nav.missing:8",
         "undefined-typed-key:src/objects.ts:nav.gone:13",
         "undefined-typed-key:src/objects.ts:nav.lost:19",
