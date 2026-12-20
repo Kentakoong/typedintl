@@ -136,14 +136,15 @@ describe("protocol-relative results", () => {
     expect(routes.match("/en//evil.com").pathname).toBe("/evil.com");
     expect(routes.withoutLocale("/en//evil.com")).toBe("/evil.com");
     expect(routes.withoutLocale("/de///evil.com?x")).toBe("/evil.com?x");
-    // An empty segment never fills a param, so it cannot lead the canonical path.
+    // An empty segment never fills a param, so it cannot lead the canonical path: repeated
+    // slashes collapse before matching.
     const swapped = defineLocalizedRoutes({
       ...i18n,
       prefixMode: "always",
       pathnames: { "/[b]/[a]": { en: "/[b]/[a]", de: "/x/[b]/[a]" } },
     });
-    expect(swapped.match("/de/x//evil.com").pathname).toBe("/x//evil.com");
-    expect(swapped.withoutLocale("/de/x//evil.com")).toBe("/x//evil.com");
+    expect(swapped.match("/de/x//evil.com").pathname).toBe("/x/evil.com");
+    expect(swapped.withoutLocale("/de/x//evil.com")).toBe("/x/evil.com");
   });
 });
 

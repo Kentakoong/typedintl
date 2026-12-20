@@ -101,6 +101,22 @@ const RAW_PATHS = [
   '#"><svg onload=alert(1)>',
   "/a?x=\u0000y '`{}#ü",
   "/a?\uD800",
+  "https://x.test/de/a?q=1#h",
+  "HTTPS://x.test/DE/",
+  "http://x.test",
+  "http://x.test:8080/en//a/",
+  "https://x.test/%64e/a",
+  "https://[",
+  "ht\ttps://evil.com/de/a",
+  " https://evil.com/a",
+  "\nhttp://evil.com/a",
+  "https:/\tevil.com",
+  "mailto:a@x.test",
+  "TEL:+1",
+  "javascript:alert(1)",
+  "java\tscript:alert(1)",
+  "data:text/html,x",
+  "itms-apps://x",
 ];
 const PREFIXES = ["/", "/", "/", "", "//", "\\", " /"];
 const SUFFIXES = ["", "", "", "/", " /", "//", " "];
@@ -160,7 +176,10 @@ function requestPath(random: Random, locales: readonly string[], templates: stri
   const locale = pick(random, locales);
   const prefix = pick(random, [`/${locale}`, `/${locale}`, `/${locale.toUpperCase()}`, "", "", ""]);
   const suffix = pick(random, ["", "", "?q=1", "#h", "?a#b", '?q="<x>', "#'ü\t"]);
-  return `${prefix}${base.startsWith("/") ? "" : "/"}${base}${suffix}`;
+  const path = `${prefix}${base.startsWith("/") ? "" : "/"}${base}${suffix}`;
+  return random() < 0.05
+    ? `${pick(random, ["https://x.test", "http://x.test:3000"])}${path}`
+    : path;
 }
 
 /** The value `run` returns, or the message it throws. */

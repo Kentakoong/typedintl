@@ -99,14 +99,52 @@ export function getLocaleInfo(locale: string): LocaleInfo {
 }
 
 /**
- * One `Intl.DisplayNames` per language names are given in (a switcher names every locale), at most
- * 64: a server may be asked for any language.
+ * One `Intl.DisplayNames` per language names are given in and style (a switcher names every
+ * locale), at most 64: a server may be asked for any language.
  */
 const displayNames = /*#__PURE__*/ new Map<string, Intl.DisplayNames>();
 
+/** The name of `tag` in `inLocale`: as a dialect (`简体中文`) or standard (`中文（简体）`). */
+function nameOf(tag: string, inLocale: string, dialect: boolean): string | undefined {
+  const key = `${inLocale} ${dialect}`;
+  let names = displayNames.get(key);
+  if (names === undefined) {
+    names = new Intl.DisplayNames([inLocale], {
+      type: "language",
+      fallback: "none",
+      languageDisplay: dialect ? "dialect" : "standard",
+    });
+    if (displayNames.size >= 64) displayNames.clear();
+    displayNames.set(key, names);
+  }
+  return names.of(tag);
+}
+
+/**
+ * The tag to name `locale` by: for Chinese, its script (`zh-Hans` for `zh-CN`) when the region is
+ * the one that script is likely written in and CLDR has a name of its own for the script form
+ * (`简体中文`), as a reader picks Chinese by script. Any other tag is named as it is.
+ */
+function namedTag(locale: string, inLocale: string): string {
+  const parsed = new Intl.Locale(locale);
+  const { language, script, region } = parsed;
+  // Chinese only: readers pick it by script, while `az-IR` or `kk-CN` keep their regional names.
+  if (language !== "zh" || script !== undefined || region === undefined) return locale;
+  const scripted = `${language}-${parsed.maximize().script ?? ""}`;
+  const special = (tag: string): boolean =>
+    nameOf(tag, inLocale, true) !== nameOf(tag, inLocale, false);
+  return !special(locale) &&
+    special(scripted) &&
+    new Intl.Locale(scripted).maximize().region === region
+    ? scripted
+    : locale;
+}
+
 /**
  * The name of a locale in its own language (`Intl.DisplayNames`), for a language switcher:
- * `"ไทย"` for `th`, `"Deutsch"` for `de`, `"Français"` for `fr`. Pass `inLocale` for its name in
+ * `"ไทย"` for `th`, `"Deutsch"` for `de`, `"Français"` for `fr`, `"简体中文"` for `zh-CN` (a
+ * regional locale is named by its script when that is how CLDR names it, and the region is the
+ * script's own: `zh-HK` stays `"中文（中國香港特別行政區）"`). Pass `inLocale` for its name in
  * another language. The first letter is upper-cased in the language the name is written in, as a
  * menu entry starts.
  *
@@ -117,17 +155,12 @@ const displayNames = /*#__PURE__*/ new Map<string, Intl.DisplayNames>();
  * ```ts
  * getLocaleName("ja"); // "日本語"
  * getLocaleName("ja", "en"); // "Japanese"
+ * getLocaleName("zh-CN", "en"); // "Simplified Chinese"
  * ```
  */
 export function getLocaleName(locale: string, inLocale: string = locale): string | undefined {
   try {
-    let names = displayNames.get(inLocale);
-    if (names === undefined) {
-      names = new Intl.DisplayNames([inLocale], { type: "language", fallback: "none" });
-      if (displayNames.size >= 64) displayNames.clear();
-      displayNames.set(inLocale, names);
-    }
-    const name = names.of(locale);
+    const name = nameOf(namedTag(locale, inLocale), inLocale, true);
     if (name === undefined || name.length === 0) return undefined;
     const first = String.fromCodePoint(name.codePointAt(0) ?? 0);
     return `${first.toLocaleUpperCase(inLocale)}${name.slice(first.length)}`;

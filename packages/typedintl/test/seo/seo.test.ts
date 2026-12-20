@@ -241,7 +241,7 @@ describe("@typedintl/core/seo", () => {
       });
       expect(meta.openGraph).toEqual({
         locale: "fr_FR",
-        alternateLocale: ["en_US", "ja"],
+        alternateLocale: ["en_US", "ja_JP"],
       });
     });
 
@@ -280,7 +280,7 @@ describe("@typedintl/core/seo", () => {
       ]);
       expect(fromOverride.languages["x-default"]).toBeUndefined();
       expect(fromOverride.openGraph).toEqual({
-        locale: "ja",
+        locale: "ja_JP",
         alternateLocale: ["fr_FR"],
       });
     });
@@ -536,7 +536,7 @@ describe("seo metadata hardening", () => {
       routes,
     });
     expect(meta.openGraph.locale).toBe("zh_TW");
-    expect(meta.openGraph.alternateLocale).toEqual(["en"]);
+    expect(meta.openGraph.alternateLocale).toEqual(["en_US"]);
     for (const a of meta.alternates) expect(new URL(a.href).origin).toBe("https://example.com");
   });
 });

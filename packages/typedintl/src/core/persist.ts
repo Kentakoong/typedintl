@@ -191,10 +191,20 @@ export function createReady(
   let started: Promise<void> | undefined;
   let store: LocaleStore | undefined;
   let synced: string | undefined;
+  /**
+   * While `ready()` activates its first locale: what the loads announce meanwhile (the locale still
+   * active) is no change to store. The first locale is stored once active, unless `initial: false`;
+   * a locale the user picks meanwhile (neither the one active before nor the first) is stored once
+   * the load settles, even when it fails.
+   */
+  let quiet = false;
+  let before: string | undefined;
+  let picked: string | undefined;
   const sync = (locale: string): void => {
     if (locale === synced) return;
     synced = locale;
-    store?.write(locale);
+    if (!quiet) store?.write(locale);
+    else if (locale !== before && locale !== initial) picked = locale;
     document.documentElement.lang = locale;
   };
   let initial: string | undefined;
@@ -212,14 +222,22 @@ export function createReady(
       initial = pickInitial();
       target.subscribe(sync);
     }
+    quiet = true;
+    before = target.getLocale();
+    picked = undefined;
     try {
       await target.setLocale(initial);
+      quiet = typeof persist === "object" && persist.initial === false;
+      synced = undefined;
       sync(target.getLocale());
     } catch (error) {
       onLoadError(error, { locale: initial });
       // Mirror the fallback without storing it: a retry (or the next visit) aims for `initial`.
       document.documentElement.lang = target.getLocale();
       started = undefined;
+    } finally {
+      quiet = false;
+      if (picked !== undefined) store?.write(picked);
     }
   };
   return () => {

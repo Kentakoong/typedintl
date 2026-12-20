@@ -215,6 +215,15 @@ export interface PersistOptions {
    * @default "Lax"
    */
   readonly sameSite?: "Lax" | "Strict" | "None" | undefined;
+  /**
+   * Store the locale `ready()` starts in (the stored one, the browser's, or the default). `false`
+   * stores only later changes (`setLocale`, a language the user picks), so a visitor who never
+   * picks one keeps following the browser's languages. A pick made while `ready()` still loads
+   * its first locale is stored once that load settles (also when it fails), unless it is that
+   * same first locale.
+   * @default true
+   */
+  readonly initial?: boolean | undefined;
 }
 
 /** `"localStorage"`, `"cookie"`, options, or `false` to keep the choice in memory only. */
@@ -569,7 +578,7 @@ export interface I18nBase<
   /**
    * SPA bootstrap: picks the stored locale, else the best match for `navigator.languages`, else
    * the default; activates it (loading its catalog), and from then on persists every locale
-   * change and keeps `<html lang>` in sync. Resolves once the first locale is active, so the
+   * change (with `persist.initial: false`, not the first one) and keeps `<html lang>` in sync. Resolves once the first locale is active, so the
    * default language never flashes. Resolves immediately outside the browser. Idempotent. When
    * the initial locale fails to load it reports through `onLoadError`, keeps the default locale
    * and still resolves; the next call retries.

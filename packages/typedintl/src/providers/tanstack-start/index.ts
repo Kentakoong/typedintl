@@ -17,9 +17,9 @@ import type { LocaleRoutingOptions } from "../../server/route.js";
 export const LOCALE_HEADER = "x-typedintl-locale";
 
 /** What the preset needs from a `defineI18n()` result. */
-export interface LocaleMiddlewareI18n {
-  readonly locales: readonly string[];
-  readonly defaultLocale: string;
+export interface LocaleMiddlewareI18n<TLocale extends string = string> {
+  readonly locales: readonly TLocale[];
+  readonly defaultLocale: TLocale;
   readonly intl: { preloadLocale(this: void, locale: string): Promise<void> };
 }
 
@@ -90,6 +90,33 @@ const withVary = async (response: Response, extra: readonly string[]): Promise<R
     return copy;
   }
 };
+
+/** The `Vary` names a response gets when its locale did not come from the path. */
+const varyFor = (serverFn: boolean, cookie: string | false): string[] => {
+  const vary = serverFn ? [LOCALE_HEADER, "Accept-Language"] : ["Accept-Language"];
+  if (cookie !== false) vary.push("Cookie");
+  return vary;
+};
+
+/**
+ * `next()` in `locale`: its catalog loaded, inside `runWithLocale`, and the response varying on the
+ * headers detection read (none when the path named the locale).
+ */
+async function runIn<TResult extends { readonly response: Response }>(
+  i18n: LocaleMiddlewareI18n,
+  route: { readonly locale: string; readonly source: LocaleSource },
+  vary: readonly string[],
+  next: () => TResult | Promise<TResult>,
+): Promise<TResult> {
+  const { locale, source } = route;
+  const [{ runWithLocale }] = await Promise.all([
+    import("../../server/context.js"),
+    i18n.intl.preloadLocale(locale),
+  ]);
+  const result = await runWithLocale(locale, () => next());
+  if (source === "path") return result;
+  return { ...result, response: await withVary(result.response, vary) };
+}
 
 /**
  * TanStack Start request middleware: detects the locale, loads its catalog, runs the request inside
@@ -170,20 +197,10 @@ export function localeMiddleware(
     handlerType,
   }: RequestServerOptionsLike<TResult>): Promise<TResult> => {
     const route = await routeOf(request, handlerType);
-    const serverFn = handlerType === "serverFn";
     // Start answers a thrown `Response` with it, as it does `throw redirect()`.
     // oxlint-disable-next-line typescript/only-throw-error -- Start's redirect protocol
     if (route.redirect !== undefined) throw route.redirect;
-    const { locale, source } = route;
-    const [{ runWithLocale }] = await Promise.all([
-      import("../../server/context.js"),
-      i18n.intl.preloadLocale(locale),
-    ]);
-    const result = await runWithLocale(locale, () => next());
-    if (source === "path") return result;
-    const vary = serverFn ? [LOCALE_HEADER, "Accept-Language"] : ["Accept-Language"];
-    if (cookie !== false) vary.push("Cookie");
-    return { ...result, response: await withVary(result.response, vary) };
+    return runIn(i18n, route, varyFor(handlerType === "serverFn", cookie), next);
   };
   const types: LocaleRequestMiddleware["~types"] = {
     type: "request",
@@ -194,6 +211,120 @@ export function localeMiddleware(
     allServerContext: undefined,
   };
   return { "~types": types, options: { type: "request", server } };
+}
+
+/** What one call of a {@link localeStep} reads: Start's request middleware options will do. */
+export interface LocaleStepInput {
+  readonly request: Request;
+  /** What handles the request, as Start's middleware receives it (`"serverFn"`, `"router"`). */
+  readonly handlerType?: string | undefined;
+  /**
+   * The user's explicit choice for this call, in place of the step's `preferred` option: a locale
+   * (an account's language read after the session), a function of the request, or `null` for none.
+   * `undefined` uses the option.
+   */
+  readonly preferred?:
+    | string
+    | null
+    | ((request: Request) => string | null | undefined | PromiseLike<string | null | undefined>)
+    | undefined;
+}
+
+/** The request's locale, as one call of a {@link localeStep} decided it. */
+export interface LocaleStepResult<TLocale extends string = string> {
+  /** The request's locale, one of the app's. */
+  readonly locale: TLocale;
+  /** Where it came from. */
+  readonly source: LocaleSource;
+  /**
+   * The path without the base path and the locale segment: what the app's own routes see
+   * (`/courses` for `/admin/th/courses`).
+   */
+  readonly pathname: string;
+  /** Whether routing leaves the request alone: outside `basePath`, a file, or `ignoredPaths`. */
+  readonly ignored: boolean;
+  /**
+   * With `redirect`, the redirect a page request needs (`307`/`308`), for the app to send, add its
+   * cookies to, or replace with its own target. Never for a server function call.
+   */
+  readonly redirect: Response | undefined;
+  /**
+   * Runs the rest of the request in `locale`, as {@link localeMiddleware} does: loads its catalog,
+   * runs `next` inside `runWithLocale` (so `getRequestLocale()`, a route's reads and
+   * `setupNamespaceHydration`'s `locale: true` see it), and adds `Vary` for the headers detection
+   * read.
+   */
+  run<TResult extends { readonly response: Response }>(
+    next: () => TResult | Promise<TResult>,
+  ): Promise<TResult>;
+}
+
+/**
+ * {@link localeMiddleware} as a step an app calls between its own request steps, for an app that
+ * needs the locale in the middle of its middleware: after refusing a request, with a preferred
+ * locale known only once the session is read, or to add its cookies to the redirect or send
+ * another target. It decides as the middleware does (same options, `LOCALE_HEADER` for server
+ * function calls, `preferred` not asked for an ignored request), but hands the redirect back
+ * instead of throwing it, and runs the rest only when the app calls `run`. Call it as often as
+ * needed (before and after the session, say).
+ *
+ * @param i18n - The `defineI18n()` result.
+ * @param options - As {@link localeMiddleware} takes them.
+ * @returns `(input) => Promise<LocaleStepResult>`; `input` may be Start's middleware options.
+ * @example
+ * ```ts
+ * const locale = localeStep(i18n, { redirect: true, basePath: "/admin", ignoredPaths: ["/api"] });
+ * const appMiddleware = createMiddleware().server(async (options) => {
+ *   const session = await readSession(options.request);
+ *   const route = await locale({ ...options, preferred: session?.language ?? null });
+ *   if (route.redirect) return withSessionCookies(route.redirect);
+ *   return route.run(() => options.next({ context: { session } }));
+ * });
+ * ```
+ */
+export function localeStep<const TLocale extends string>(
+  i18n: LocaleMiddlewareI18n<TLocale>,
+  options: LocaleMiddlewareOptions = {},
+): (input: LocaleStepInput) => Promise<LocaleStepResult<TLocale>> {
+  const { cookie = "locale", path = true, redirect = false } = options;
+  const detection = {
+    locales: i18n.locales,
+    defaultLocale: i18n.defaultLocale,
+    cookieName: cookie === false ? undefined : cookie,
+    ignoreCookie: cookie === false,
+    basePath: options.basePath,
+    ignoredPaths: options.ignoredPaths,
+    trailingSlash: options.trailingSlash,
+  };
+  return async ({ request, handlerType, preferred = options.preferred }) => {
+    const routing = await import("../../server/route.js");
+    const serverFn = handlerType === "serverFn";
+    const page = !serverFn && handlerType !== "server";
+    const sent = serverFn ? request.headers.get(LOCALE_HEADER) : null;
+    const ask =
+      preferred === null || preferred === undefined
+        ? undefined
+        : () => (typeof preferred === "function" ? preferred(request) : preferred);
+    const fromHeader = i18n.locales.find((locale) => locale === sent);
+    let chosen: string | undefined = fromHeader;
+    if (chosen === undefined && page) chosen = await routing.preferredFor(request, detection, ask);
+    else if (chosen === undefined && ask) chosen = await routing.askPreferred(ask);
+    const route = routing.resolveLocaleRoute(request, {
+      ...detection,
+      preferred: chosen,
+      ignorePath: serverFn || !(path || redirect),
+      redirect: page && redirect,
+    });
+    const vary = varyFor(serverFn, cookie);
+    return {
+      locale: route.locale,
+      source: route.source,
+      pathname: route.pathname,
+      ignored: route.ignored,
+      redirect: route.redirect,
+      run: (next) => runIn(i18n, route, vary, next),
+    };
+  };
 }
 
 /** What {@link localeFunctionMiddleware} needs from a `defineI18n()` result. */
