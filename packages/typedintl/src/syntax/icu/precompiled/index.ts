@@ -1,7 +1,7 @@
 import { defineI18nWith } from "../../../core/define.js";
 import { createIntlWith } from "../../../core/intl.js";
 import type { SyntaxAdapter } from "../../../core/types.js";
-import { createICUAdapter, type ICUSyntaxOptions } from "../engine.js";
+import { createICUAdapter, type ICUSyntaxOptions, registryTemplates } from "../engine.js";
 import { ICUNotCompiledError } from "../errors.js";
 import { formatMessageWith, type FormatMessage } from "../format-message.js";
 import type { ICUCreateIntl, ICUDefineI18n } from "../intl.js";
@@ -34,11 +34,13 @@ const NOT_REGISTERED_HINT =
  * @throws Never at creation.
  */
 export function createICUSyntax(options?: ICUSyntaxOptions): SyntaxAdapter<"icu"> {
-  return createICUAdapter(options, (template) => {
-    const ir = getCompiled(template);
-    if (ir === undefined) throw new ICUNotCompiledError(template, NOT_REGISTERED_HINT);
-    return ir;
-  });
+  return createICUAdapter(
+    options,
+    registryTemplates(
+      getCompiled,
+      (template) => new ICUNotCompiledError(template, NOT_REGISTERED_HINT),
+    ),
+  );
 }
 
 /** Default precompiled ICU adapter (a shared `createICUSyntax()` instance). */

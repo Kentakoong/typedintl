@@ -14,7 +14,6 @@ import {
   memoSet,
   type NumberMemo,
 } from "../../intl/plural.js";
-import { withPlain } from "../../core/plain.js";
 import { ICUSyntaxError } from "./errors.js";
 import type { ICUNamedStyles, IRMatch, IRMessage, IRPart } from "./ir.js";
 
@@ -24,8 +23,8 @@ declare const Deno: unknown;
 // oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
 declare const __TYPEDINTL_DEV__: boolean | undefined;
 
-/** A template's IR, or what parsing it threw (thrown again on every use). */
-type ParseEntry = IRMessage | { readonly failed: unknown };
+/** What a template compiled to, or what compiling it threw (thrown again on every use). */
+type ParseEntry<TValue> = TValue | { readonly failed: unknown };
 
 /**
  * `parse` memoized in a bounded map with random replacement: a hit is one `Map#get`, and once
@@ -34,15 +33,15 @@ type ParseEntry = IRMessage | { readonly failed: unknown };
  * stay compiled when more templates than `maxSize` are in use. Failures are cached too, so a
  * malformed template is parsed once; each call still throws, so `createIntl` reports every use.
  *
- * @param parse - Template to IR; may throw.
+ * @param parse - Template to its compiled value (an object or a function); may throw.
  * @param maxSize - Most templates kept.
  * @returns The memoized parser.
  */
-export function cachedParse(
-  parse: (template: string) => IRMessage,
+export function cachedParse<TValue extends object>(
+  parse: (template: string) => TValue,
   maxSize: number,
-): (template: string) => IRMessage {
-  const entries = new Map<string, ParseEntry>();
+): (template: string) => TValue {
+  const entries = new Map<string, ParseEntry<TValue>>();
   /** The keys of `entries`, so a random one is found in O(1). */
   const keys: string[] = [];
   return (template) => {
@@ -62,12 +61,12 @@ export function cachedParse(
       }
       entries.set(template, entry);
     }
-    if ("failed" in entry) throw entry.failed;
+    if (typeof entry === "object" && "failed" in entry) throw entry.failed;
     return entry;
   };
 }
 
-/** Options shared by `createICUSyntax` and `createICURuntimeSyntax`. */
+/** Options of `createICUSyntax`, the parser's (`@typedintl/core/syntax/icu`) and the precompiled one. */
 export interface ICUSyntaxOptions {
   /** Custom named styles for `{n, number, name}`, `{d, date, name}` and `{t, time, name}`. */
   readonly styles?: ICUNamedStyles | undefined;
@@ -157,6 +156,9 @@ const DEFAULT_DATE: FormatPart = { type: "format", name: "", kind: "date", parse
 
 /** `{<…>}`, quotes and stray `}` all need the parser (a stray `}` must raise, not pass through). */
 const NEEDS_PARSE_RE = /[<{}'\\]/u;
+
+/** `PLAIN` of core/plain.ts (registered: importing it would bring the core runtime's chunk). */
+const PLAIN = /*#__PURE__*/ Symbol.for("typedintl.plain");
 
 /** Without these, the template is the output (see `PLAIN`). */
 const isPlain = (template: string): boolean => !NEEDS_PARSE_RE.test(template);
@@ -357,96 +359,6 @@ function evalLeaf(env: Env, part: Leaf, pound: Pound): string {
   return time === undefined ? `{${name}}` : formatterFor(env, part).format(time);
 }
 
-/** Appends text, merged into a preceding string; empty text is dropped. */
-function emitText(out: unknown[], text: string): void {
-  if (text === "") return;
-  const last = out.at(-1);
-  if (typeof last === "string") out[out.length - 1] = last + text;
-  else out.push(text);
-}
-
-/** Appends a tag callback's result (or a child of a tag without one). */
-function emitValue(out: unknown[], value: unknown): void {
-  if (typeof value === "string") emitText(out, value);
-  else out.push(value);
-}
-
-/**
- * The `format()` result of an output list: a string unless it holds non-string values (adjacent
- * strings are already merged, so an all-string list has one item at most).
- */
-function finish(out: unknown[]): string | unknown[] {
-  if (out.length > 1) return out;
-  const [first = ""] = out;
-  return typeof first === "string" ? first : out;
-}
-
-function branch(cases: IRMatch["cases"], key: string): readonly IRPart[] {
-  const raw = own(cases, key) ?? own(cases, "other");
-  return isPartList(raw) ? raw : [];
-}
-
-function evalMatch(env: Env, part: IRMatch, pound: Pound, out: unknown[]): void {
-  const { cases, kind } = part;
-  const raw = own(env.params, part.name);
-  if (kind === "select") {
-    evalParts(env, branch(cases, primitiveStr(raw) ?? ""), pound, out);
-    return;
-  }
-  if (typeof raw === "bigint") {
-    evalBigPlural(env, part, raw, out);
-    return;
-  }
-  const count = toPluralNumber(raw);
-  if (Number.isNaN(count)) {
-    evalParts(env, branch(cases, "other"), undefined, out);
-    return;
-  }
-  const adjusted = count - (part.offset ?? 0);
-  const exact = own(cases, `=${count}`);
-  const list = isPartList(exact)
-    ? exact
-    : branch(cases, pluralCategory(env, kind === "selectordinal", adjusted));
-  evalParts(env, list, adjusted, out);
-}
-
-/** A plural or selectordinal of a bigint count: `=n` and `#` stay exact. */
-function evalBigPlural(env: Env, part: IRMatch, count: bigint, out: unknown[]): void {
-  const { cases, kind } = part;
-  const adjusted = count - BigInt(part.offset ?? 0);
-  const exact = own(cases, `=${count}`);
-  const list = isPartList(exact)
-    ? exact
-    : branch(cases, pluralCategory(env, kind === "selectordinal", bigCategoryNumber(adjusted)));
-  evalParts(env, list, adjusted, out);
-}
-
-function evalTag(
-  env: Env,
-  part: Extract<IRPart, { type: "tag" }>,
-  pound: Pound,
-  out: unknown[],
-): void {
-  const children: unknown[] = [];
-  evalParts(env, part.children, pound, children);
-  if (env.toParts) {
-    out.push({ type: "tag", name: part.name, children: toMessageParts(children) });
-    return;
-  }
-  const fn = own(env.params, part.name);
-  if (isFn(fn)) emitValue(out, fn(finish(children)));
-  else for (const child of children) emitValue(out, child);
-}
-
-function evalParts(env: Env, parts: readonly IRPart[], pound: Pound, out: unknown[]): void {
-  for (const part of parts) {
-    if (part.type === "text") emitText(out, part.value);
-    else if (part.type === "match") evalMatch(env, part, pound, out);
-    else if (part.type === "tag") evalTag(env, part, pound, out);
-    else emitText(out, evalLeaf(env, part, pound));
-  }
-}
-
 /** Re-throws a non-syntax evaluation failure (e.g. a RangeError) with context. */
 function contextError(error: unknown, template: string, locale: string): Error {
   if (error instanceof ICUSyntaxError) return error;
@@ -458,27 +370,198 @@ function contextError(error: unknown, template: string, locale: string): Error {
 }
 
 /**
- * Build an ICU adapter around a template resolver. `resolve` maps a template that needs parsing
- * to its IR (parsing it, or looking it up in a precompiled map) and may throw; the error then
- * reaches `createIntl` as a `"format-error"`. Plain templates never reach `resolve`.
+ * The output of a part list: its text, or its items when a tag renderer returned something other
+ * than a string (adjacent strings merged, as `format()` returns them). An item list always holds
+ * a non-string.
+ */
+type Out = string | readonly unknown[];
+type VarPart = Extract<IRPart, { type: "var" }>;
+type TagPart = Extract<IRPart, { type: "tag" }>;
+
+/** What a plain template resolves to: formatted, it is its own output. */
+const AS_IS: IRMessage = { parts: [], meta: { hasMarkup: false } };
+
+/** A string param as it is; any other value through {@link evalLeaf}. */
+function varText(env: Env, part: VarPart): string {
+  const { params } = env;
+  const { name } = part;
+  const value =
+    params != null && name !== "__proto__" && Object.hasOwn(params, name)
+      ? params[name]
+      : undefined;
+  return typeof value === "string" ? value : evalLeaf(env, part, undefined);
+}
+
+/**
+ * `items` after the text `run`, appended to `out`: strings merged into the run, each other item
+ * pushed after it. Returns the run left at the end.
+ */
+function pushItems(out: unknown[], run: string, items: readonly unknown[]): string {
+  let text = run;
+  for (const item of items) {
+    if (typeof item === "string") {
+      text += item;
+      continue;
+    }
+    if (text !== "") out.push(text);
+    text = "";
+    out.push(item);
+  }
+  return text;
+}
+
+/**
+ * The output of `parts`, read straight from the IR: text is joined as it goes, so a message
+ * without tags allocates nothing but its string, and nothing is kept per template beyond its IR.
+ */
+function evalParts(env: Env, parts: readonly IRPart[], pound: Pound): Out {
+  let text = "";
+  let out: unknown[] | undefined;
+  for (const part of parts) {
+    let value: Out;
+    if (part.type === "text") value = part.value;
+    else if (part.type === "var") value = varText(env, part);
+    else if (part.type === "match") value = evalMatch(env, part, pound);
+    else if (part.type === "tag") value = evalTag(env, part, pound);
+    else value = evalLeaf(env, part, pound);
+    if (typeof value === "string") text += value;
+    else text = pushItems((out ??= []), text, value);
+  }
+  if (out === undefined) return text;
+  if (text !== "") out.push(text);
+  return out;
+}
+
+/** The items of an output, for `formatToParts`. */
+function itemsOf(value: Out): readonly unknown[] {
+  if (typeof value !== "string") return value;
+  return value === "" ? [] : [value];
+}
+
+/**
+ * A tag: its renderer's result for the children's output, the children as they are without a
+ * renderer, a tag part with `toParts`.
+ */
+function evalTag(env: Env, part: TagPart, pound: Pound): Out {
+  const inner = evalParts(env, part.children, pound);
+  if (env.toParts)
+    return [{ type: "tag", name: part.name, children: toMessageParts(itemsOf(inner)) }];
+  const fn = own(env.params, part.name);
+  if (!isFn(fn)) return inner;
+  const value = fn(inner);
+  return typeof value === "string" ? value : [value];
+}
+
+/** `=n` case keys of small counts, made once: a key made per call is a new string, slower to look up. */
+const EXACT_KEYS: string[] = [];
+
+/** The `=n` case key of `count` (its own text). */
+const exactKey = (count: number): string =>
+  Number.isInteger(count) && count >= 0 && count < 64
+    ? (EXACT_KEYS[count] ??= `=${count}`)
+    : `=${count}`;
+
+/**
+ * The own case `key` of `cases`, as `own` reads it, read first: a missing case (most `=n`) costs
+ * one load, without the `hasOwn`.
+ */
+function caseAt(cases: IRMatch["cases"], key: string): unknown {
+  const list: unknown = cases[key];
+  return list !== undefined && Object.hasOwn(cases, key) ? list : undefined;
+}
+
+/** The case `key` of a match (`other` when it has none), with `pound` as its count. */
+function evalCase(env: Env, part: IRMatch, key: string, pound: Pound): Out {
+  const list = caseAt(part.cases, key) ?? caseAt(part.cases, "other");
+  return isPartList(list) ? evalParts(env, list, pound) : "";
+}
+
+/**
+ * A `select`, `plural` or `selectordinal`: the case named by the value, else `other`; for counts,
+ * an `=n` case first (`n` written as the count's own text), then the locale's plural category.
+ */
+function evalMatch(env: Env, part: IRMatch, pound: Pound): Out {
+  const { name, kind, cases } = part;
+  const raw = own(env.params, name);
+  if (kind === "select") return evalCase(env, part, primitiveStr(raw) ?? "", pound);
+  const ordinal = kind === "selectordinal";
+  const offset = part.offset ?? 0;
+  if (typeof raw === "bigint") {
+    const adjusted = raw - BigInt(offset);
+    const exact = caseAt(cases, `=${raw}`);
+    if (isPartList(exact)) return evalParts(env, exact, adjusted);
+    return evalCase(env, part, pluralCategory(env, ordinal, bigCategoryNumber(adjusted)), adjusted);
+  }
+  const count = toPluralNumber(raw);
+  if (Number.isNaN(count)) return evalCase(env, part, "other", undefined);
+  const adjusted = count - offset;
+  const exact = caseAt(cases, exactKey(count));
+  if (isPartList(exact)) return evalParts(env, exact, adjusted);
+  return evalCase(env, part, pluralCategory(env, ordinal, adjusted), adjusted);
+}
+
+/** An adapter's state, from its options. */
+const createState = (options: ICUSyntaxOptions | undefined): ICUState => ({
+  cache: new Map(),
+  cacheSize: options?.cacheSize ?? DEFAULT_CACHE_SIZE,
+  styles: options?.styles,
+  timeZone: options?.timeZone === "" ? undefined : options?.timeZone,
+  locales: new Map(),
+  zones: new Map(),
+  memoSize: options?.memoSize ?? DEFAULT_MEMO_SIZE,
+});
+
+/** Most templates a parser's adapter keeps parsed; past it each new one replaces a random entry. */
+const MAX_TEMPLATES = 10_000;
+
+/**
+ * A parser's templates (a template always gives the same IR, or the same error): each parsed on
+ * first use and kept, at most {@link MAX_TEMPLATES} (see {@link cachedParse}); a plain one
+ * resolves to {@link AS_IS} without parsing.
+ *
+ * @param parse - Template to IR; may throw.
+ * @returns Template to IR, memoized.
+ */
+export const parsedTemplates = (
+  parse: (template: string) => IRMessage,
+): ((template: string) => IRMessage) =>
+  cachedParse((template) => (isPlain(template) ? AS_IS : parse(template)), MAX_TEMPLATES);
+
+/**
+ * A registry's templates (it may replace a template's IR, or hold it later): looked up on every
+ * use; one it does not hold resolves to {@link AS_IS} when plain, else throws.
+ *
+ * @param lookup - Template to IR, `undefined` for a template the registry does not hold.
+ * @param missing - The error for a template that is neither held nor plain.
+ * @returns Template to IR.
+ */
+export const registryTemplates =
+  (
+    lookup: (template: string) => IRMessage | undefined,
+    missing: (template: string) => Error,
+  ): ((template: string) => IRMessage) =>
+  (template) => {
+    const ir = lookup(template);
+    if (ir !== undefined) return ir;
+    if (isPlain(template)) return AS_IS;
+    throw missing(template);
+  };
+
+/**
+ * Build an ICU adapter around a template resolver ({@link parsedTemplates} or
+ * {@link registryTemplates}). Each call evaluates the template's IR in a fresh `Env`. A template
+ * that needs parsing reaches the parser or registry, which may throw; the error then reaches
+ * `createIntl` as a `"format-error"`.
  *
  * @param options - Named styles and formatter cache size.
- * @param resolve - Template to IR.
+ * @param irOf - Template to IR ({@link AS_IS} for a plain template).
  * @returns A `SyntaxAdapter<"icu">` owning its formatter caches.
  */
 export function createICUAdapter(
   options: ICUSyntaxOptions | undefined,
-  resolve: (template: string) => IRMessage,
+  irOf: (template: string) => IRMessage,
 ): SyntaxAdapter<"icu"> {
-  const st: ICUState = {
-    cache: new Map(),
-    cacheSize: options?.cacheSize ?? DEFAULT_CACHE_SIZE,
-    styles: options?.styles,
-    timeZone: options?.timeZone === "" ? undefined : options?.timeZone,
-    locales: new Map(),
-    zones: new Map(),
-    memoSize: options?.memoSize ?? DEFAULT_MEMO_SIZE,
-  };
+  const st = createState(options);
   // oxlint-disable-next-line eslint/max-params -- Hot path: an options object would allocate per call.
   const run = (
     template: string,
@@ -486,37 +569,36 @@ export function createICUAdapter(
     locale: string,
     context: FormatContext | undefined,
     toParts: boolean,
-  ): unknown[] => {
-    const ir = resolve(template);
-    const out: unknown[] = [];
-    const timeZone = context?.timeZone ?? st.timeZone;
+  ): Out => {
+    const ir = irOf(template);
+    if (ir === AS_IS) return toParts ? itemsOf(template) : template;
     try {
-      const missing = context?.reportMissingParam;
-      evalParts({ st, params, locale, timeZone, toParts, missing }, ir.parts, undefined, out);
+      return evalParts(
+        {
+          st,
+          params,
+          locale,
+          timeZone: context?.timeZone ?? st.timeZone,
+          toParts,
+          missing: context?.reportMissingParam,
+          tools: undefined,
+        },
+        ir.parts,
+        undefined,
+      );
     } catch (error) {
       throw contextError(error, template, locale);
     }
-    if (!toParts && !ir.meta.hasMarkup) {
-      // Without tags every item is a string, and adjacent strings are merged: one at most.
-      const [text = ""] = out;
-      return [typeof text === "string" ? text : ""];
-    }
-    return out;
   };
-
   const adapter: SyntaxAdapter<"icu"> = {
     id: "icu",
-    format: withPlain(
+    format: Object.assign(
       (template: string, params: Params, locale: string, context?: FormatContext) =>
-        isPlain(template) ? template : finish(run(template, params, locale, context, false)),
-      isPlain,
+        run(template, params, locale, context, false),
+      { [PLAIN]: isPlain },
     ),
-    formatToParts(template, params, locale, context) {
-      if (!NEEDS_PARSE_RE.test(template)) {
-        return template.length > 0 ? [{ type: "text", value: template }] : [];
-      }
-      return toMessageParts(run(template, params, locale, context, true));
-    },
+    formatToParts: (template, params, locale, context) =>
+      toMessageParts(itemsOf(run(template, params, locale, context, true))),
   };
   // Development only: production builds drop the statement whole, with `icuParamKinds` (the
   // guard of `createEngine`, core/intl.ts).
@@ -525,9 +607,10 @@ export function createICUAdapter(
       typeof __TYPEDINTL_DEV__ === "boolean") &&
     process.env.NODE_ENV !== "production"
   ) {
+    // A template's params are read from its IR, kept by a parser's adapter as for formatting.
     Object.assign(adapter, {
       paramKinds: (template: string) =>
-        NEEDS_PARSE_RE.test(template) ? icuParamKinds(resolve(template)) : {},
+        NEEDS_PARSE_RE.test(template) ? icuParamKinds(irOf(template)) : {},
     });
   }
   return adapter;

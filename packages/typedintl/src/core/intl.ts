@@ -324,17 +324,24 @@ function createTryFormat(
   context: FormatContext | undefined,
   report: ReportMissing | undefined,
 ): Engine["tryFormat"] {
+  if (report === undefined) {
+    // Nothing reports the key being formatted: no bookkeeping.
+    return (_key, template, params, locale) => {
+      try {
+        return syntax.format(template, params ?? undefined, locale, context);
+      } catch {
+        return FORMAT_FAILED;
+      }
+    };
+  }
   /** The key being formatted (formatting is synchronous). */
   let formatting = "";
-  const formatContext: FormatContext | undefined =
-    report === undefined
-      ? context
-      : {
-          ...context,
-          reportMissingParam: (param) => {
-            report(formatting, { reason: "missing-params", param });
-          },
-        };
+  const formatContext: FormatContext = {
+    ...context,
+    reportMissingParam: (param) => {
+      report(formatting, { reason: "missing-params", param });
+    },
+  };
   return (key, template, params, locale) => {
     // A tag renderer may call `t()` of this instance while it formats: restore the outer key.
     const outer = formatting;
@@ -342,7 +349,7 @@ function createTryFormat(
     try {
       return syntax.format(template, params ?? undefined, locale, formatContext);
     } catch (error) {
-      report?.(key, { reason: "format-error", error });
+      report(key, { reason: "format-error", error });
       return FORMAT_FAILED;
     } finally {
       formatting = outer;
