@@ -6,9 +6,15 @@ import type { MissingTranslationEvent, Namespace } from "../core/types.js";
  * - `"missing"`: no locale had the key.
  * - `"fallback"`: another locale supplied the message.
  * - `"not-loaded"`: the key's namespace had not loaded; its words arrive on a later render.
- * - `"missing-params"` and `"format-error"`: the message exists but could not be filled or formatted.
+ * - `"missing-params"`, `"invalid-param"` and `"format-error"`: the message exists but could not be filled or formatted.
  */
-export type MissKind = "missing" | "fallback" | "not-loaded" | "missing-params" | "format-error";
+export type MissKind =
+  | "missing"
+  | "fallback"
+  | "not-loaded"
+  | "missing-params"
+  | "format-error"
+  | "invalid-param";
 
 /** The kind of a miss event. */
 export function missKind(event: MissingTranslationEvent): MissKind {
@@ -77,6 +83,9 @@ function describeMiss(event: MissingTranslationEvent): string {
     return event.param === undefined
       ? `${where} was called without the params its message uses`
       : `${where} was called without "${event.param}"`;
+  }
+  if (kind === "invalid-param") {
+    return `${where} was called with a param of the wrong kind${event.param === undefined ? "" : ` ("${event.param}")`}`;
   }
   if (kind === "format-error") return `${where} could not be formatted`;
   return `${where} is missing in every locale`;

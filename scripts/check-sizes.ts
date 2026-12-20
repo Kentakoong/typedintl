@@ -270,7 +270,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4481 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4663 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4799 B + 1%.
-    maxGzipBytes: 5300,
+    // 0.7.0, +~480 B: the miss recorder under `createTestIntl` (`strict`, `verify()`, typed events, `MissError`). Measured 5372 B + 1%.
+    maxGzipBytes: 5420,
   },
   {
     name: "@typedintl/core/syntax/i18next",
