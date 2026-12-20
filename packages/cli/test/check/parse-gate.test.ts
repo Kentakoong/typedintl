@@ -254,7 +254,7 @@ describe("the parse gate", { timeout: 60_000 }, () => {
     try {
       const failure = parseCatalogModule("en.ts", wideArray);
       expect(failure.errors[0]?.message).toMatch(
-        /^(could not be parsed in a separate process \(exit code 2: .+\)|could not be checked for nesting that crashes the parser: .+)$/u,
+        /^(could not be parsed in a separate process \(exit code 2: .+\)|could not be checked for nesting that crashes the parser: .+|could not be parsed in-process \(.+\))$/u,
       );
     } finally {
       if (before === undefined) delete process.env["TYPEDINTL_NO_RAW_TRANSFER"];

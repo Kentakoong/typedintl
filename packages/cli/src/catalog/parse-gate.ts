@@ -442,6 +442,19 @@ function childEnvironment(): NodeJS.ProcessEnv {
 const UNPROVEN =
   "could not be checked for nesting that crashes the parser: the gate cannot read it exactly, and this system gives no small stack to try it on first";
 
+/**
+ * The in-process parse, with a throw that is not a parse error (the parser failing to hand back a
+ * tree too large for a string, where raw transfer is missing) as a failed parse naming why.
+ */
+function inProcess(parse: () => ParseResult): GatedParse {
+  try {
+    return parse();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return failed(`could not be parsed in-process (${reason})`);
+  }
+}
+
 /** A parse that failed with `message` and no position. */
 function failed(message: string): GatedParse {
   return { program: parseSync("empty.ts", "").program, errors: [{ message, labels: [] }] };
@@ -575,11 +588,11 @@ export function parseCatalogModule(
 ): GatedParse {
   const options = dialectOptions(file) ?? {};
   const jsx = options.lang === undefined ? !NO_JSX_RE.test(file) : options.lang === "jsx";
-  if (isSureToParse(source, jsx)) return parse();
+  if (isSureToParse(source, jsx)) return inProcess(parse);
   if (!smallStack()) {
     // The child's parse proves nothing here, so the nesting that is certain is all the gate has.
-    return isSureToParse(source, jsx, true) ? parse() : failed(UNPROVEN);
+    return isSureToParse(source, jsx, true) ? inProcess(parse) : failed(UNPROVEN);
   }
   const problem = cachedChildProblem(file, source, options);
-  return problem === undefined ? parse() : failed(problem);
+  return problem === undefined ? inProcess(parse) : failed(problem);
 }

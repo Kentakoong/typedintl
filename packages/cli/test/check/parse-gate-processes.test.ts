@@ -120,4 +120,18 @@ describe("the parse gate's processes", { timeout: 60_000 }, () => {
     expect(parseCatalogModule("en.ts", unsure("honoured"), undefined, honoured).errors).toEqual([]);
     expect(starts()).toBe(1);
   });
+
+  it("turns a parser failure that is no parse error into a refused catalog", () => {
+    // Without raw transfer a tree too large for a string cannot be handed back (Windows).
+    const result = parseCatalogModule("en.ts", words('"A"'), () => {
+      throw new Error("Failed to convert rust `String` into napi `string`");
+    });
+    expect(result.errors).toEqual([
+      {
+        message:
+          "could not be parsed in-process (Failed to convert rust `String` into napi `string`)",
+        labels: [],
+      },
+    ]);
+  });
 });
