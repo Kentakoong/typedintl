@@ -534,6 +534,11 @@ describe("cjk-latin-spacing", () => {
     "ゲーム 3D モデル",
     "slate-900 のような",
     "UTF-8 で書く",
+    // A Latin word ending in a digit meets Japanese as a number does: no space.
+    "UTF-8で書く",
+    "h1～h6に",
+    "ver2に更新",
+    "x1に設定",
     "<medium>{name}</medium>の承認",
     "<key>{modifier}</key> <key>↵</key> で保存",
     "このページは {app} のアプリ内ブラウザー",

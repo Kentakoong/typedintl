@@ -139,24 +139,16 @@ const WORD_BEFORE_RE = /(?![ºª])\p{L}[ \u00A0]?$/u;
 
 /**
  * Words after a number that are no counted noun: units (`{size} MB`), and words that qualify the
- * number or the list (`{n} more`, `{n} or less`, `{n} in stock`, `{n} new`).
+ * number or the list (`{n} more`, `{n} or less`, `{n} done`).
  */
 const NOT_A_NOUN = new Set([
-  // Time units: hand-formatted-value reports them (format them as units).
   "h",
   "hr",
   "hrs",
   "min",
   "mins",
-  "minute",
-  "minutes",
-  "hour",
-  "hours",
   "sec",
   "secs",
-  "second",
-  "seconds",
-  "percent",
   "mb",
   "kb",
   "gb",
@@ -180,17 +172,33 @@ const NOT_A_NOUN = new Set([
   "of",
   "and",
   "to",
+  "found",
+  "done",
+  "failed",
+  "active",
+  "off",
+]);
+
+/**
+ * English words after a count that are no counted noun, read by `count-without-plural` in
+ * English only (`plural-parity` still reads `{count} minutes` in French as a plain count): time
+ * units, which `hand-formatted-value` reports, prepositions (`{n} in stock`) and adjectives
+ * (`{n} new`, `{n} unpaid`).
+ */
+const ENGLISH_QUALIFIERS: ReadonlySet<string> = new Set([
+  "minute",
+  "minutes",
+  "hour",
+  "hours",
+  "second",
+  "seconds",
+  "percent",
   "in",
   "on",
   "at",
   "per",
   "out",
   "left",
-  "found",
-  "done",
-  "failed",
-  "active",
-  "off",
   "new",
   "unread",
   "open",
@@ -212,9 +220,60 @@ const NOT_A_NOUN = new Set([
  */
 const PARTICIPLE_RE = /^[a-z]{3,}(?:ed|ing)$/u;
 
-/** Whether `word`, after a number in `locale`, is an English participle rather than a noun. */
-export const isParticipleAfter = (locale: string, word: string): boolean =>
-  languageOf(locale) === "en" && PARTICIPLE_RE.test(word);
+/** English nouns that end like a participle: after a count they are counted, so need a plural. */
+const ING_ED_NOUNS: ReadonlySet<string> = new Set([
+  "beginning",
+  "being",
+  "booking",
+  "breed",
+  "building",
+  "ceiling",
+  "clothing",
+  "creed",
+  "drawing",
+  "duckling",
+  "earring",
+  "ending",
+  "evening",
+  "feeling",
+  "filing",
+  "finding",
+  "heading",
+  "holding",
+  "hundred",
+  "listing",
+  "meeting",
+  "morning",
+  "offering",
+  "opening",
+  "painting",
+  "posting",
+  "pudding",
+  "rating",
+  "reading",
+  "recording",
+  "saving",
+  "screening",
+  "seed",
+  "setting",
+  "sibling",
+  "speed",
+  "spring",
+  "steed",
+  "string",
+  "swing",
+  "thing",
+  "warning",
+  "wedding",
+  "wing",
+]);
+
+/** Whether `word`, after a count in `locale`, says what the counted things are, not what they are. */
+const isQualifierAfter = (locale: string, word: string): boolean => {
+  if (languageOf(locale) !== "en") return false;
+  const lower = word.toLowerCase();
+  return ENGLISH_QUALIFIERS.has(lower) || (PARTICIPLE_RE.test(word) && !ING_ED_NOUNS.has(lower));
+};
 
 /** Parts that print a value, so a word between two of them is a joiner (`{n} of {total}`). */
 const isValuePart = (part: IRPart | undefined): boolean =>
@@ -309,6 +368,9 @@ export function bareCountArgs(parts: readonly IRPart[]): readonly BareCount[] {
   return counts.filter(({ name }) => !plural.has(name));
 }
 
-/** The names of `counts` read as counted nouns in `locale` (English participles left out). */
+/**
+ * The names of `counts` read as counted nouns in `locale` (English participles and qualifiers left
+ * out).
+ */
 export const countedNames = (counts: readonly BareCount[], locale: string): Set<string> =>
-  new Set(counts.filter(({ word }) => !isParticipleAfter(locale, word)).map(({ name }) => name));
+  new Set(counts.filter(({ word }) => !isQualifierAfter(locale, word)).map(({ name }) => name));

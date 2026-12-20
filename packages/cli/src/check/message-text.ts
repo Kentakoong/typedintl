@@ -393,8 +393,11 @@ function literalValues(run: string, english: boolean): string[] {
 // --- cjk-latin-spacing --------------------------------------------------------------------------
 
 const CJK = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー`;
-/** A Latin word, with the `+` signs that end a name (`C++`), before CJK text. */
-const LATIN_WORD_THEN_CJK_RE = new RegExp(`[A-Za-z][A-Za-z0-9]*\\+*(?=[${CJK}])`, "gu");
+/**
+ * A Latin letter, with the `+` signs that end a name (`C++`), before CJK text. A word that ends
+ * in a digit (`h6に`, `UTF-8で`) meets the CJK text as a number does, which takes no space.
+ */
+const LATIN_WORD_THEN_CJK_RE = new RegExp(`[A-Za-z]\\+*(?=[${CJK}])`, "gu");
 const CJK_THEN_LATIN_RE = new RegExp(`(?<=[${CJK}])[A-Za-z]`, "gu");
 /**
  * A number on its own: digits, with `,` `.` or `:` between groups, that are no part of a Latin

@@ -389,6 +389,22 @@ describe("count-without-plural", () => {
     ).toEqual([]);
   });
 
+  it("reads -ing and -ed nouns as nouns, not participles", async () => {
+    const nouns = [
+      "{count} warning",
+      "{count} meeting",
+      "{count} building",
+      "{count} booking",
+      "{count} string",
+      "{count} wedding",
+      "{count} hundred",
+      "{count} recording",
+      "{count} setting",
+    ];
+    const found = await Promise.all(nouns.map((message) => bare(message, ["en"])));
+    expect(found).toEqual(nouns.map(() => ["en:k"]));
+  });
+
   it("reads -ed and -ing as a participle in English only", async () => {
     const dutch = await run({ nl: { k: "{count} bestelling" } }, ["k"], {
       ...ON,
@@ -460,6 +476,16 @@ describe("plural-parity", () => {
         "de",
       ]),
     ).toEqual(["de:k"]);
+  });
+
+  it("reads the English qualifiers after a count in English only", async () => {
+    const en = "{count, plural, one {# minute} other {# minutes}}";
+    expect(await parity(en, "{count} minutes", ["en", "fr"])).toEqual(["fr:k"]);
+    const words = ["new", "open", "total", "due", "complete", "seconds", "hours"];
+    const found = await Promise.all(
+      words.map((word) => parity(EN, `{count} ${word}`, ["en", "fr"])),
+    );
+    expect(found).toEqual(words.map(() => ["fr:k"]));
   });
 
   it("covers selectordinal, whose only-other locales are exempt (ru, ja)", async () => {
