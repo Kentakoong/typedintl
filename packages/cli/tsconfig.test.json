@@ -22,6 +22,8 @@
     "test/fixtures/convert-*/**",
     "test/fixtures/vite-ns-workspace/**",
     // Routes importing router packages it stubs: its own tsconfig maps them to the stubs.
-    "test/fixtures/vite-ns-routes/**"
+    "test/fixtures/vite-ns-routes/**",
+    // `src/api-errors.ts` is what its test generates (`typedintl gen errors --lang ts`).
+    "test/fixtures/lazy-registry-app/**"
   ]
 }

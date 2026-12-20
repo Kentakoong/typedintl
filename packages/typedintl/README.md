@@ -319,6 +319,40 @@ formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hour
 - `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
 - A compact amount is `money(minor, "USD", { notation: "compact" })`.
 
+## Error client without the registry at startup
+
+A generated registry (`typedintl gen errors --lang ts`) holds a definition for every code, so a large API's registry is the biggest part of its error client. `typedintl gen errors --lang ts` writes only what the runtime reads (defaults and documentation are left out; `--titles` keeps each code's title). To keep what is left out of the first load too, give the client a loader instead of the registry. The module is fetched on the first `parse()` (or `preload()`), `parse()` waits for it, and the types come from the module (`api-errors.ts` is the generated file):
+
+```ts
+// api-errors.ts
+import { defineErrors } from "@typedintl/core/errors";
+
+export const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["auth"],
+  codes: {
+    "auth.email_taken": { status: 409, surface: "field", params: { email: { type: "string" } } },
+  },
+} as const);
+// errors-client.ts
+import { createErrorClient, type ErrorClientIntl } from "@typedintl/core/errors";
+
+declare const intl: ErrorClientIntl;
+
+// `import("./api-errors")` is a separate chunk: the entry never imports the registry.
+export const errors = createErrorClient(() => import("./api-errors"), { intl });
+
+export async function describeFailure(response: Response): Promise<string> {
+  const problem = await errors.parse(response); // loads the registry first, once
+  return errors.present(problem).message;
+}
+```
+
+`bindErrors(() => import("./api-errors"), options)` does the same for `defineI18n({ errors })`: every client of the binding shares one load. A module with one registry export needs no `.then`; with several, pick one: `() => import("./api-errors").then((module) => module.apiErrors)`.
+
+Before the registry arrives, the synchronous methods (`from`, `message`, `present`, `toFormErrors`, `is`, `t`) treat every code as unknown: the generic copy for its status, never a throw, and they start the load. `errors.ready` says whether it is loaded, and `await errors.preload()` loads it ahead (on idle, or when a form mounts) so a first synchronous render is already correct. A load that fails is reported to `onIssue` (`registry-load-failed`) and tried again by the next `parse()` or `preload()`.
+
 ## Testing
 
 `@typedintl/core/testing` has what component tests need:
@@ -370,7 +404,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files | 11.3 KB with `defineI18n`      |
 | `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                                                                                                                  | 0.1 KB                         |
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                 | 4.2 KB                         |
-| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.4 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (7.7 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                    | 1.4 to 7.7 KB                  |
+| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.4 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (8.0 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                    | 1.4 to 8.0 KB                  |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                             | 2.2 KB                         |
 | `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.9 KB), an instance that records misses                                                                                      | 2.1 KB                         |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                | –                              |

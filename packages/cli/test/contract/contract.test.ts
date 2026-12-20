@@ -503,11 +503,12 @@ describe("typedintl contract check", () => {
     const doc = structuredClone(REGISTRY);
     doc.codes["auth.email_taken"].title = "Retitled";
     await sources.writeFile("errors.registry.json", JSON.stringify(doc));
-    // The hash ignores titles, but the generated files now differ from the registry.
+    // The hash ignores titles, but the full JSON projection now differs from the registry (the
+    // compact TypeScript module holds no titles, so it stays as generated).
     expect(await run("contract", "check")).toBe(1);
-    expect(stdout.join("\n")).toContain(
-      "[contract-generated-stale] src/errors.registry.ts is stale",
-    );
+    const stale = stdout.join("\n");
+    expect(stale).toContain("[contract-generated-stale] public/errors.json is stale");
+    expect(stale).not.toContain("src/errors.registry.ts is stale");
     stdout.length = 0;
     await sources.writeFile(
       "errors.registry.json",

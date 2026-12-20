@@ -248,14 +248,17 @@ const GEN_HELP = `Usage: typedintl gen errors --lang <ts|json|go|py> --registry 
 Project an error registry (typedintl/errors-registry@1). The registry is validated first.
 
 Options:
-      --lang <lang>         ts: an "as const" data module wrapped in defineErrors (for JSON-first
-                            projects); json: the canonical sorted projection; go: a Go package
+      --lang <lang>         ts: a compact "as const" data module wrapped in defineErrors (for
+                            JSON-first projects; defaults and documentation left out); json: the canonical sorted projection; go: a Go package
                             (typed params, constructors, Registry, plus problem.go and its
                             build-tagged checks next to --out); py: one stdlib-only Python module
                             (required)
       --registry <file>     Registry: .json, or a module exporting a defineErrors registry (required)
       --out <file>          Write to a file instead of stdout (required for --lang go)
       --public              Strip descriptions, owners, extensions and internal codes
+      --titles              Keep each code's title in --lang ts (the fallback message of a code
+                            without a catalog entry; the module is otherwise stripped to what the
+                            runtime reads)
       --check               Write nothing; exit 1 when --out (or a Go runtime file next to it) is
                             missing or differs from what would be generated (CI)
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
@@ -1610,6 +1613,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
         registry: { type: "string" },
         out: { type: "string" },
         public: { type: "boolean", default: false },
+        titles: { type: "boolean", default: false },
         check: { type: "boolean", default: false },
         name: { type: "string" },
         export: { type: "string" },
@@ -1638,6 +1642,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
     lang: values.lang,
     registry: values.registry,
     public: values.public,
+    titles: values.titles,
     name: values.name,
     exportName: values.export,
     package: values.package,

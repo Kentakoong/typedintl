@@ -549,7 +549,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // -~45 B: an unknown time zone is retried without it, instead of a cache of known zones.
     // +~45 B: a degraded problem's own message, and a render without the probed params (measured 19182 B).
     // +~35 B: probe renders report nothing, and params named like `Object.prototype` members count as missing. Measured 19217 B.
-    maxGzipBytes: 19255,
+    // +~295 B: a registry given as a loader (`() => import("./api-errors")`): the load, its shared
+    // result, `preload()` and `ready`, and the empty registry before it arrives. Measured 19547 B.
+    maxGzipBytes: 19745,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -584,7 +586,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // -~40 B: an unknown time zone is retried without it, instead of a cache of known zones.
     // +~45 B: a degraded problem's own message, and a render without the probed params (measured 7849 B).
     // +~10 B: same (see core/errors). Measured 7890 B.
-    maxGzipBytes: 7925,
+    // +~305 B: a registry given as a loader, `preload()` and `ready` (see core/errors). Measured 8211 B.
+    maxGzipBytes: 8295,
   },
   {
     name: "typedintl/errors (contract)",
@@ -763,7 +766,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // -~45 B: unknown time zones retried without the zone (see the client budget).
     // +~40 B: a degraded problem's own message, and a render without the probed params (see client).
     // +~15 B: same. Measured 7934 B.
-    maxGzipBytes: 7970,
+    // +~320 B: a registry given as a loader, in both `createErrorClient` and `bindErrors` (shared
+    // by every client of a binding). Measured 8253 B.
+    maxGzipBytes: 8340,
   },
 ];
 
