@@ -210,6 +210,18 @@ describe("readCatalogFile: only words", () => {
     expect(() => readCatalogFile("th.json", deep)).toThrow(/^th\.json: /u);
   });
 
+  it("refuses nesting hidden in a template's value or after a regex that holds a quote", () => {
+    const levels = 6000;
+    const nested = `${"{ a: ".repeat(levels)}"x"${" }".repeat(levels)}`;
+    for (const source of [
+      `export default { a: \`\${${nested}}\` };\n`,
+      `const re = /'/;\nexport default ${nested};\n// '\n`,
+      `const re = /[/']/;\nexport default ${nested};\n// '\n`,
+    ]) {
+      expect(() => readCatalogFile("en.ts", source)).toThrow(/^en\.ts: .*nested/u);
+    }
+  });
+
   it("refuses a module nested too deep to parse safely, naming the file", () => {
     const deep = `export default ${"{ a: ".repeat(6000)}"x"${" }".repeat(6000)};\n`;
     expect(() => readCatalogFile("en.ts", deep)).toThrow(/^en\.ts: .*nested/u);

@@ -516,12 +516,15 @@ function isExpressionDeclaration(decl: unknown): decl is Expression {
 function collectDeclarations(
   declarations: readonly VariableDeclarator[],
   vars: Map<string, Expression>,
+  destructured?: Expression[],
 ): Expression | undefined {
   let first: Expression | undefined;
   for (const decl of declarations) {
     if (decl.id.type === "Identifier" && decl.init) {
       vars.set(decl.id.name, decl.init);
       first ??= decl.init;
+    } else if (decl.init) {
+      destructured?.push(decl.init);
     }
   }
   return first;
@@ -616,27 +619,40 @@ export function readModuleCatalog(
 /** A module's top-level variables, and the expression it exports as its catalog. */
 function moduleBindings(program: Program): {
   readonly vars: Map<string, Expression>;
+  /** What a destructuring declaration (`const { a } = value`) destructures. */
+  readonly destructured: readonly Expression[];
   readonly target: Expression | undefined;
 } {
   const vars = new Map<string, Expression>();
+  const destructured: Expression[] = [];
   let defaultExpr: Expression | undefined;
   let defaultName: string | undefined;
   let firstExportedObj: Expression | undefined;
   for (const stmt of program.body) {
     if (stmt.type === "VariableDeclaration") {
-      collectDeclarations(stmt.declarations, vars);
+      collectDeclarations(stmt.declarations, vars, destructured);
     } else if (stmt.type === "ExportDefaultDeclaration") {
       if (isExpressionDeclaration(stmt.declaration)) defaultExpr = stmt.declaration;
     } else if (stmt.type === "ExportNamedDeclaration") {
       if (stmt.declaration?.type === "VariableDeclaration") {
-        firstExportedObj ??= collectDeclarations(stmt.declaration.declarations, vars);
+        const { declarations } = stmt.declaration;
+        // Only the exported declarations up to the first that binds a name are read as constants.
+        if (firstExportedObj === undefined) {
+          firstExportedObj = collectDeclarations(declarations, vars, destructured);
+        } else {
+          collectDeclarations(declarations, new Map(), destructured);
+        }
       }
       defaultName ??= defaultSpecifier(stmt);
     }
   }
   // `export { words as default }` default-exports `words`, wherever it is declared.
   const named = defaultName === undefined ? undefined : vars.get(defaultName);
-  return { vars, target: defaultExpr ?? (defaultName === undefined ? firstExportedObj : named) };
+  return {
+    vars,
+    destructured,
+    target: defaultExpr ?? (defaultName === undefined ? firstExportedObj : named),
+  };
 }
 
 /**
@@ -655,7 +671,7 @@ export function programCatalog(
   collect: CatalogCollectors = {},
   starts: readonly number[] = buildLineStarts(source),
 ): ParsedValueNode | undefined {
-  const { vars, target } = moduleBindings(program);
+  const { vars, destructured, target } = moduleBindings(program);
   if (target === undefined) return undefined;
   const empty: ParsedValueNode = { kind: "object", value: new Map(), line: 1, column: 1 };
   const env: EvalEnv = {
@@ -668,12 +684,16 @@ export function programCatalog(
     budget: nodeBudget(source),
   };
   const value = evalAstExpression(target, env) ?? empty;
-  if (collect.everyConstant === true) evaluateTheRest(vars, env);
+  if (collect.everyConstant === true) {
+    evaluateTheRest(vars, env);
+    for (const init of destructured) evalAstExpression(init, env);
+  }
   return value;
 }
 
 /**
- * Evaluate the constants the words did not use, for what they hold (`const pwn = run("id")`). A
+ * Evaluate the constants the words did not use, for what they hold (`const pwn = run("id")`); the
+ * caller evaluates what destructuring declarations destructure. A
  * curried helper bound to a name (`const check = errorMessages(registry)`) is a function the words
  * call, not a value.
  */

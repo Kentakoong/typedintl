@@ -66,50 +66,149 @@ export function offsetToLineCol(
 
 /** Brackets a source may nest before its parser is not asked to read it (it can crash deeper). */
 export const MAX_SOURCE_NESTING = 1000;
+/**
+ * Brackets a source may nest counting every one, also in strings, comments and regexes: a bound no
+ * misreading of where a string ends can get around.
+ */
+const MAX_RAW_NESTING = 2500;
 
 const OPENERS = new Set(["(", "[", "{"]);
 const CLOSERS = new Set([")", "]", "}"]);
-const QUOTES = new Set(['"', "'", "`"]);
+/** Characters after which a `/` starts a regex, not a division. */
+const BEFORE_REGEX = new Set("(,=:[!&|?{};+-*%<>~^");
+/** Words after which a `/` starts a regex. */
+const KEYWORDS_BEFORE_REGEX = new Set([
+  "return",
+  "typeof",
+  "case",
+  "do",
+  "else",
+  "in",
+  "of",
+  "void",
+  "yield",
+  "await",
+  "delete",
+  "instanceof",
+  "new",
+]);
+const WORD_CHAR_RE = /[\w$]/u;
 
-/** Where the string or comment starting at `index` ends (its last character), or `undefined`. */
-function skipQuoted(source: string, index: number): number | undefined {
-  const char = source[index] ?? "";
-  if (QUOTES.has(char)) {
-    let at = index + 1;
-    while (at < source.length && source[at] !== char) at += source[at] === "\\" ? 2 : 1;
-    return at;
+/** Where a `'` or `"` string starting at `index` ends (its closing quote). */
+function stringEnd(source: string, index: number): number {
+  const quote = source[index];
+  let at = index + 1;
+  while (at < source.length && source[at] !== quote) at += source[at] === "\\" ? 2 : 1;
+  return at;
+}
+
+/** Where a regex starting at `index` ends (its closing `/`, or the end of its line). */
+function regexEnd(source: string, index: number): number {
+  let inClass = false;
+  for (let at = index + 1; at < source.length; at++) {
+    const char = source[at];
+    if (char === "\\") at++;
+    else if (char === "\n") return at;
+    else if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) return at;
   }
+  return source.length;
+}
+
+/**
+ * Where a template's text starting at `index` stops: at its closing backtick (`opens` false), or at
+ * the `{` of a `${` (`opens` true).
+ */
+function templateStop(source: string, index: number): { at: number; opens: boolean } {
+  for (let at = index; at < source.length; at++) {
+    const char = source[at];
+    if (char === "\\") at++;
+    else if (char === "`") return { at, opens: false };
+    else if (char === "$" && source[at + 1] === "{") return { at: at + 1, opens: true };
+  }
+  return { at: source.length, opens: false };
+}
+
+/** Whether a `/` at `index` starts a regex, judged by what precedes it. */
+function startsRegex(source: string, index: number): boolean {
+  let at = index - 1;
+  while (at >= 0 && /\s/u.test(source[at] ?? "")) at--;
+  const before = source[at] ?? "";
+  if (before === "" || BEFORE_REGEX.has(before)) return true;
+  if (!WORD_CHAR_RE.test(before)) return false;
+  let start = at;
+  while (start > 0 && WORD_CHAR_RE.test(source[start - 1] ?? "")) start--;
+  return KEYWORDS_BEFORE_REGEX.has(source.slice(start, at + 1));
+}
+
+/** Where the comment, string or regex starting at `index` ends, or `undefined` for none. */
+function skipped(source: string, index: number): number | undefined {
+  const char = source[index];
+  if (char === '"' || char === "'") return stringEnd(source, index);
   if (char !== "/") return undefined;
   const next = source[index + 1];
   if (next === "/") {
     const end = source.indexOf("\n", index);
     return end === -1 ? source.length : end;
   }
-  if (next !== "*") return undefined;
-  const end = source.indexOf("*/", index + 2);
-  return end === -1 ? source.length : end + 1;
+  if (next === "*") {
+    const end = source.indexOf("*/", index + 2);
+    return end === -1 ? source.length : end + 1;
+  }
+  return startsRegex(source, index) ? regexEnd(source, index) : undefined;
 }
 
 /**
- * Whether `source` nests brackets (`(`, `[`, `{`) deeper than {@link MAX_SOURCE_NESTING}, outside
- * strings and comments: a quick scan before parsing, since the parser crashes the process on a
- * file nested some thousands deep. A template's `${}` counts as a string, so it may undercount.
+ * The deepest nesting of brackets outside strings, comments and regexes, counting a template's
+ * `${}` and what it holds, stopping once past `limit`.
  */
-export function nestsTooDeep(source: string): boolean {
+function codeNesting(source: string, limit: number): number {
   let depth = 0;
-  for (let index = 0; index < source.length; index++) {
-    const skipped = skipQuoted(source, index);
-    if (skipped !== undefined) {
-      index = skipped;
-      continue;
-    }
+  // The depth at which each template `${` opened, innermost last.
+  const templates: number[] = [];
+  for (let index = 0; index < source.length && depth <= limit; index++) {
     const char = source[index] ?? "";
-    if (OPENERS.has(char)) {
+    const end = skipped(source, index);
+    if (end !== undefined) {
+      index = end;
+    } else if (char === "`" || (char === "}" && templates.at(-1) === depth)) {
+      if (char === "}") {
+        templates.pop();
+        depth--;
+      }
+      const stop = templateStop(source, index + 1);
+      index = stop.at;
+      if (stop.opens) templates.push(++depth);
+    } else if (OPENERS.has(char)) {
       depth++;
-      if (depth > MAX_SOURCE_NESTING) return true;
     } else if (CLOSERS.has(char)) {
       depth = Math.max(0, depth - 1);
     }
   }
-  return false;
+  return depth;
+}
+
+/** The deepest nesting of every bracket in `source`, strings and comments too, past `limit`. */
+function rawNesting(source: string, limit: number): number {
+  let depth = 0;
+  for (let index = 0; index < source.length && depth <= limit; index++) {
+    const char = source[index] ?? "";
+    if (OPENERS.has(char)) depth++;
+    else if (CLOSERS.has(char)) depth = Math.max(0, depth - 1);
+  }
+  return depth;
+}
+
+/**
+ * Whether `source` nests brackets (`(`, `[`, `{`) deeper than {@link MAX_SOURCE_NESTING} outside
+ * strings, comments and regexes (a template's `${}` counted), or deeper than a higher bound
+ * counting every bracket: a quick scan before parsing, since the parser crashes the process on a
+ * file nested some thousands deep.
+ */
+export function nestsTooDeep(source: string): boolean {
+  return (
+    codeNesting(source, MAX_SOURCE_NESTING) > MAX_SOURCE_NESTING ||
+    rawNesting(source, MAX_RAW_NESTING) > MAX_RAW_NESTING
+  );
 }
