@@ -5,7 +5,7 @@ import {
   serializeCookie,
   type SetLocaleCookieOptions,
 } from "../../server/context.js";
-import { detectLocaleDetails, matchLocale } from "../../server/detect.js";
+import { decodeUnreserved, detectLocaleDetails, matchLocale } from "../../server/detect.js";
 import { askPreferred, type IgnoredPaths, isIgnoredPath } from "../../server/route.js";
 
 const ONE_YEAR = 31_536_000;
@@ -55,7 +55,9 @@ function resolveUrl<TLocale extends string>(
   if (routes.prefixMode === "never") {
     // No URL has a prefix in this mode: one switches the locale and is dropped.
     const end = pathname.indexOf("/", 1);
-    const prefixed = byLowerCase.get(pathname.slice(1, end === -1 ? undefined : end).toLowerCase());
+    const prefixed = byLowerCase.get(
+      decodeUnreserved(pathname.slice(1, end === -1 ? undefined : end)).toLowerCase(),
+    );
     if (prefixed !== undefined) {
       return {
         named: prefixed,
@@ -256,7 +258,7 @@ export function createProxy<TLocale extends string>(
 
   return (request) => {
     const { pathname } = request.nextUrl ?? new URL(request.url);
-    if (isIgnoredPath(pathname, ignoredPaths)) return passThrough();
+    if (isIgnoredPath(decodeUnreserved(pathname), ignoredPaths)) return passThrough();
     const chosen = preferred && askPreferred(() => preferred(request));
     return typeof chosen === "object"
       ? chosen.then((value) => respond(request, pathname, value))

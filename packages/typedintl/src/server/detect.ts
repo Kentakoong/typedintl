@@ -453,11 +453,24 @@ export function firstSegment(pathname: string): string | undefined {
   return slashIdx === -1 ? trimmed : trimmed.slice(0, slashIdx);
 }
 
-/** First path segment after the base path, e.g. `fr` for `/fr/about`. */
+/**
+ * An escape of an RFC 3986 unreserved character: `-`, `.`, a digit, a letter, `_` or `~`. Each
+ * means the character itself (RFC 3986 §6.2.2.2: `/%65n` is `/en`).
+ */
+const UNRESERVED_ESCAPE_RE = /%(?:2[de]|3\d|[46][1-9a-f]|[57][\da]|5f|7e)/giu;
+
+/**
+ * `path` with the escapes of unreserved characters decoded. Every other escape stays as written,
+ * so `%2F` never becomes a separator.
+ */
+export const decodeUnreserved = (path: string): string =>
+  path.replaceAll(UNRESERVED_ESCAPE_RE, (escape) => decodeURIComponent(escape));
+
+/** First path segment after the base path, e.g. `fr` for `/fr/about` (or `/%66r/about`). */
 function getPathFirstSegment(request: Request, config: DetectLocaleConfig): string | undefined {
   const pathname = requestPathname(request, config.pathname);
   if (pathname === undefined) return undefined;
-  const inner = stripBase(pathname, normalizeBasePath(config.basePath));
+  const inner = stripBase(decodeUnreserved(pathname), normalizeBasePath(config.basePath));
   return inner === undefined ? undefined : firstSegment(inner);
 }
 

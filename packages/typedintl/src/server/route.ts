@@ -1,6 +1,7 @@
 import {
   type DetectLocaleConfig,
   type DetectLocaleResult,
+  decodeUnreserved,
   detectLocaleDetails,
   firstSegment,
   normalizeBasePath,
@@ -27,7 +28,9 @@ export interface LocaleRoutingOptions {
   /**
    * Redirect a page request whose path does not name the request's locale exactly to the same
    * path under that locale: `/courses` → `/th/courses`, `/TH/courses` → `/th/courses`, and `/en/x`
-   * → `/th/x` when `preferred` says `th`. The query is kept.
+   * → `/th/x` when `preferred` says `th`. The query is kept. A locale segment (or base path)
+   * spelled with escapes of unreserved characters is read decoded (RFC 3986: `/%74h/x` is `/th/x`)
+   * and redirected to its plain spelling, so the app only ever serves the plain URL.
    *
    * Only `GET` and `HEAD` requests are redirected, never one under `ignoredPaths` or outside
    * `basePath`. A redirect that depends on the request's headers or `preferred` is a `307` with
@@ -41,7 +44,8 @@ export interface LocaleRoutingOptions {
    * Paths never redirected, and for which `preferred` is not called. They are matched against the
    * path without the base path and the locale segment (`/api/users` for `/admin/th/api/users`).
    * A prefix covers itself and everything under it, ignoring case (`"/api"` covers `/api`, `/API`
-   * and `/api/users`, not `/apis`). List what is not a page: the API, health checks.
+   * and `/api/users`, not `/apis`), with escapes of unreserved characters decoded (`/%61pi` is
+   * `/api`; `%2F` stays one segment). List what is not a page: the API, health checks.
    *
    * Files are skipped without being listed: a path that ends in a static file's extension
    * (`/favicon.ico`, `/robots.txt`, `/assets/app.js`, images, fonts, audio and video, archives,
@@ -102,28 +106,40 @@ type RoutePathConfig = Pick<
   "locales" | "pathname" | "basePath" | "ignoredPaths"
 >;
 
-/** The request's path split for routing, or `undefined` when it is outside `basePath`. */
+/**
+ * The request's path split for routing, or `undefined` when it is outside `basePath`. The base,
+ * the locale segment, `ignoredPaths` and the file rule are read with the escapes of unreserved
+ * characters decoded (`/%65n/%61pi` is `/en/api`). `plain` says whether the base and the locale
+ * segment were written that way; when they were, `pathname` is the rest as written, else decoded.
+ */
 function locate(
   request: Request,
   config: RoutePathConfig,
 ):
-  | { readonly segment: string | undefined; readonly pathname: string; readonly ignored: boolean }
+  | {
+      readonly segment: string | undefined;
+      readonly pathname: string;
+      readonly ignored: boolean;
+      readonly plain: boolean;
+    }
   | undefined {
-  const inner = stripBase(
-    requestPathname(request, config.pathname) ?? "/",
-    normalizeBasePath(config.basePath),
-  );
+  const raw = requestPathname(request, config.pathname) ?? "/";
+  const decoded = decodeUnreserved(raw);
+  const base = normalizeBasePath(config.basePath);
+  const inner = stripBase(decoded, base);
   if (inner === undefined) return undefined;
   const segment = firstSegment(inner);
   const named = segment !== undefined && segmentLocaleIndex(segment, config.locales) !== -1;
-  const rest = named ? inner.slice(segment.length + 1) : inner;
-  const pathname = rest.length === 0 ? "/" : rest;
+  // Where the rest starts: after the base and the locale segment (decoded, as long as written).
+  const at = base.length + (named ? segment.length + 1 : 0);
+  const plain = raw.startsWith(decoded.slice(0, at));
+  const routed = decoded.slice(at) || "/";
   const { ignoredPaths } = config;
   const ignored =
     typeof ignoredPaths === "function"
-      ? ignoredPaths(pathname)
-      : isFilePath(pathname) || isIgnoredPath(pathname, ignoredPaths);
-  return { segment, pathname, ignored };
+      ? ignoredPaths(routed)
+      : isFilePath(routed) || isIgnoredPath(routed, ignoredPaths);
+  return { segment, pathname: (plain && raw.slice(at)) || routed, ignored, plain };
 }
 
 /**
@@ -255,10 +271,12 @@ export function resolveLocaleRoute<const TLocale extends string = string>(
     const full = requestPathname(request, config.pathname) ?? "/";
     return { ...detected, pathname: full, ignored: true, redirect: undefined };
   }
-  const { segment, pathname, ignored } = at;
+  const { segment, pathname, ignored, plain } = at;
   const base = normalizeBasePath(config.basePath);
   const { locale, source } = detected;
-  const needed = redirect && !ignored && segment !== locale && isPageRequest(request);
+  // A locale segment (or base) spelled with escapes is answered with its plain spelling, as one in
+  // another case is: only plain URLs reach the app, so no later step reads the path differently.
+  const needed = redirect && !ignored && (segment !== locale || !plain) && isPageRequest(request);
   return {
     ...detected,
     pathname,

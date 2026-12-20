@@ -177,7 +177,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~55 B: the request locale's store is one per realm (`Symbol.for`), shared with a route's reads (the loads the plugin adds before a route's code runs). Measured 4419 B + 1%.
     // +~249 B: files are known static extensions (images, fonts, audio and video, archives, `.html`, `.csv`, scripts), not any dot (~132 B for the list), a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~85 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4671 B.
     // +168 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
-    maxGzipBytes: 4872,
+    // +119 B: routing reads escapes of unreserved characters decoded (`/%74h/x` is `/th/x`) and redirects an encoded locale segment to its plain spelling. Measured 4958 B + 1%.
+    maxGzipBytes: 5008,
     allowImports: ["node:*"],
   },
   {
@@ -188,7 +189,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~55 B: the request locale's store is one per realm, shared with a route's reads. Measured 4202 B + 1%.
     // +~252 B: as `@typedintl/core/server` (static file extensions, the `preferred` fallback, the `sameSite` check). Measured 4463 B.
     // +167 B: as `@typedintl/core/server`: more file extensions and the logged non-string `preferred`.
-    maxGzipBytes: 4654,
+    // +110 B: as `@typedintl/core/server`: escapes of unreserved characters read decoded. Measured 4740 B + 1%.
+    maxGzipBytes: 4788,
     allowImports: ["node:*"],
   },
   {
@@ -405,7 +407,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~60 B: the request locale's store (in the lazy chunk) is one per realm, shared with a route's reads. Measured 6496 B, within the budget.
     // +~231 B, nearly all in the lazy routing chunk the browser never loads: static file extensions (~135 B), the `preferred` fallback, now also for server function calls (~65 B), and the `sameSite` check (~30 B); server function calls are told by `handlerType` alone. Measured 6733 B.
     // +169 B: more file extensions (documents, video, audio, archives, feeds) and the logged non-string `preferred`.
-    maxGzipBytes: 6910,
+    // +132 B, in the lazy routing chunk the browser never loads: escapes of unreserved characters read decoded. Measured 7034 B + 1%.
+    maxGzipBytes: 7105,
     allowImports: ["node:*"],
   },
   {
@@ -466,7 +469,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~550 B: `preferred` (with its cookie, `no-store` and `Vary`), `ignoredPaths`, `no-store` on negotiated redirects, the cookie check at setup, and the `zh-TW, zh` script rule. Measured 3922 B + 1%.
     // +~122 B: a `preferred` that throws, rejects or answers a non-string falls back to detection and is logged (~90 B), and the cookie check refuses an unknown `sameSite` (~30 B). Measured 4046 B.
     // +71 B: a `preferred` that answers a non-string is logged (the answer check moved into one function).
-    maxGzipBytes: 4163,
+    // +73 B: an encoded locale prefix and `ignoredPaths` are read with escapes of unreserved characters decoded. Measured 4190 B + 1%.
+    maxGzipBytes: 4232,
     allowImports: ["node:*"],
   },
   {
