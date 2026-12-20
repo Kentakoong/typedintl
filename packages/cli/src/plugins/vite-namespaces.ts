@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { MagicString } from "magic-string";
-import { parseSync } from "oxc-parser";
+import { parseSync, Visitor } from "oxc-parser";
 import type { Environment, Plugin, ViteDevServer } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
@@ -349,20 +349,49 @@ const isDevEnvironment = (environment: unknown): environment is DevEnvironmentLi
   typeof propertyOf(environment, "moduleGraph") === "object";
 
 /**
- * The walk of a dev server's browser environment, or `undefined` while serving anything else: the
- * server's code awaits each import, and Vitest (`testing`) runs the code it is given.
+ * The walk of a dev server's browser environment, or of any environment under Vitest (`testing`),
+ * else `undefined`: a dev server's own code awaits each import, while a test renders screens as the
+ * browser does (in jsdom) and should find their words loading as the browser would.
  */
 function devWalkContextOf(
   environment: Pick<Environment, "config">,
   testing: boolean,
 ): WalkContext | undefined {
-  if (testing || environment.config.consumer !== "client") return undefined;
+  if (!testing && environment.config.consumer !== "client") return undefined;
   return isDevEnvironment(environment) ? devWalkContext(environment) : undefined;
+}
+
+/** What the module runner's code names a static import with (`import` is a call there). */
+const RUNNER_IMPORT = "__vite_ssr_import__";
+
+/**
+ * The specifiers of a served module's static imports: its `import` and `export ... from`, or the
+ * `__vite_ssr_import__("...")` calls they became for a module runner (Vitest's environments, and a
+ * server's), whose `import()` is another function (`__vite_ssr_dynamic_import__`).
+ */
+function servedImports(id: string, code: string): Set<string> {
+  const { module, program } = parseSync(`${cleanModuleId(id)}.js`, code, { lang: "js" });
+  const urls = new Set(module.staticImports.map((entry) => entry.moduleRequest.value));
+  for (const statement of module.staticExports) {
+    for (const entry of statement.entries) {
+      if (entry.moduleRequest !== null) urls.add(entry.moduleRequest.value);
+    }
+  }
+  if (!code.includes(RUNNER_IMPORT)) return urls;
+  new Visitor({
+    CallExpression(node) {
+      const [first] = node.arguments;
+      if (node.callee.type !== "Identifier" || node.callee.name !== RUNNER_IMPORT) return;
+      if (first?.type === "Literal" && typeof first.value === "string") urls.add(first.value);
+    },
+  }).visit(program);
+  return urls;
 }
 
 /**
  * A dev server's walk: each module as the server serves it (transformed once, and cached for the
- * browser's request), its imports read from that code and mapped back to ids by the module graph.
+ * browser's request, or for Vitest's module runner), its imports read from that code and mapped
+ * back to ids by the module graph.
  */
 function devWalkContext(environment: DevEnvironmentLike): WalkContext {
   const { base } = environment.config;
@@ -379,13 +408,7 @@ function devWalkContext(environment: DevEnvironmentLike): WalkContext {
       if (!path.isAbsolute(id)) return [];
       const served = await environment.transformRequest(urlOf(id));
       if (served === null) return [];
-      const { module } = parseSync(`${cleanModuleId(id)}.js`, served.code, { lang: "js" });
-      const urls = new Set(module.staticImports.map((entry) => entry.moduleRequest.value));
-      for (const statement of module.staticExports) {
-        for (const entry of statement.entries) {
-          if (entry.moduleRequest !== null) urls.add(entry.moduleRequest.value);
-        }
-      }
+      const urls = servedImports(id, served.code);
       const found = await Promise.all(
         [...urls].map((url) =>
           environment.moduleGraph.getModuleByUrl(unwrapUrl(withoutBase(url, base))),
