@@ -23,6 +23,7 @@ const packageEntries: Record<string, string> = {
   "/providers/tanstack-start": "providers/tanstack-start/index.ts",
   "/namespace/chunks": "namespace/chunks/index.ts",
   "/namespace": "namespace/index.ts",
+  "/internal": "internal/index.ts",
   "/errors": "errors/index.ts",
   "/forms": "forms/index.ts",
   "/testing": "testing/index.ts",

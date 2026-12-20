@@ -332,6 +332,14 @@ function countsOf(
   };
 }
 
+/** Declaration files: the default `exclude` leaves them out of the scan, key types read them. */
+const DECLARATION_GLOB = "**/*.d.ts";
+
+/** The tsconfig files the key types read: the named one, else the nearest and the ones it names. */
+function tsconfigGlobs(named: string | undefined): string[] {
+  return named === undefined ? ["tsconfig.json", "tsconfig.*.json", "jsconfig.json"] : [named];
+}
+
 /** The globs a project's check reads, relative to its root: what a task cache must key on. */
 export function projectInputs(
   config: CliConfig,
@@ -347,6 +355,10 @@ export function projectInputs(
     ...catalogs,
     ...config.include,
     ...[config.errors ?? []].flat().flatMap((entry) => entry.registry ?? []),
+    // The `customRules` module is code the check runs.
+    ...(config.customRules === undefined ? [] : [config.customRules]),
+    // Key types come from the compiler: its tsconfig files, and the declaration files it reads.
+    ...(config.keyTypes ? [...tsconfigGlobs(config.tsconfig), DECLARATION_GLOB] : []),
   ];
   const at = (glob: string): string =>
     prefix === "" ? glob : path.posix.normalize(path.posix.join(prefix, glob));
@@ -361,7 +373,11 @@ export function projectInputs(
   return {
     include: [...new Set(own.map((glob) => at(glob)))],
     exclude: [
-      ...new Set(config.exclude.filter((glob) => !dropsKept(glob)).map((glob) => `!${at(glob)}`)),
+      ...new Set(
+        config.exclude
+          .filter((glob) => !dropsKept(glob) && !(config.keyTypes && glob === DECLARATION_GLOB))
+          .map((glob) => `!${at(glob)}`),
+      ),
     ],
   };
 }

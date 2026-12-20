@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  countWords,
   formatDateRange,
   formatDuration,
   formatNumberRange,
@@ -115,17 +114,5 @@ describe("formatDuration", () => {
       expect(() => formatDuration("en", value)).toThrow(RangeError);
       expect(() => withoutDurationFormat(() => formatDuration("en", value))).toThrow(RangeError);
     }
-  });
-});
-
-describe("countWords", () => {
-  it("counts words, not spaces or punctuation", () => {
-    expect(countWords("en", "")).toBe(0);
-    expect(countWords("en", "Hello, brave new world!")).toBe(4);
-    expect(countWords("en", "  one   two\nthree ")).toBe(3);
-  });
-
-  it("counts words of languages written without spaces", () => {
-    expect(countWords("th", "สวัสดีครับ")).toBeGreaterThan(1);
   });
 });

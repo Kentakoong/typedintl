@@ -3,7 +3,8 @@
 // plugins hand route modules (`withReads`, `routeReads`): each reads its namespaces with no
 // preload, in the request's locale (`runWithLocale`, as `localeMiddleware` sets it) or its route's.
 import { defineI18n } from "@typedintl/core";
-import { createNamespaceSet, namespaces, routeReads, withReads } from "@typedintl/core/namespace";
+import { routeReads, withReads } from "@typedintl/core/internal";
+import { createNamespaceSet, namespaces } from "@typedintl/core/namespace";
 import { getRequestLocale, runWithLocale } from "@typedintl/core/server";
 import greet from "#locales/greet";
 import shop from "#locales/shop";

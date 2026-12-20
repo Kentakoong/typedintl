@@ -4,7 +4,7 @@
 // private so they can change between releases.
 export { runCli, type CliIo } from "./cli.js";
 export { TYPEDINTL_CLI_VERSION } from "./version.js";
-export { checkProject, type CheckOptions, type KeyReference } from "./check/checker.js";
+export { checkProject, type CheckOptions } from "./check/checker.js";
 export {
   checkWorkspace,
   type WorkspaceCheckOptions,

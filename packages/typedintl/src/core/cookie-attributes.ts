@@ -1,3 +1,10 @@
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
+/** Deno's global, read with `typeof` only: Deno runs as production. */
+declare const Deno: unknown;
+
 /** RFC 6265 cookie-name, path-value and domain-value: anything else would corrupt the cookie. */
 const COOKIE_NAME_RE = /^[\u0021-\u003A\u003C\u003E-\u007E]+$/u;
 const COOKIE_PATH_RE = /^[\u0020-\u003A\u003D-\u007E]*$/u;
@@ -33,7 +40,11 @@ export function assertLocaleCookie(cookie: LocaleCookieAttributes): void {
   ) {
     let message = "[typedintl] Invalid locale cookie";
     // Inline (not a helper call) so production bundles keep only the short message.
-    if (typeof process !== "undefined" && process.env.NODE_ENV !== "production") {
+    if (
+      ((typeof process === "object" && typeof Deno !== "object") ||
+        typeof __TYPEDINTL_DEV__ === "boolean") &&
+      process.env.NODE_ENV !== "production"
+    ) {
       message = insecure
         ? `[typedintl] The locale cookie "${name}" has SameSite=None without Secure, which browsers reject: set secure: true`
         : `${message}: ${JSON.stringify({ name, path, domain, maxAge })}`;

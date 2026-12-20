@@ -51,7 +51,7 @@ export const coreDist = fileURLToPath(
 const created: string[] = [];
 
 afterAll(() => {
-  for (const dir of created) rmSync(dir, { recursive: true, force: true });
+  for (const dir of created) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 /** What a fixture copy leaves out: installed links, caches and build outputs of earlier runs. */

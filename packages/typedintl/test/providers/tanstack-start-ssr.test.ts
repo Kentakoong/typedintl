@@ -11,12 +11,12 @@ import {
 import { createRequestHandler, defaultStreamHandler } from "@tanstack/react-router/ssr/server";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { routeReads } from "../../src/internal/index.js";
 import {
   createNamespaceSet,
   namespacePreloadLinks,
   type NamespaceSet,
   namespaces as namespaceModulesLoad,
-  routeReads,
 } from "../../src/namespace/index.js";
 import { defineI18n } from "../../src/providers/react/index.js";
 import {

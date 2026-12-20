@@ -135,6 +135,11 @@
       "import": "./dist/providers/tanstack-start/index.js",
       "default": "./dist/providers/tanstack-start/index.js"
     },
+    "./internal": {
+      "types": "./dist/internal/index.d.ts",
+      "import": "./dist/internal/index.js",
+      "default": "./dist/internal/index.js"
+    },
     "./errors": {
       "types": "./dist/errors/index.d.ts",
       "import": "./dist/errors/index.js",

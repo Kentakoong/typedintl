@@ -81,7 +81,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 7474 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 7649 B + 1%.
     // +~370 B: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B; `syncTabs` is not here, it has its own subpath). Measured 8110 B + 1%.
-    maxGzipBytes: 8200,
+    // 0.6.0, -~230 B: the cookie check at setup runs in development only, so client bundles drop it. Measured 7880 B + 1%.
+    maxGzipBytes: 7960,
   },
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
@@ -99,7 +100,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~140 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 8197 B + 1%.
     // 0.6.0, +~665 B: the `createIntl` additions (~145 B), and the new exports `createMissingReporter` (~460 B) and `escapingSyntax` (~60 B with the core bundled). Measured 8891 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 9264 B + 1%.
-    maxGzipBytes: 9360,
+    // 0.6.0, -~220 B: the same cookie check, left out of production. Measured 9121 B + 1%.
+    maxGzipBytes: 9215,
   },
   {
     // An opt-in `onMissing`: bundled only by an app that imports it.
@@ -122,7 +124,7 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 200,
   },
   {
-    // `extendConfig` (and `mergeConfigs`, `missingRequiredLocales`): a config that extends a base.
+    // `extendConfig`: a config that extends a base.
     name: "@typedintl/core/config (extendConfig)",
     entry: "packages/typedintl/dist/config/index.js",
     exports: ["extendConfig"],
@@ -153,21 +155,21 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 2570,
   },
   {
-    // `formatNumberRange`, `formatDateRange`, `formatDuration` (with its per-unit fallback) and
-    // `countWords`: standalone exports of `/intl`, each shaken out when unused.
+    // `formatNumberRange`, `formatDateRange` and `formatDuration` (with its per-unit fallback):
+    // standalone exports of `/intl`, each shaken out when unused.
     name: "@typedintl/core/intl (ranges)",
     entry: "packages/typedintl/dist/intl/index.js",
-    exports: ["formatNumberRange", "formatDateRange", "formatDuration", "countWords"],
+    exports: ["formatNumberRange", "formatDateRange", "formatDuration"],
     // Measured alone: it includes the Intl cache `/intl` also holds (~1.2 KB), so the cost of the
     // helpers on top of an app that already formats is a fraction of this.
-    maxGzipBytes: 1880,
+    maxGzipBytes: 1785,
   },
   {
     name: "@typedintl/core/server",
     entry: "packages/typedintl/dist/server/index.js",
     // +~1 KB: `resolveLocaleRoute` (base path, redirect, ignored paths and files), the `basePath` of detection, a `preferred` function in `createLocaleMiddleware` (not asked for ignored paths), `serializeLocaleCookie`, `clearLocaleCookie`, the `SameSite=None` check, and the `zh-TW, zh` script rule. Measured 4329 B + 1%.
     // 0.6.0, +~55 B: the request locale's store is one per realm (`Symbol.for`), shared with a route's reads (the loads the plugin adds before a route's code runs). Measured 4419 B + 1%.
-    maxGzipBytes: 4465,
+    maxGzipBytes: 4455,
     allowImports: ["node:*"],
   },
   {
@@ -176,7 +178,7 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["i18nMiddleware"],
     // +~1 KB: routing (`resolveLocaleRoute`), `preferred` (not asked for ignored paths), the cookie check at setup, and the `zh-TW, zh` script rule. Measured 4110 B + 1%.
     // 0.6.0, +~55 B: the request locale's store is one per realm, shared with a route's reads. Measured 4202 B + 1%.
-    maxGzipBytes: 4245,
+    maxGzipBytes: 4235,
     allowImports: ["node:*"],
   },
   {
@@ -270,7 +272,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.4.0, +~135 B: a scoped translator keeps each joined key's value per locale, so `t` of a namespace finds a message with one lookup, as on a whole catalog (it was ~2x slower per call). Measured 4481 B + 1%.
     // 0.6.0, +~145 B: `t()` contains a throwing `onMissing` or `missing` function and logs each distinct error once (~125 B), and `t.map` items leave out `then` (~20 B). Measured 4663 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 4799 B + 1%.
-    // 0.7.0, +~480 B: the miss recorder under `createTestIntl` (`strict`, `verify()`, typed events, `MissError`). Measured 5372 B + 1%.
+    // 0.6.0, +~480 B: the miss recorder under `createTestIntl` (`strict`, `verify()`, typed events, `MissError`). Measured 5372 B + 1%.
     maxGzipBytes: 5420,
   },
   {
@@ -326,7 +328,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~55 B: `useErrorClient` loads every namespace of an error namespace list.
     // +~224 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 8475 B + 1%.
-    maxGzipBytes: 8560,
+    maxGzipBytes: 8335,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -414,7 +416,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~150 B: the `createIntl` additions. Measured 10284 B + 1%.
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10665 B + 1%.
     // 0.6.0, +~190 B: the store loads a route's reads in the locale the route asks for, and hands back a load that has yet to settle (a route's code outside components, which the plugin hands `routeReads`/`withReads`; those live in their own module, not counted here); a set tells its locales to them; a render replays on a load another path finished. Measured 10890 B + 1%.
-    maxGzipBytes: 11000,
+    maxGzipBytes: 10780,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -608,7 +610,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 10852 B + 1%.
     // +~247 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 11099 B + 1%.
-    maxGzipBytes: 11210,
+    maxGzipBytes: 10980,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -637,7 +639,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~370 B: the `defineI18n` additions: `ready()` reads `zh-TW, zh` in Traditional Chinese (~70 B), writes the cookie's `domain`, `path`, `secure` and `sameSite` (~80 B) and checks them at setup as the server does (~220 B). Measured 11482 B + 1%.
     // +~236 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 11718 B + 1%.
-    maxGzipBytes: 11835,
+    maxGzipBytes: 11610,
   },
   {
     name: "app: errors client + bindErrors",

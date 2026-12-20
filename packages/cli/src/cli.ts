@@ -1,6 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import type { CheckOptions, KeyReference } from "./check/checker.js";
+import type { CheckRunOptions, KeyReference } from "./check/checker.js";
 import type { MigrateLayout, MigrateSource, MigrateTarget } from "./convert/migrate.js";
 import type { TmsFormat } from "./convert/tms.js";
 // Command modules are imported on demand: `--version`, `--help` and each command load only what
@@ -485,7 +485,7 @@ function warnWithoutRegistry(ctx: CommandContext, config: CliConfigInput): void 
 /** Collects the keys a check reads when `wanted`: what `--files` relates sources to catalogs by. */
 function referenceCollector(wanted: boolean): {
   readonly references: KeyReference[];
-  readonly onReferences: CheckOptions["onReferences"];
+  readonly onReferences: CheckRunOptions["onReferences"];
 } {
   const references: KeyReference[] = [];
   return {
@@ -749,12 +749,12 @@ async function checkProjectRun(
   ctx: CommandContext,
   sources: SourceProvider,
   values: CheckOverrides,
-  options: CheckOptions,
+  options: CheckRunOptions,
 ): Promise<CheckRun> {
   const merged = applyOverrides(await loadConfig(sources, values.config), values);
   if (options.renderErrors === true) warnWithoutRegistry(ctx, merged);
-  const { checkProject } = await import("./check/checker.js");
-  const result = await checkProject(sources, merged, options);
+  const { checkProjectCached } = await import("./check/checker.js");
+  const { result } = await checkProjectCached(sources, merged, options, { icu: new Map() });
   // The file the config was read from: `--config`, else the one `loadCliConfig` picks.
   const { findConfigFile } = await import("./project/config.js");
   const configFile =
@@ -777,9 +777,10 @@ async function checkWorkspaceRun(
   ctx: CommandContext,
   sources: SourceProvider,
   values: CheckOverrides,
-  options: CheckOptions,
+  options: CheckRunOptions,
 ): Promise<CheckRun | number> {
-  const { checkWorkspace, findWorkspacePackages } = await import("./check/workspace.js");
+  const { checkWorkspaceRun: checkWorkspace, findWorkspacePackages } =
+    await import("./check/workspace.js");
   const packages = await findWorkspacePackages(sources);
   if (packages.length === 0) {
     return ctx.fail(

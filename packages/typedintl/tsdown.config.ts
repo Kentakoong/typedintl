@@ -28,6 +28,8 @@ export default defineConfig({
     "providers/tanstack-start/index": "src/providers/tanstack-start/index.ts",
     "namespace/index": "src/namespace/index.ts",
     "namespace/chunks/index": "src/namespace/chunks/index.ts",
+    // Internal (not public API): what the CLI and the build plugins import.
+    "internal/index": "src/internal/index.ts",
     "errors/index": "src/errors/index.ts",
     "forms/index": "src/forms/index.ts",
     "testing/index": "src/testing/index.ts",

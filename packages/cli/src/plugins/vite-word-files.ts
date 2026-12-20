@@ -5,7 +5,12 @@ import { parseSync } from "oxc-parser";
 import type { Environment, Plugin } from "vite";
 import type { BuildSetup } from "../precompile/setup.js";
 import { RUNTIME_SPECIFIER, TRUST_SPECIFIER } from "../precompile/transform.js";
-import { NAMESPACE_SPECIFIER, type NamespaceFiles, WORDS_QUERY } from "./namespace-index.js";
+import {
+  INTERNAL_SPECIFIER,
+  NAMESPACE_SPECIFIER,
+  type NamespaceFiles,
+  WORDS_QUERY,
+} from "./namespace-index.js";
 import type { WordsEntry } from "./vite-chunks.js";
 import {
   type ServerBuilds,
@@ -236,7 +241,10 @@ function serverLoaderCode(
       ? "serverWordsFile"
       : `workerWordsFile(() => import(${JSON.stringify(WORKERS_SPECIFIER)}), ${JSON.stringify(worker.binding)}, ${JSON.stringify(worker.base)})`;
   return [
-    `import { ${worker === undefined ? "serverWordsFile" : "workerWordsFile"}, sharedWordsLoad, wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `import { ${worker === undefined ? "serverWordsFile, " : ""}sharedWordsLoad, wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    ...(worker === undefined
+      ? []
+      : [`import { workerWordsFile } from ${JSON.stringify(INTERNAL_SPECIFIER)};`]),
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(registers
       ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`]

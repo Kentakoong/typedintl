@@ -1,6 +1,10 @@
 import { assertLocaleCookie } from "./cookie-attributes.js";
 import type { PersistOption } from "./define-types.js";
 
+/** `true` on the Vite plugin's dev server, whose browser code has no `process`; read with `typeof` only. */
+// oxlint-disable-next-line no-underscore-dangle -- build-time `define` constant
+declare const __TYPEDINTL_DEV__: boolean | undefined;
+
 /** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
 declare const Deno: unknown;
 
@@ -167,7 +171,16 @@ export function createReady(
   persist: PersistOption | undefined,
   onLoadError: LoadErrorHandler = reportLoadError,
 ): () => Promise<void> {
-  if (typeof persist === "object" && persist.storage === "cookie") {
+  // Development only (the server presets check the same cookie in every build, so a production
+  // client bundle carries none of it). `process.env.NODE_ENV` is read as written, so bundlers
+  // replace it; where nothing did and nothing marks development, the build counts as production.
+  if (
+    typeof persist === "object" &&
+    persist.storage === "cookie" &&
+    ((typeof process === "object" && typeof Deno !== "object") ||
+      typeof __TYPEDINTL_DEV__ === "boolean") &&
+    process.env.NODE_ENV !== "production"
+  ) {
     const { key = "locale", maxAge } = persist;
     assertLocaleCookie({
       ...persist,

@@ -70,6 +70,8 @@ export const WORDS_QUERY = "?typedintl-words";
 export const NAMESPACE_QUERY_RE = /[?&]typedintl-(?:ns|def)(?:&|$)/u;
 
 export const NAMESPACE_SPECIFIER = "@typedintl/core/namespace";
+/** Internal runtime of the plugins' code (not public API, exempt from semver). */
+export const INTERNAL_SPECIFIER = "@typedintl/core/internal";
 
 const DOT_RE = /\./gu;
 const NODE_MODULES_RE = /[\\/]node_modules[\\/]/u;

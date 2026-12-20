@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  defineConfig,
-  extendConfig,
-  mergeConfigs,
-  missingRequiredLocales,
-  type LocaleOf,
-} from "../../src/config/index.js";
+import { defineConfig, extendConfig, type LocaleOf } from "../../src/config/index.js";
+import { mergeConfigs, missingRequiredLocales } from "../../src/internal/index.js";
 
 const base = defineConfig({
   locales: ["en", "th"],
@@ -90,10 +85,9 @@ describe("extendConfig", () => {
 });
 
 describe("missingRequiredLocales", () => {
-  it("compares locale tags case-insensitively", async () => {
-    const config = await import("../../src/config/index.js");
+  it("compares locale tags case-insensitively", () => {
     expect(
-      config.missingRequiredLocales({
+      missingRequiredLocales({
         locales: ["en", "pt-br"],
         requiredLocales: ["EN", "pt-BR", "de"],
       }),

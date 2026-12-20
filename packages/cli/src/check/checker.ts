@@ -453,7 +453,7 @@ function withSilencedKeys(ctx: CheckContext, scan: FileScanResult): FileScanResu
 function collectUsage(
   ctx: CheckContext,
   scanResults: readonly FileScanResult[],
-  onReferences?: CheckOptions["onReferences"],
+  onReferences?: CheckRunOptions["onReferences"],
 ): UsageInfo {
   const { config, emit } = ctx;
   const usage: UsageInfo = {
@@ -1256,7 +1256,7 @@ async function loadContracts(
   return loaded.filter((contract) => contract !== undefined);
 }
 
-/** A key a source file reads: the file, relative to its project, and the full dotted key. */
+/** A key a source file reads (internal: the CLI's `--files` collects them): the file, relative to its project, and the full dotted key. */
 export interface KeyReference {
   readonly file: string;
   readonly key: string;
@@ -1267,11 +1267,6 @@ export interface KeyReference {
 /** Runtime options for {@link checkProject} that are not part of the config file. */
 export interface CheckOptions extends InputOptions {
   /**
-   * Called once with every key the sources reference (`check --files` relates a source file to the
-   * catalogs it reads). Workspace runs add `project`.
-   */
-  readonly onReferences?: ((references: readonly KeyReference[]) => void) | undefined;
-  /**
    * Render every error code in every locale with sample params (`typedintl check --render-errors`);
    * needs `errors.registry`.
    */
@@ -1281,6 +1276,17 @@ export interface CheckOptions extends InputOptions {
    * disk source).
    */
   readonly customRules?: TextRuleInput["customRules"] | undefined;
+}
+
+/**
+ * {@link CheckOptions} and what only the CLI uses (internal, not exported from the package).
+ */
+export interface CheckRunOptions extends CheckOptions {
+  /**
+   * Called once with every key the sources reference (`check --files` relates a source file to the
+   * catalogs it reads). Workspace runs add `project`.
+   */
+  readonly onReferences?: ((references: readonly KeyReference[]) => void) | undefined;
 }
 
 /**
@@ -1352,7 +1358,7 @@ async function checkErrorContracts(
 export async function checkProjectCached(
   sources: SourceProvider,
   rawConfig: CliConfigInput | undefined,
-  options: CheckOptions,
+  options: CheckRunOptions,
   cache: CheckCache,
 ): Promise<CachedCheck> {
   const config = parseCliConfig(rawConfig ?? {});

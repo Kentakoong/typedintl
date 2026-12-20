@@ -295,22 +295,16 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.
 - **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. Browsers have no `process`, so the check runs in the browser only on the dev servers of the Vite plugin and `withTypedintl` (Next.js), which mark themselves. It skips web workers in Vite dev, a Next.js client without `withTypedintl`, and plain webpack setups. Server rendering and tests still check.
 
-## Ranges, durations and counts
+## Ranges and durations
 
-`@typedintl/core/intl` also has four standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
+`@typedintl/core/intl` also has three standalone functions, so an app that does not write a range ships none of them. Each takes the locale first, like `createIntlFormatters`:
 
 ```ts
-import {
-  countWords,
-  formatDateRange,
-  formatDuration,
-  formatNumberRange,
-} from "@typedintl/core/intl";
+import { formatDateRange, formatDuration, formatNumberRange } from "@typedintl/core/intl";
 
 formatNumberRange("en-US", 3, 5, { style: "unit", unit: "kilometer" }); // "3-5 km"
 formatDateRange("en-US", "2025-01-10", "2025-01-15"); // "Jan 10 - 15, 2025"
 formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hours, 5 minutes"
-countWords("th", "สวัสดีครับ"); // 2
 ```
 
 - `formatDateRange` takes two `YYYY-MM-DD` strings (never shifted by a time zone) or two instants (`Date` or epoch ms, read in `options.timeZone`, UTC by default). Mixing the two is a `RangeError`, as is a start after the end. `formatNumberRange` throws the same for a start above the end.
@@ -350,7 +344,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 
 | Import                                     | What it gives you                                                                                                                                                                                                                                                                                           | Gzip                           |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| `@typedintl/core`                          | `defineI18n` (7.9 KB with `glob`), `createIntl` (4.6 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, `createMissingReporter` (0.5 KB), `escapingSyntax` (0.3 KB), types                                                                                                                  | 9.1 KB                         |
+| `@typedintl/core`                          | `defineI18n` (7.7 KB with `glob`), `createIntl` (4.6 KB alone), `messagesOf`, `msg`, `composeCatalogs`, `simpleSyntax`, `createMissingReporter` (0.5 KB), `escapingSyntax` (0.3 KB), types                                                                                                                  | 8.9 KB                         |
 | `@typedintl/core/config`                   | `defineConfig` for a `typedintl.config.ts` that the app and the CLI share                                                                                                                                                                                                                                   | 0.2 KB                         |
 | `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                     | 2.4 KB                         |
 | `@typedintl/core/server`                   | `detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` and cookie helpers                                                                                                                                                                                                  | 4.3 KB                         |
@@ -362,10 +356,10 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/syntax/icu/precompiled`   | What the Vite and Next.js plugins alias `@typedintl/core/syntax/icu` to: the same API, reading messages they precompiled (no ICU parser); `formatMessage` (3.9 KB with the adapter)                                                                                                                         | 3.8 KB                         |
 | `@typedintl/core/syntax/icu/build`         | `packCompiled` and `ICU_PACKED_VERSION` for build tools (build time only)                                                                                                                                                                                                                                   | –                              |
 | `@typedintl/core/syntax/i18next`           | `i18nextSyntax`, `createI18nextSyntax`                                                                                                                                                                                                                                                                      | 1.1 KB                         |
-| `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (8.3 KB)                                                                                                                                                                                  | 1.6 KB                         |
+| `@typedintl/core/providers/react`          | `createReactIntl`, `createReactI18n`, `IntlProvider`, `useTranslations`, `useLocale`, `T`, `useNow`; `defineI18n` (8.1 KB)                                                                                                                                                                                  | 1.6 KB                         |
 | `@typedintl/core/providers/next`           | `createNextIntl`, localized `Link` and navigation (server and client entries)                                                                                                                                                                                                                               | 10.5 KB client, 11.4 KB server |
 | `@typedintl/core/providers/tanstack-start` | `localeMiddleware` and `localeFunctionMiddleware` for TanStack Start requests and server functions; `setupNamespaceHydration` and `routeChunks` for namespaces                                                                                                                                              | 6.3 KB                         |
-| `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files | 10.6 KB with `defineI18n`      |
+| `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files | 10.4 KB with `defineI18n`      |
 | `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                                                                                                                  | 0.1 KB                         |
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                 | 3.8 KB                         |
 | `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.4 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (6.8 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                    | 1.4 to 6.8 KB                  |
@@ -374,6 +368,8 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                | –                              |
 
 <!-- sizes:end -->
+
+`@typedintl/core/internal` is the runtime the CLI and the build plugins import. It is not public API, is exempt from semver and may change in any release: do not import it.
 
 ## Security
 
