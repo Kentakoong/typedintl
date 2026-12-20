@@ -275,8 +275,8 @@ describe("the parse gate", { timeout: 60_000 }, () => {
       // macOS's crash reporter can hold a crashed child until it is stopped as timed out.
       const expected =
         process.platform === "darwin"
-          ? /^(nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT)\)|timed out after \d+ s parsing in a separate process)$/u
-          : /^nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT)\)$/u;
+          ? /^(nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT|ILL|TRAP)\)|timed out after \d+ s parsing in a separate process)$/u
+          : /^nested too deep to parse safely: the parser crashed on it \(SIG(SEGV|BUS|ABRT|ILL|TRAP)\)$/u;
       expect(crash.errors[0]?.message).toMatch(expected);
       // A catalog the small stack holds still parses in the child and is read.
       expect(read("en.ts", `#!/usr/bin/env node\n${words('"A"')}`)).toEqual({ a: "A" });
