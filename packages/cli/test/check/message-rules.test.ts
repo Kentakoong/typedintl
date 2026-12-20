@@ -32,6 +32,8 @@ function run(
   });
 }
 
+const ON = { rules: { "count-without-plural": "warning" } };
+
 const sites = (result: CheckResult, rule: string): string[] =>
   result.diagnostics
     .filter((d) => d.rule === rule)
@@ -154,7 +156,16 @@ describe("plural-invalid-category", () => {
     expect(message("ru")).toContain("'zero', 'two'");
     expect(message("ja")).toContain("'zero', 'one', 'two', 'few', 'many'");
     expect(message("th")).toContain("'zero', 'one', 'two', 'few', 'many'");
-    expect(severities(result, "plural-invalid-category")).toEqual(["error"]);
+    // An error where the locale has other categories, a warning where it only has `other`.
+    const severityOf = (locale: string): string | undefined =>
+      result.diagnostics.find((d) => d.rule === "plural-invalid-category" && d.locale === locale)
+        ?.severity;
+    expect(["en", "de", "ru"].map((locale) => severityOf(locale))).toEqual([
+      "error",
+      "error",
+      "error",
+    ]);
+    expect(["ja", "th"].map((locale) => severityOf(locale))).toEqual(["warning", "warning"]);
   });
 
   it("accepts every category Arabic defines", async () => {
@@ -222,7 +233,7 @@ describe("plural-invalid-category", () => {
 const bare = async (message: string, locales = LOCALES): Promise<string[]> => {
   const catalogs: Catalogs = {};
   for (const locale of locales) catalogs[locale] = { k: message };
-  return sites(await run(catalogs, ["k"]), "count-without-plural");
+  return sites(await run(catalogs, ["k"], ON), "count-without-plural");
 };
 
 describe("count-without-plural", () => {
@@ -237,14 +248,57 @@ describe("count-without-plural", () => {
     ]);
   });
 
-  it("is a warning by default, so the check passes, and --fail-on-warnings style severity is set by rules", async () => {
-    const result = await run({ en: { k: "{count} items" } }, ["k"]);
-    expect(severities(result, "count-without-plural")).toEqual(["warning"]);
-    expect(result.passed).toBe(true);
+  it("is off by default, and a warning once enabled", async () => {
+    const off = await run({ en: { k: "{count} items" } }, ["k"]);
+    expect(sites(off, "count-without-plural")).toEqual([]);
+    const on = await run({ en: { k: "{count} items" } }, ["k"], ON);
+    expect(severities(on, "count-without-plural")).toEqual(["warning"]);
+    expect(on.passed).toBe(true);
     const error = await run({ en: { k: "{count} items" } }, ["k"], {
       rules: { "count-without-plural": "error" },
     });
     expect(error.passed).toBe(false);
+  });
+
+  it("skips units, qualifiers, account-like names and plural branches", async () => {
+    const messages = [
+      "{total} MB",
+      "{max} USD",
+      "{n}x",
+      "{count} more",
+      "{count} or less",
+      "{count} found",
+      "{count} done",
+      "{count} failed",
+      "{count} active",
+      "{count} off",
+      "{account} accounts",
+      "{discount} off today",
+      "{count, plural, one {one item} other {{n} items}}",
+      "{kind, plural, one {{count} item} other {{count} items}}",
+    ];
+    const found = await Promise.all(messages.map((message) => bare(message, ["en"])));
+    expect(found).toEqual(messages.map(() => []));
+  });
+
+  it("skips an argument the default locale pluralises (plural-parity's)", async () => {
+    const result = await run(
+      {
+        en: { k: "{count, plural, one {# item} other {# items}}" },
+        de: { k: "{count} Artikel" },
+      },
+      ["k"],
+      ON,
+    );
+    expect(sites(result, "count-without-plural")).toEqual([]);
+    expect(sites(result, "plural-parity")).toEqual(["de:k"]);
+  });
+
+  it("is not computed or reported when off", async () => {
+    const result = await run({ en: { k: "{count} items" } }, ["k"], {
+      rules: { "count-without-plural": "off" },
+    });
+    expect(sites(result, "count-without-plural")).toEqual([]);
   });
 
   it("names an argument by the documented heuristic only", async () => {
@@ -314,12 +368,11 @@ describe("plural-parity", () => {
 
   it("errors when the plural is on another argument, or is a select", async () => {
     expect(
-      await parity("{a, plural, one {x} other {y}} {b}", "{a} {b, plural, other {z}}", [
+      await parity("{a, plural, one {x} other {y}} {b}", "{a} Artikel, {b, plural, other {z}}", [
         "en",
         "de",
       ]),
     ).toEqual(["de:k"]);
-    expect(await parity(EN, "{count, select, one {x} other {y}}", ["en", "de"])).toEqual(["de:k"]);
   });
 
   it("covers selectordinal, whose only-other locales are exempt (ru, ja)", async () => {
@@ -327,6 +380,26 @@ describe("plural-parity", () => {
     expect(await parity(en, "{n}e", ["en", "fr"])).toEqual(["fr:k"]);
     expect(await parity(en, "{n}", ["en", "ru", "ja", "th"])).toEqual([]);
     expect(await parity(en, "{n}.", ["en", "de", "ar"])).toEqual([]);
+  });
+
+  it("only reports a value printed next to a word", async () => {
+    expect(await parity(EN, "Элементов: {count}", ["en", "ru"])).toEqual([]);
+    expect(await parity(EN, "Artikel, {count}", ["en", "de"])).toEqual([]);
+    expect(await parity(EN, "Artikel {count}", ["en", "de"])).toEqual(["de:k"]);
+    expect(await parity(EN, "{count} МБ", ["en", "ru"])).toEqual(["ru:k"]);
+    expect(await parity(EN, "{count} MB", ["en", "ru"])).toEqual([]);
+  });
+
+  it("ignores locale codes the runtime has no plural data for (jp, cn)", async () => {
+    expect(await parity(EN, "{count} 個", ["en", "jp", "cn"])).toEqual([]);
+    const invalid = await run(
+      {
+        en: { k: "{count, plural, one {a} other {b}}" },
+        jp: { k: "{count, plural, few {a} other {b}}" },
+      },
+      ["k"],
+    );
+    expect(sites(invalid, "plural-invalid-category")).toEqual([]);
   });
 
   it("finds a plural nested in a tag or branch", async () => {
