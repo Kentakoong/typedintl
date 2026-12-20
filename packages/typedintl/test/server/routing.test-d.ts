@@ -46,6 +46,12 @@ describe("locale routing types", () => {
     });
     expectTypeOf(hono).returns.toEqualTypeOf<Promise<void>>();
     expectTypeOf(hono).parameter(0).toEqualTypeOf<HonoContextLike>();
+    // The app's own context types `preferred`'s second argument.
+    type AppContext = HonoContextLike & { readonly var: { readonly userLocale: string | null } };
+    const typed = i18nMiddleware<AppContext>(i18n, {
+      preferred: (_, context) => context.var.userLocale,
+    });
+    expectTypeOf(typed).parameter(0).toEqualTypeOf<AppContext>();
     const start = localeMiddleware(i18n, { redirect: true, basePath: "/admin" });
     expectTypeOf(start.options.type).toEqualTypeOf<"request">();
   });

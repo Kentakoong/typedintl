@@ -189,17 +189,12 @@ export interface PersistOptions {
   /** Add the cookie's `Secure` attribute (cookie storage only). @default false */
   readonly secure?: boolean | undefined;
   /**
-   * Cookie `SameSite` attribute (cookie storage only); `"None"` needs `secure`.
+   * Cookie `SameSite` attribute (cookie storage only). `"None"` needs `secure: true`: browsers
+   * reject the cookie otherwise, so `defineI18n` throws a `TypeError`, as the server presets do for
+   * a name, path or domain that is not valid in a cookie.
    * @default "Lax"
    */
   readonly sameSite?: "Lax" | "Strict" | "None" | undefined;
-  /**
-   * Apply a locale change made in another tab of the site to this one: every change after
-   * `ready()` is announced over a `BroadcastChannel`, and the other tabs that called `ready()`
-   * switch to it (loading its words). Nothing happens where `BroadcastChannel` is missing.
-   * @default false
-   */
-  readonly sync?: boolean | undefined;
 }
 
 /** `"localStorage"`, `"cookie"`, options, or `false` to keep the choice in memory only. */
@@ -491,7 +486,12 @@ export interface I18nBase<
    * the initial locale fails to load it reports through `onLoadError`, keeps the default locale
    * and still resolves; the next call retries.
    *
+   * It ignores the locale the page was rendered or hydrated in, and switches to the stored or
+   * browser one: an app whose URL names the locale (server rendering, path routing) does not
+   * call it.
+   *
    * @returns Resolves when the initial locale is active.
+   * @throws TypeError (from `defineI18n`, at setup) for a `persist` cookie that is not valid.
    */
   ready(this: void): Promise<void>;
 }

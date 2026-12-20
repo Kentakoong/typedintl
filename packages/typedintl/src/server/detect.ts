@@ -220,6 +220,8 @@ function closestLocale(
  * Reads a bare language in the script of an earlier tag of the same language: browsers add `zh`
  * after `zh-TW` (`zh-TW,zh;q=0.9`), and that `zh` means Traditional Chinese, not the Simplified
  * Chinese `zh` alone stands for. `zh-TW,zh` becomes `zh-TW,zh-Hant`; `en-GB,en` stays.
+ * `matchBrowserLocale` in `core/persist.ts` applies the same rule for `ready()` (core does not
+ * bundle this module): change both together.
  */
 const withEchoScripts = (requested: readonly string[]): string[] =>
   requested.map((tag, at) => {
@@ -429,9 +431,13 @@ export function stripBase(pathname: string, base: string): string | undefined {
   return pathname.startsWith(`${base}/`) ? pathname.slice(base.length) : undefined;
 }
 
-/** The request's pathname (or `explicitPathname`); `undefined` when the URL does not parse. */
+/**
+ * The request's pathname (or `explicitPathname`, with a leading slash added when it has none);
+ * `undefined` when the URL does not parse.
+ */
 export function requestPathname(request: Request, explicitPathname?: string): string | undefined {
-  if (explicitPathname !== undefined) return explicitPathname;
+  if (explicitPathname !== undefined)
+    return explicitPathname.startsWith("/") ? explicitPathname : `/${explicitPathname}`;
   try {
     return new URL(request.url, "http://localhost").pathname;
   } catch {

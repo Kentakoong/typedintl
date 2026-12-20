@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { assertLocaleCookie } from "../core/cookie-attributes.js";
 import { detectLocaleDetails, type DetectLocaleConfig } from "./detect.js";
-import { type LocaleRoutingOptions, resolveLocaleRoute } from "./route.js";
+import { type LocaleRoutingOptions, preferredFor, resolveLocaleRoute } from "./route.js";
 
 /** Options for building the `Vary` response header. */
 export interface VaryHeaderOptions {
@@ -43,7 +44,8 @@ export interface SetLocaleCookieOptions {
    */
   maxAge?: number | undefined;
   /**
-   * Cookie `SameSite` attribute.
+   * Cookie `SameSite` attribute. `"None"` needs `secure: true` (browsers reject the cookie
+   * otherwise), and setup throws without it.
    * @default "Lax"
    */
   sameSite?: "Lax" | "Strict" | "None" | undefined;
@@ -73,7 +75,10 @@ export type PreferredLocale =
 /** Configuration for {@link createLocaleMiddleware}. */
 export interface LocaleMiddlewareConfig<TLocale extends string = string>
   extends Omit<DetectLocaleConfig<TLocale>, "preferred">, LocaleRoutingOptions {
-  /** Explicit user choice, checked first: a value or a function of the request. */
+  /**
+   * Explicit user choice, checked first: a value or a function of the request. The function is not
+   * called for a request routing leaves alone (outside `basePath`, a file, `ignoredPaths`).
+   */
   preferred?: PreferredLocale;
   /**
    * Add a CDN-safe `Vary` header; pass options to customize it, `false` to disable. Only added when
@@ -201,12 +206,6 @@ export function applyVaryHeader(headers: Headers, options: VaryHeaderOptions = {
   return headers;
 }
 
-/** RFC 6265 cookie-name, path-value and domain-value: anything else would corrupt the header. */
-const COOKIE_NAME_RE = /^[\u0021-\u003A\u003C\u003E-\u007E]+$/u;
-const COOKIE_PATH_RE = /^[\u0020-\u003A\u003D-\u007E]*$/u;
-const COOKIE_DOMAIN_RE =
-  /^\.?[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*$/iu;
-
 /**
  * Whether the request's `name` cookie already holds `locale` (internal: the presets write the
  * cookie only when it would change).
@@ -228,7 +227,8 @@ const HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~\dA-Za-z]+$/u;
 /**
  * Locale `Set-Cookie` value (internal: shared with the framework presets).
  *
- * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie.
+ * @throws TypeError for a name, path, domain or `maxAge` that is not valid in a cookie, or
+ * `SameSite=None` without `Secure`.
  */
 export function serializeCookie(
   name: string,
@@ -237,16 +237,7 @@ export function serializeCookie(
 ): string {
   const { path = "/", domain } = options;
   const maxAge = options.maxAge === undefined ? undefined : Math.trunc(options.maxAge);
-  if (
-    !COOKIE_NAME_RE.test(name) ||
-    !COOKIE_PATH_RE.test(path) ||
-    (domain !== undefined && !COOKIE_DOMAIN_RE.test(domain)) ||
-    (maxAge !== undefined && !Number.isSafeInteger(maxAge))
-  ) {
-    throw new TypeError(
-      `[typedintl] Invalid locale cookie: ${JSON.stringify({ name, path, domain, maxAge })}`,
-    );
-  }
+  assertLocaleCookie({ ...options, name, path, maxAge });
   let cookie = `${name}=${encodeURIComponent(value)}`;
   if (maxAge !== undefined) cookie += `; Max-Age=${maxAge}`;
   if (domain !== undefined) cookie += `; Domain=${domain}`;
@@ -380,7 +371,10 @@ export function createLocaleMiddleware<const TLocale extends string = string>(
   return async (request, next) => {
     const detection = {
       ...config,
-      preferred: typeof preferred === "function" ? await preferred(request) : preferred,
+      preferred:
+        typeof preferred === "function"
+          ? await preferredFor(request, config, () => preferred(request))
+          : preferred,
     };
     const route = config.redirect === true ? resolveLocaleRoute(request, detection) : undefined;
     const { locale, source } = route ?? detectLocaleDetails(request, detection);

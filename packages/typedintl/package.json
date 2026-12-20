@@ -125,6 +125,11 @@
       "import": "./dist/trust/index.js",
       "default": "./dist/trust/index.js"
     },
+    "./tabs": {
+      "types": "./dist/tabs/index.d.ts",
+      "import": "./dist/tabs/index.js",
+      "default": "./dist/tabs/index.js"
+    },
     "./providers/tanstack-start": {
       "types": "./dist/providers/tanstack-start/index.d.ts",
       "import": "./dist/providers/tanstack-start/index.js",

@@ -38,10 +38,15 @@ export interface LocaleRoutingOptions {
    */
   redirect?: boolean | undefined;
   /**
-   * Paths never redirected, relative to `basePath`: a prefix covers itself and everything under it
-   * (`"/api"` covers `/api` and `/api/users`, not `/apis`). A function gets the path without the
-   * base path. List what is not a page: the API, assets, health checks, `robots.txt`.
-   * @default [] (every page path)
+   * Paths never redirected, and for which `preferred` is not called. They are matched against the
+   * path without the base path and the locale segment (`/api/users` for `/admin/th/api/users`).
+   * A prefix covers itself and everything under it, ignoring case (`"/api"` covers `/api`, `/API`
+   * and `/api/users`, not `/apis`). List what is not a page: the API, health checks.
+   *
+   * Files are skipped without being listed: a path whose last segment has a dot (`/favicon.ico`,
+   * `/robots.txt`, `/assets/app.js`) or that starts with `/.well-known/`. A function replaces that
+   * rule: it gets the path and decides alone.
+   * @default [] (every page path but files)
    */
   ignoredPaths?: IgnoredPaths | undefined;
   /**
@@ -63,20 +68,76 @@ export interface LocaleRoute<TLocale extends string = string> extends DetectLoca
    * (`/courses` for `/admin/th/courses`). A path outside the base path is returned as it is.
    */
   pathname: string;
-  /** Whether the request is outside `basePath` or under `ignoredPaths`, so never redirected. */
+  /** Whether the request is outside `basePath`, a file or under `ignoredPaths`: never redirected. */
   ignored: boolean;
   /** The response to send instead of the page, when `redirect` is on and the path needs one. */
   redirect: Response | undefined;
 }
 
-/** Whether `pathname` is one of `ignored` or under one of them (internal: shared with the presets). */
+/** Whether `pathname` is one of the `ignored` prefixes or under one, ignoring case (internal). */
 export function isIgnoredPath(pathname: string, ignored: IgnoredPaths | undefined): boolean {
   if (ignored === undefined) return false;
   if (typeof ignored === "function") return ignored(pathname);
+  const path = pathname.toLowerCase();
   return ignored.some((entry) => {
-    const prefix = normalizeBasePath(entry);
-    return prefix.length > 0 && (pathname === prefix || pathname.startsWith(`${prefix}/`));
+    const prefix = normalizeBasePath(entry).toLowerCase();
+    return prefix.length > 0 && (path === prefix || path.startsWith(`${prefix}/`));
   });
+}
+
+/** A file, not a page: a last segment with a dot, or a path under `/.well-known`. */
+const isFilePath = (pathname: string): boolean =>
+  pathname.slice(pathname.lastIndexOf("/") + 1).includes(".") ||
+  /^\/\.well-known(?:\/|$)/iu.test(pathname);
+
+/** What {@link locate} reads of the routing config. */
+type RoutePathConfig = Pick<
+  LocaleRouteConfig,
+  "locales" | "pathname" | "basePath" | "ignoredPaths"
+>;
+
+/** The request's path split for routing, or `undefined` when it is outside `basePath`. */
+function locate(
+  request: Request,
+  config: RoutePathConfig,
+):
+  | { readonly segment: string | undefined; readonly pathname: string; readonly ignored: boolean }
+  | undefined {
+  const inner = stripBase(
+    requestPathname(request, config.pathname) ?? "/",
+    normalizeBasePath(config.basePath),
+  );
+  if (inner === undefined) return undefined;
+  const segment = firstSegment(inner);
+  const named = segment !== undefined && segmentLocaleIndex(segment, config.locales) !== -1;
+  const rest = named ? inner.slice(segment.length + 1) : inner;
+  const pathname = rest.length === 0 ? "/" : rest;
+  const { ignoredPaths } = config;
+  const ignored =
+    typeof ignoredPaths === "function"
+      ? ignoredPaths(pathname)
+      : isFilePath(pathname) || isIgnoredPath(pathname, ignoredPaths);
+  return { segment, pathname, ignored };
+}
+
+/**
+ * Whether the request is one routing leaves alone: outside `basePath`, a file, or under
+ * `ignoredPaths` (internal: the presets skip `preferred` for it).
+ */
+export function isIgnoredRequest(request: Request, config: RoutePathConfig): boolean {
+  return locate(request, config)?.ignored ?? true;
+}
+
+/**
+ * `ask()`, the preset's `preferred`, unless routing leaves the request alone (internal: so a
+ * session lookup never runs for `/favicon.ico` or the API).
+ */
+export function preferredFor(
+  request: Request,
+  config: RoutePathConfig,
+  ask: (() => string | null | undefined | PromiseLike<string | null | undefined>) | undefined,
+): string | null | undefined | PromiseLike<string | null | undefined> {
+  return ask === undefined || isIgnoredRequest(request, config) ? undefined : ask();
 }
 
 /** The localized path: base, locale, then the rest, with no repeated slashes. */
@@ -87,7 +148,7 @@ function localizedPath(base: string, locale: string, rest: string, trailingSlash
 }
 
 /**
- * The redirect to `target` (with the request's query). A path that named the locale in another
+ * The redirect to `target` (with the request's query), as a path on the request's origin. A path that named the locale in another
  * case redirects the same way for everyone (`308`); any other redirect depends on the visitor
  * (cookie, `Accept-Language`, `preferred`): `307`, not stored, varying on what was read.
  */
@@ -97,10 +158,10 @@ function redirectTo(
   fromPath: boolean,
   config: LocaleRouteConfig,
 ): Response {
-  const url = new URL(request.url);
-  url.pathname = target;
-  url.hash = "";
-  const headers = new Headers({ Location: url.href });
+  // A path, not an absolute URL: behind a proxy that ends TLS, `request.url` may say `http:`.
+  const headers = new Headers({
+    Location: `${target}${new URL(request.url, "http://localhost").search}`,
+  });
   if (!fromPath) {
     headers.set("Cache-Control", "no-store");
     const vary = [
@@ -132,7 +193,7 @@ const isPageRequest = (request: Request): boolean =>
  *   defaultLocale: "en",
  *   basePath: "/admin",
  *   redirect: true,
- *   ignoredPaths: ["/api", "/assets"],
+ *   ignoredPaths: ["/api"],
  * });
  * if (route.redirect) return route.redirect; // `/admin/courses` → `/admin/th/courses`
  * ```
@@ -142,22 +203,17 @@ export function resolveLocaleRoute<const TLocale extends string = string>(
   config: LocaleRouteConfig<TLocale>,
 ): LocaleRoute<TLocale> {
   const redirect = config.redirect === true;
-  const full = requestPathname(request, config.pathname) ?? "/";
   const detected = detectLocaleDetails(request, {
     ...config,
-    pathname: full,
     ignorePath: redirect ? false : config.ignorePath,
   });
-  const base = normalizeBasePath(config.basePath);
-  const inner = stripBase(full, base);
-  if (inner === undefined)
+  const at = locate(request, config);
+  if (at === undefined) {
+    const full = requestPathname(request, config.pathname) ?? "/";
     return { ...detected, pathname: full, ignored: true, redirect: undefined };
-
-  const segment = firstSegment(inner);
-  const named = segment !== undefined && segmentLocaleIndex(segment, config.locales) !== -1;
-  const rest = named ? inner.slice(segment.length + 1) : inner;
-  const pathname = rest.length === 0 ? "/" : rest;
-  const ignored = isIgnoredPath(inner, config.ignoredPaths);
+  }
+  const { segment, pathname, ignored } = at;
+  const base = normalizeBasePath(config.basePath);
   const { locale, source } = detected;
   const needed = redirect && !ignored && segment !== locale && isPageRequest(request);
   return {

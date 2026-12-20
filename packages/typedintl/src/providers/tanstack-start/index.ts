@@ -37,7 +37,8 @@ export interface LocaleMiddlewareOptions extends Readonly<LocaleRoutingOptions> 
    * The user's explicit choice, checked first (an account's language): a function of the request,
    * which may be async. Return `null` or `undefined` to fall through to the path, the cookie and
    * `Accept-Language`. A server function call from the browser runs in the locale its page shows
-   * ({@link LOCALE_HEADER}) instead.
+   * ({@link LOCALE_HEADER}) instead. It is not called for a request routing leaves alone (outside
+   * `basePath`, a file, `ignoredPaths`).
    */
   readonly preferred?:
     | ((request: Request) => string | null | undefined | PromiseLike<string | null | undefined>)
@@ -48,6 +49,8 @@ export interface LocaleMiddlewareOptions extends Readonly<LocaleRoutingOptions> 
 export interface RequestServerOptionsLike<TResult> {
   readonly request: Request;
   readonly next: () => TResult | Promise<TResult>;
+  /** What handles the request: `"router"` (a page), `"serverFn"`, or `"server"` (a server route). */
+  readonly handlerType?: string | undefined;
 }
 
 /**
@@ -96,8 +99,8 @@ const withVary = async (response: Response, extra: readonly string[]): Promise<R
  * code is imported on first request, so the module is safe in the isomorphic `start.ts`.
  *
  * With `redirect`, a page request whose path does not name its locale is answered with a redirect
- * to the URL that does (`/admin/courses` → `/admin/th/courses`), except server function calls and
- * `ignoredPaths`; see `LocaleRoutingOptions` of `@typedintl/core/server`.
+ * to the URL that does (`/admin/courses` → `/admin/th/courses`), except server function calls,
+ * server routes, files and `ignoredPaths`; see `LocaleRoutingOptions` of `@typedintl/core/server`.
  *
  * @param i18n - The `defineI18n()` result.
  * @param options - Cookie name, path detection, the preferred locale and routing.
@@ -125,28 +128,42 @@ export function localeMiddleware(
     ignoredPaths: options.ignoredPaths,
     trailingSlash: options.trailingSlash,
   };
+  /** The request's locale (and the redirect to send), as the detection order says. */
+  const routeOf = async (
+    request: Request,
+    handlerType: string | undefined,
+  ): Promise<{ locale: string; source: LocaleSource; redirect?: Response | undefined }> => {
+    // A server function call (Start says so, and its fetcher marks the request with a header):
+    // its URL names no locale, and it is never redirected. Nor is a server route.
+    const serverFn = handlerType === "serverFn" || request.headers.get("x-tsr-serverfn") === "true";
+    const sent = serverFn ? request.headers.get(LOCALE_HEADER) : null;
+    const config: typeof detection & { preferred: string | null | undefined; ignorePath: boolean } =
+      {
+        ...detection,
+        preferred: sent !== null && i18n.locales.includes(sent) ? sent : undefined,
+        ignorePath: serverFn || !(path || redirect),
+      };
+    const ask = preferred && (() => preferred(request));
+    if (serverFn || handlerType === "server") {
+      config.preferred ??= await ask?.();
+      return detectLocaleDetails(request, config);
+    }
+    if (!redirect && ask === undefined) return detectLocaleDetails(request, config);
+    // The routing code loads on the first page request that may be redirected or ask `preferred`:
+    // an app with neither (and the browser, which imports `start.ts` too) never downloads it.
+    const routing = await import("../../server/route.js");
+    config.preferred = await routing.preferredFor(request, detection, ask);
+    return redirect
+      ? routing.resolveLocaleRoute(request, { ...config, redirect })
+      : detectLocaleDetails(request, config);
+  };
   const server = async <TResult extends { readonly response: Response }>({
     request,
     next,
+    handlerType,
   }: RequestServerOptionsLike<TResult>): Promise<TResult> => {
-    // TanStack's server function fetcher marks its requests with this header. Its URL names no
-    // locale, and it is never redirected.
-    const serverFn = request.headers.get("x-tsr-serverfn") === "true";
-    const sent = serverFn ? request.headers.get(LOCALE_HEADER) : null;
-    const config = {
-      ...detection,
-      preferred: sent !== null && i18n.locales.includes(sent) ? sent : await preferred?.(request),
-      ignorePath: serverFn || !(path || redirect),
-    };
-    // The routing code loads on the first request that may be redirected: an app without
-    // `redirect` (and the browser, which imports `start.ts` too) never downloads it.
-    const route: { locale: string; source: LocaleSource; redirect?: Response | undefined } =
-      redirect && !serverFn
-        ? (await import("../../server/route.js")).resolveLocaleRoute(request, {
-            ...config,
-            redirect,
-          })
-        : detectLocaleDetails(request, config);
+    const route = await routeOf(request, handlerType);
+    const serverFn = handlerType === "serverFn" || request.headers.get("x-tsr-serverfn") === "true";
     // Start answers a thrown `Response` with it, as it does `throw redirect()`.
     // oxlint-disable-next-line typescript/only-throw-error -- Start's redirect protocol
     if (route.redirect !== undefined) throw route.redirect;

@@ -174,7 +174,7 @@ export const withLocale = createLocaleMiddleware({
   defaultLocale: "en",
   basePath: "/admin",
   redirect: true,
-  ignoredPaths: ["/api", "/assets"],
+  ignoredPaths: ["/api"], // files (`/favicon.ico`, `/assets/app.js`) are skipped anyway
   preferred: (request) => request.headers.get("x-account-locale"),
 });
 ``` See [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers) and [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start).

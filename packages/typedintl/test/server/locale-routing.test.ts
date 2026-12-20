@@ -15,6 +15,7 @@ import {
   createLocaleMiddleware,
   detectLocaleDetails,
   getRequestLocale,
+  type IgnoredPaths,
   resolveLocaleRoute,
   runWithLocale,
   serializeLocaleCookie,
@@ -70,19 +71,19 @@ describe("resolveLocaleRoute", () => {
     expect(route).toMatchObject({ locale: "th", source: "cookie", pathname: "/courses/42" });
     expect(summary(route.redirect)).toEqual({
       status: 307,
-      location: "http://x/admin/th/courses/42?tab=2",
+      location: "/admin/th/courses/42?tab=2",
       cache: "no-store",
       vary: "Accept-Language, Cookie",
     });
     expect(summary(resolveLocaleRoute(request("http://x/admin"), config).redirect)?.location).toBe(
-      "http://x/admin/en",
+      "/admin/en",
     );
     expect(
       summary(
         resolveLocaleRoute(request("http://x/admin/", { "accept-language": "zh-CN" }), config)
           .redirect,
       )?.location,
-    ).toBe("http://x/admin/zh-CN");
+    ).toBe("/admin/zh-CN");
   });
 
   it("leaves a path that names the locale exactly alone", () => {
@@ -105,7 +106,7 @@ describe("resolveLocaleRoute", () => {
     const route = resolveLocaleRoute(request("http://x/admin/TH/courses?x=1"), config);
     expect(summary(route.redirect)).toEqual({
       status: 308,
-      location: "http://x/admin/th/courses?x=1",
+      location: "/admin/th/courses?x=1",
       cache: null,
       vary: null,
     });
@@ -113,7 +114,7 @@ describe("resolveLocaleRoute", () => {
     expect(
       summary(resolveLocaleRoute(request("http://x/zh-cn/a"), { ...base, redirect: true }).redirect)
         ?.location,
-    ).toBe("http://x/zh-CN/a");
+    ).toBe("/zh-CN/a");
   });
 
   it("moves a page in another locale to the preferred one, and swaps its segment", () => {
@@ -124,7 +125,7 @@ describe("resolveLocaleRoute", () => {
     expect(route.source).toBe("preferred");
     expect(summary(route.redirect)).toMatchObject({
       status: 307,
-      location: "http://x/admin/th/courses",
+      location: "/admin/th/courses",
       cache: "no-store",
     });
   });
@@ -152,22 +153,49 @@ describe("resolveLocaleRoute", () => {
     expect(resolveLocaleRoute(request("http://x/admin/sitemap"), byTest).ignored).toBe(false);
   });
 
-  it("follows trailingSlash, collapses repeated slashes and stays on the request's origin", () => {
+  const ignored = (path: string, overrides: { readonly ignoredPaths?: IgnoredPaths } = {}) =>
+    resolveLocaleRoute(request(`http://x${path}`), { ...config, ...overrides }).ignored;
+
+  it("skips files without a list, and matches prefixes ignoring case after the locale segment", () => {
+    for (const path of [
+      "/admin/robots.txt",
+      "/admin/assets/app.js",
+      "/admin/.well-known/security.txt",
+      "/admin/.well-known",
+      "/admin/API/users",
+      "/admin/th/api/users",
+      "/admin/TH/Api",
+    ]) {
+      expect({ path, ignored: ignored(path) }).toEqual({ path, ignored: true });
+    }
+    expect(ignored("/admin/v1.2/notes")).toBe(false);
+    expect(ignored("/admin/th/courses")).toBe(false);
+    // A function replaces the file rule, and gets the path without the base path and the locale.
+    const seen: string[] = [];
+    const byTest = (path: string) => {
+      seen.push(path);
+      return false;
+    };
+    expect(ignored("/admin/th/page.html", { ignoredPaths: byTest })).toBe(false);
+    expect(seen).toEqual(["/page.html"]);
+  });
+
+  it("follows trailingSlash, collapses repeated slashes, and sends a path on the request's origin", () => {
     const location = (url: string, trailingSlash: boolean) =>
       resolveLocaleRoute(request(url), { ...config, trailingSlash }).redirect?.headers.get(
         "Location",
       );
-    expect(location("http://x/admin/courses/", false)).toBe("http://x/admin/en/courses");
-    expect(location("http://x/admin/courses", true)).toBe("http://x/admin/en/courses/");
-    expect(location("http://x/admin", true)).toBe("http://x/admin/en/");
-    expect(location("http://x/admin//evil.com/x", false)).toBe("http://x/admin/en/evil.com/x");
+    expect(location("http://x/admin/courses/", false)).toBe("/admin/en/courses");
+    expect(location("http://x/admin/courses", true)).toBe("/admin/en/courses/");
+    expect(location("http://x/admin", true)).toBe("/admin/en/");
+    expect(location("http://x/admin//evil.com/x", false)).toBe("/admin/en/evil.com/x");
     expect(location("http://x//evil.com", false)).toBeUndefined();
     expect(
-      resolveLocaleRoute(request("http://x//evil.com"), {
+      resolveLocaleRoute(request("http://x//evil.com/x"), {
         ...base,
         redirect: true,
       }).redirect?.headers.get("Location"),
-    ).toBe("http://x/en/evil.com");
+    ).toBe("/en/evil.com/x"); // never `//evil.com/...`, which a browser reads as another host
   });
 
   const vary = (extra: object) =>
@@ -203,7 +231,7 @@ describe("createLocaleMiddleware routing", () => {
     const next = vi.fn<(incoming: Request, locale: string) => Response>(() => new Response("page"));
     const response = await middleware(request("http://x/courses", { "x-user-locale": "th" }), next);
     expect(next).not.toHaveBeenCalled();
-    expect(summary(response)).toMatchObject({ status: 307, location: "http://x/th/courses" });
+    expect(summary(response)).toMatchObject({ status: 307, location: "/th/courses" });
     expect(response.headers.get("Set-Cookie")).toBe("locale=th; Max-Age=60; Path=/; SameSite=Lax");
 
     const page = await middleware(request("http://x/th/courses", { "x-user-locale": "th" }), next);
@@ -272,7 +300,7 @@ describe("TanStack Start localeMiddleware routing", () => {
     expect(thrown).toBeInstanceOf(Response);
     expect(summary(thrown instanceof Response ? thrown : undefined)).toMatchObject({
       status: 307,
-      location: "http://x/admin/th/courses",
+      location: "/admin/th/courses",
       cache: "no-store",
     });
     expect(await run(middleware, request("http://x/admin/th/courses"))).toMatchObject({
@@ -324,7 +352,7 @@ describe("Hono i18nMiddleware routing", () => {
     expect(next).not.toHaveBeenCalled();
     expect(summary(context.res)).toMatchObject({
       status: 307,
-      location: "http://x/th/docs?q=1",
+      location: "/th/docs?q=1",
       cache: "no-store",
       vary: "Accept-Language, Cookie",
     });
@@ -360,19 +388,36 @@ describe("Next createProxy preferred and ignoredPaths", () => {
     prefixMode: "always",
   });
 
-  it("redirects a URL in another locale to the preferred one, without storing it", () => {
+  it("redirects a URL in another locale to the preferred one, and stores it", () => {
     const proxy = createProxy(i18n, { routes, preferred: () => "th" });
     const response = proxy(request("http://x/en/about"));
     expect(response instanceof Response ? summary(response) : undefined).toMatchObject({
       status: 307,
       location: "http://x/th/about",
       cache: "no-store",
+      vary: "Cookie",
     });
-    expect(response instanceof Response ? response.headers.get("Set-Cookie") : "").toBeNull();
-    const same = proxy(request("http://x/th/about"));
+    expect(response instanceof Response ? response.headers.get("Set-Cookie") : "").toContain(
+      "locale=th",
+    );
+    const same = proxy(request("http://x/th/about", { cookie: "locale=th" }));
     expect(same instanceof Response ? same.headers.get("x-middleware-rewrite") : "").toBe(
       "http://x/th/about",
     );
+    expect(same instanceof Response ? same.headers.get("Set-Cookie") : "").toBeNull();
+  });
+
+  it("marks a rewrite the preferred locale decided as personal", () => {
+    const asNeeded = defineLocalizedRoutes({ ...routes, prefixMode: "as-needed" });
+    const proxy = createProxy(i18n, { routes: asNeeded, preferred: () => "en" });
+    const response = proxy(request("http://x/about", { "accept-language": "th" }));
+    expect(response instanceof Response ? response.headers.get("x-middleware-rewrite") : "").toBe(
+      "http://x/en/about",
+    );
+    expect(response instanceof Response ? summary(response) : undefined).toMatchObject({
+      cache: "no-store",
+      vary: "Cookie",
+    });
   });
 
   it("returns a promise only for an async preferred locale", async () => {
@@ -387,12 +432,15 @@ describe("Next createProxy preferred and ignoredPaths", () => {
     });
   });
 
-  it("passes ignored paths through untouched", () => {
-    const proxy = createProxy(i18n, { routes, ignoredPaths: ["/api"] });
+  it("passes ignored paths through untouched, without asking preferred", () => {
+    const preferred = vi.fn<() => string>(() => "th");
+    const proxy = createProxy(i18n, { routes, ignoredPaths: ["/api"], preferred });
     const response = proxy(request("http://x/api/users"));
-    expect(response.headers.get("x-middleware-next")).toBe("1");
-    expect(response.headers.get("Location")).toBeNull();
-    expect(proxy(request("http://x/apis")).headers.get("Location")).toBe("http://x/en/apis");
+    expect(response instanceof Response ? response.headers.get("x-middleware-next") : "").toBe("1");
+    expect(response instanceof Response ? response.headers.get("Location") : "").toBeNull();
+    expect(preferred).not.toHaveBeenCalled();
+    const apis = proxy(request("http://x/apis"));
+    expect(apis instanceof Response ? apis.headers.get("Location") : "").toBe("http://x/th/apis");
   });
 });
 
@@ -466,5 +514,72 @@ describe("setupNamespaceHydration locale", () => {
     await expect(client.options.hydrate?.({ typedintlLocale: "th" })).resolves.toBeUndefined();
     expect(reported).toHaveLength(1);
     vi.unstubAllGlobals();
+  });
+});
+
+/** A page that says which locale it ran in. */
+const echoLocale = (_: Request, locale: string) => new Response(locale);
+
+describe("review fixes", () => {
+  it("adds the leading slash an explicit pathname lacks", () => {
+    expect(detectLocaleDetails(request("http://x/"), { ...base, pathname: "th/a" })).toEqual({
+      locale: "th",
+      source: "path",
+    });
+  });
+
+  it("never asks preferred for a request routing leaves alone", async () => {
+    const preferred = vi.fn<(incoming: Request) => string>(() => "th");
+    const middleware = createLocaleMiddleware({
+      ...base,
+      basePath: "/admin",
+      ignoredPaths: ["/api"],
+      preferred,
+    });
+    await Promise.all(
+      ["/admin/api/x", "/admin/th/API", "/admin/favicon.ico", "/other"].map((path) =>
+        middleware(request(`http://x${path}`), echoLocale),
+      ),
+    );
+    expect(preferred).not.toHaveBeenCalled();
+    expect(await (await middleware(request("http://x/admin/a"), echoLocale)).text()).toBe("th");
+
+    const start = localeMiddleware(i18n, { redirect: true, ignoredPaths: ["/api"], preferred });
+    expect((await run(start, request("http://x/api/x"))).locale).toBe("en");
+    const hono = honoContext("http://x/robots.txt");
+    await i18nMiddleware(i18n, { preferred })(hono.context, () => Promise.resolve());
+    expect(hono.vars.get("locale")).toBe("en");
+    expect(preferred).toHaveBeenCalledOnce();
+  });
+
+  it("never redirects Start server routes or server functions, by handlerType", async () => {
+    const middleware = localeMiddleware(i18n, { redirect: true });
+    const results = await Promise.all(
+      ["server", "serverFn"].map((handlerType) =>
+        middleware.options.server({
+          request: request("http://x/hooks/payment", { "accept-language": "th" }),
+          handlerType,
+          next: () => ({ response: new Response("ok"), locale: getRequestLocale() }),
+        }),
+      ),
+    );
+    expect(results.map((result) => result.locale)).toEqual(["th", "th"]);
+    await expect(
+      middleware.options.server({
+        request: request("http://x/hooks/payment"),
+        handlerType: "router",
+        next: () => ({ response: new Response("ok") }),
+      }),
+    ).rejects.toBeInstanceOf(Response);
+  });
+
+  it("refuses SameSite=None without Secure at setup", () => {
+    const none = { sameSite: "None" } as const;
+    expect(() => serializeLocaleCookie("th", none)).toThrow(TypeError);
+    expect(() => createLocaleMiddleware({ ...base, setCookie: none })).toThrow(/SameSite=None/u);
+    expect(() => i18nMiddleware(i18n, { cookie: none })).toThrow(TypeError);
+    const routes = defineLocalizedRoutes({ ...base, prefixMode: "always" });
+    expect(() => createProxy(routes, { routes, cookie: none })).toThrow(TypeError);
+    expect(serializeLocaleCookie("th", { ...none, secure: true })).toContain("SameSite=None");
   });
 });

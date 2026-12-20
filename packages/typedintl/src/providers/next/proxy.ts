@@ -126,8 +126,9 @@ export interface CreateProxyOptions<TLocale extends string> {
   /**
    * The user's explicit choice (an account's language), over the locale a URL names and over
    * detection: a function of the request, which may be async (the proxy then returns a promise).
-   * A URL in another locale is redirected (`307`, `Cache-Control: no-store`) to the chosen one's.
-   * Return `null` or `undefined` to fall through.
+   * A URL in another locale is redirected (`307`, `Cache-Control: no-store`) to the chosen one's,
+   * and the cookie is set to it. Return `null` or `undefined` to fall through. It is not called for
+   * `ignoredPaths`.
    */
   readonly preferred?:
     | ((
@@ -205,6 +206,8 @@ export function createProxy<TLocale extends string>(
     ignoreCookie: cookieOptions === undefined,
     ignorePath: true,
   };
+  // Fail at setup, not on the first request that writes the cookie.
+  if (cookieOptions) serializeCookie(detection.cookieName, defaultLocale, cookieOptions);
   const byLowerCase = new Map(locales.map((locale) => [locale.toLowerCase(), locale]));
 
   /** Adds `Set-Cookie` when the URL named a locale other than the request cookie's. */
@@ -218,9 +221,11 @@ export function createProxy<TLocale extends string>(
     }
   };
 
-  const respond = (request: ProxyRequest, chosen: string | null | undefined): Response => {
-    const { pathname } = request.nextUrl ?? new URL(request.url);
-    if (isIgnoredPath(pathname, ignoredPaths)) return passThrough();
+  const respond = (
+    request: ProxyRequest,
+    pathname: string,
+    chosen: string | null | undefined,
+  ): Response => {
     const { named, canonical } = resolveUrl(routes, byLowerCase, pathname);
     const wanted = chosen == null ? undefined : matchLocale([chosen], locales, defaultLocale);
     // The user's choice decides only where it differs from what the URL names.
@@ -238,15 +243,22 @@ export function createProxy<TLocale extends string>(
       defaultLocale,
     });
 
-    if (named !== undefined && fromPreferred === undefined)
-      rememberLocale(request, response, named);
+    const remembered = fromPreferred ?? named;
+    if (remembered !== undefined) rememberLocale(request, response, remembered);
     if (negotiated) applyVaryHeader(response.headers, { cookie: cookieOptions !== undefined });
+    if (fromPreferred !== undefined) {
+      // The user's choice (read from the session, say) decided even a rewrite: no cache may keep it.
+      response.headers.set("Cache-Control", "no-store");
+      applyVaryHeader(response.headers, { acceptLanguage: false });
+    }
     return response;
   };
 
   return (request) => {
+    const { pathname } = request.nextUrl ?? new URL(request.url);
+    if (isIgnoredPath(pathname, ignoredPaths)) return passThrough();
     const chosen = preferred?.(request);
-    if (chosen == null || typeof chosen === "string") return respond(request, chosen);
-    return Promise.resolve(chosen).then((value) => respond(request, value));
+    if (chosen == null || typeof chosen === "string") return respond(request, pathname, chosen);
+    return Promise.resolve(chosen).then((value) => respond(request, pathname, value));
   };
 }

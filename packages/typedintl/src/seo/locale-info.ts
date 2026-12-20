@@ -99,6 +99,12 @@ export function getLocaleInfo(locale: string): LocaleInfo {
 }
 
 /**
+ * One `Intl.DisplayNames` per language names are given in (a switcher names every locale), at most
+ * 64: a server may be asked for any language.
+ */
+const displayNames = /*#__PURE__*/ new Map<string, Intl.DisplayNames>();
+
+/**
  * The name of a locale in its own language (`Intl.DisplayNames`), for a language switcher:
  * `"ไทย"` for `th`, `"Deutsch"` for `de`, `"Français"` for `fr`. Pass `inLocale` for its name in
  * another language. The first letter is upper-cased in the language the name is written in, as a
@@ -115,9 +121,13 @@ export function getLocaleInfo(locale: string): LocaleInfo {
  */
 export function getLocaleName(locale: string, inLocale: string = locale): string | undefined {
   try {
-    const name = new Intl.DisplayNames([inLocale], { type: "language", fallback: "none" }).of(
-      locale,
-    );
+    let names = displayNames.get(inLocale);
+    if (names === undefined) {
+      names = new Intl.DisplayNames([inLocale], { type: "language", fallback: "none" });
+      if (displayNames.size >= 64) displayNames.clear();
+      displayNames.set(inLocale, names);
+    }
+    const name = names.of(locale);
     if (name === undefined || name.length === 0) return undefined;
     const first = String.fromCodePoint(name.codePointAt(0) ?? 0);
     return `${first.toLocaleUpperCase(inLocale)}${name.slice(first.length)}`;

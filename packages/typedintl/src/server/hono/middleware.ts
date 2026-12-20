@@ -1,7 +1,7 @@
 import { applyVaryHeader, cookieHoldsLocale, runWithLocale, serializeCookie } from "../context.js";
 import type { SetLocaleCookieOptions } from "../context.js";
 import { matchLocale, type LocaleSource } from "../detect.js";
-import { type LocaleRoutingOptions, routeLocale } from "../route.js";
+import { type LocaleRoutingOptions, preferredFor, routeLocale } from "../route.js";
 
 const ONE_YEAR = 31_536_000;
 
@@ -41,8 +41,13 @@ export interface HonoContextLike {
   set(key: "locale" | "intl" | "t", value: unknown): void;
 }
 
-/** Options for {@link i18nMiddleware}. */
-export interface I18nMiddlewareOptions extends Readonly<LocaleRoutingOptions> {
+/**
+ * Options for {@link i18nMiddleware}. `TContext` types `preferred`'s context: pass the app's
+ * `Context` (`i18nMiddleware<Context<AppEnv>>(i18n, { preferred })`) to read its variables.
+ */
+export interface I18nMiddlewareOptions<
+  TContext extends HonoContextLike = HonoContextLike,
+> extends Readonly<LocaleRoutingOptions> {
   /**
    * Query parameter carrying an explicit choice (`?lang=de`); `false` to ignore the query.
    *
@@ -69,14 +74,14 @@ export interface I18nMiddlewareOptions extends Readonly<LocaleRoutingOptions> {
   readonly path?: boolean | undefined;
   /**
    * The user's explicit choice (an account's language), checked after `queryParam` and before the
-   * path, the cookie and `Accept-Language`: a function of the request and the context (cast it to
-   * the app's `Context` to read its variables), which may be async. Return `null` or `undefined`
-   * to fall through.
+   * path, the cookie and `Accept-Language`: a function of the request and the context, which may
+   * be async. Return `null` or `undefined` to fall through. It is not called for a request routing
+   * leaves alone (outside `basePath`, a file, `ignoredPaths`).
    */
   readonly preferred?:
     | ((
         request: Request,
-        context: HonoContextLike,
+        context: TContext,
       ) => string | null | undefined | PromiseLike<string | null | undefined>)
     | undefined;
   /**
@@ -110,6 +115,8 @@ const cookieOptions = (
  * @param options - Query parameter, cookie, path detection, `Vary`, the preferred locale and
  * routing.
  * @returns A Hono middleware.
+ * @throws TypeError for a cookie name, path, domain or `maxAge` that is not valid in a cookie, or
+ * `SameSite=None` without `Secure`.
  * @example
  * ```ts
  * const app = new Hono<I18nEnv<typeof i18n>>();
@@ -117,12 +124,14 @@ const cookieOptions = (
  * app.get("/hello", (c) => c.text(c.var.t("hello", { name: "Ada" })));
  * ```
  */
-export function i18nMiddleware(
+export function i18nMiddleware<TContext extends HonoContextLike = HonoContextLike>(
   i18n: I18nLike,
-  options: I18nMiddlewareOptions = {},
-): (context: HonoContextLike, next: () => Promise<void>) => Promise<void> {
+  options: I18nMiddlewareOptions<TContext> = {},
+): (context: TContext, next: () => Promise<void>) => Promise<void> {
   const { queryParam = "lang", vary = true, preferred, redirect = false } = options;
   const cookie = cookieOptions(options.cookie);
+  // Fail at setup, not on the first request that writes the cookie.
+  if (cookie) serializeCookie(cookie.name ?? "locale", i18n.defaultLocale, cookie);
   const detection = {
     locales: i18n.locales,
     defaultLocale: i18n.defaultLocale,
@@ -139,10 +148,10 @@ export function i18nMiddleware(
     const query = queryParam === false ? undefined : context.req.query(queryParam);
     const fromQuery =
       query === undefined ? undefined : matchLocale([query], i18n.locales, i18n.defaultLocale);
-    const route = routeLocale(request, {
-      ...detection,
-      preferred: fromQuery ?? (await preferred?.(request, context)),
-    });
+    const chosen =
+      fromQuery ??
+      (await preferredFor(request, detection, preferred && (() => preferred(request, context))));
+    const route = routeLocale(request, { ...detection, preferred: chosen });
     if (route.redirect !== undefined) {
       context.res = route.redirect;
       return;

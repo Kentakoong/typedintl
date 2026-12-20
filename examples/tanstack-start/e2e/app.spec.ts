@@ -53,7 +53,9 @@ test("a page whose path names no locale redirects to the detected locale's URL",
     maxRedirects: 0,
   });
   expect(negotiated.status()).toBe(307);
-  expect(new URL(negotiated.headers()["location"] ?? "").pathname).toBe("/de/checkout");
+  expect(new URL(negotiated.headers()["location"] ?? "", "http://localhost").pathname).toBe(
+    "/de/checkout",
+  );
   expect(negotiated.headers()["location"]).toContain("?step=2");
   expect(negotiated.headers()["cache-control"]).toBe("no-store");
   expect(negotiated.headers()["vary"]).toContain("Accept-Language");
@@ -63,10 +65,12 @@ test("a page whose path names no locale redirects to the detected locale's URL",
     headers: { Cookie: "locale=de", "Accept-Language": "en" },
     maxRedirects: 0,
   });
-  expect(new URL(fromCookie.headers()["location"] ?? "").pathname).toBe("/de");
+  expect(new URL(fromCookie.headers()["location"] ?? "", "http://localhost").pathname).toBe("/de");
   const upper = await request.get("/DE/checkout", { maxRedirects: 0 });
   expect(upper.status()).toBe(308);
-  expect(new URL(upper.headers()["location"] ?? "").pathname).toBe("/de/checkout");
+  expect(new URL(upper.headers()["location"] ?? "", "http://localhost").pathname).toBe(
+    "/de/checkout",
+  );
 
   // A path that names its locale is served, and the browser lands on the redirect's target.
   expect((await request.get("/de/checkout", { maxRedirects: 0 })).status()).toBe(200);

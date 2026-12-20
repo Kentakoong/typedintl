@@ -1,3 +1,4 @@
+import { assertLocaleCookie } from "./cookie-attributes.js";
 import type { PersistOption } from "./define-types.js";
 
 /** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
@@ -98,7 +99,8 @@ const lookup = (tag: string, same: readonly string[]): string | undefined => {
  * the same script, then the closest locale (same likely region, then `defaultLocale`, then
  * declaration order). Navigator tags are already canonical, so they are compared ignoring case.
  * A bare language after a regional tag of the same language reads in that tag's script
- * (`zh-TW, zh` is Traditional Chinese twice), as in `matchLocale`.
+ * (`zh-TW, zh` is Traditional Chinese twice): the same rule as `withEchoScripts` in
+ * `server/detect.ts`, which `matchLocale` applies. Change both together.
  */
 function matchBrowserLocale(
   languages: readonly string[],
@@ -151,52 +153,36 @@ const reportLoadError: LoadErrorHandler = (error, { locale }) => {
 
 /**
  * `ready()`: pick the initial locale (stored, else `navigator.languages`, else default) and
- * activate it, then persist it and sync `<html lang>` on every locale change. With
- * `persist: { sync: true }`, every change is announced to the site's other tabs
- * (`BroadcastChannel`), which switch to it. When the initial
+ * activate it, then persist it and sync `<html lang>` on every locale change. When the initial
  * locale fails to load, the failure is reported, the active (default) locale stays, the promise
  * still resolves, and the next call tries again.
+ *
+ * It does not look at a locale the page was rendered or hydrated in: an app whose URL names the
+ * locale (server rendering, path routing) does not call it.
+ *
+ * @throws TypeError at setup for a `persist` cookie that is not valid, as the server presets do.
  */
 export function createReady(
   target: ReadyTarget,
   persist: PersistOption | undefined,
   onLoadError: LoadErrorHandler = reportLoadError,
 ): () => Promise<void> {
+  if (typeof persist === "object" && persist.storage === "cookie") {
+    const { key = "locale", maxAge } = persist;
+    assertLocaleCookie({
+      ...persist,
+      name: key,
+      maxAge: maxAge === undefined ? maxAge : Math.trunc(maxAge),
+    });
+  }
   let started: Promise<void> | undefined;
   let store: LocaleStore | undefined;
-  let channel: BroadcastChannel | undefined;
   let synced: string | undefined;
-  let following = false;
   const sync = (locale: string): void => {
-    if (following || locale === synced) return;
+    if (locale === synced) return;
     synced = locale;
     store?.write(locale);
-    // oxlint-disable-next-line unicorn/require-post-message-target-origin -- A BroadcastChannel has no target origin
-    channel?.postMessage(locale);
     document.documentElement.lang = locale;
-  };
-  /**
-   * Another tab switched to `locale` and stored it: follow without storing or announcing anything
-   * (the switch notifies with the old locale too, while the words load).
-   */
-  const follow = async (locale: unknown): Promise<void> => {
-    if (typeof locale !== "string" || !target.locales.includes(locale)) return;
-    following = true;
-    try {
-      await target.setLocale(locale);
-    } catch (error) {
-      onLoadError(error, { locale });
-    }
-    following = false;
-    synced = target.getLocale();
-    document.documentElement.lang = synced;
-  };
-  const listen = (): void => {
-    if (typeof persist !== "object" || persist.sync !== true) return;
-    channel = guarded(() => new BroadcastChannel(`typedintl:${persist.key ?? "locale"}`))();
-    channel?.addEventListener("message", (event: MessageEvent<unknown>) => {
-      void follow(event.data);
-    });
   };
   let initial: string | undefined;
   const pickInitial = (): string => {
@@ -212,7 +198,6 @@ export function createReady(
       store = createStore(persist);
       initial = pickInitial();
       target.subscribe(sync);
-      listen();
     }
     try {
       await target.setLocale(initial);

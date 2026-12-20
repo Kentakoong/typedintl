@@ -13,6 +13,7 @@ export default defineConfig({
     "server/hono/index": "src/server/hono/index.ts",
     "seo/index": "src/seo/index.ts",
     "trust/index": "src/trust/index.ts",
+    "tabs/index": "src/tabs/index.ts",
     "syntax/icu/index": "src/syntax/icu/index.ts",
     "syntax/icu/runtime/index": "src/syntax/icu/runtime/index.ts",
     "syntax/icu/precompiled/index": "src/syntax/icu/precompiled/index.ts",

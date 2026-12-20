@@ -27,7 +27,7 @@ const get = (path: string, headers: Record<string, string> = {}) => site.request
 test("a page without a locale redirects to the detected one under the base path", async () => {
   const response = await get("/docs/intro?ref=nav", { "Accept-Language": "de-CH,de;q=0.9" });
   assert.equal(response.status, 307);
-  assert.equal(response.headers.get("Location"), "http://localhost/docs/de/intro?ref=nav");
+  assert.equal(response.headers.get("Location"), "/docs/de/intro?ref=nav");
   assert.equal(response.headers.get("Cache-Control"), "no-store");
   assert.match(response.headers.get("Vary") ?? "", /Accept-Language/);
 });
@@ -41,7 +41,7 @@ test("a page that names its locale is served in it", async () => {
 test("the account's locale wins over the path", async () => {
   const response = await get("/docs/en/intro", { "x-account-locale": "de" });
   assert.equal(response.status, 307);
-  assert.equal(response.headers.get("Location"), "http://localhost/docs/de/intro");
+  assert.equal(response.headers.get("Location"), "/docs/de/intro");
 });
 
 test("ignored paths are never redirected, and the cookie can be cleared", async () => {
