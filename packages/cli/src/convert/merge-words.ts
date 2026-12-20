@@ -48,19 +48,6 @@ function unwrap(expr: Expression): Expression {
   return node;
 }
 
-function deepEqual(left: unknown, right: unknown): boolean {
-  if (left === right) return true;
-  if (Array.isArray(left) && Array.isArray(right)) {
-    return left.length === right.length && left.every((item, at) => deepEqual(item, right[at]));
-  }
-  if (!isObj(left) || !isObj(right) || Array.isArray(left) || Array.isArray(right)) return false;
-  const keys = Object.keys(left);
-  return (
-    keys.length === Object.keys(right).length &&
-    keys.every((key) => Object.hasOwn(right, key) && deepEqual(left[key], right[key]))
-  );
-}
-
 const INDEX_RE = /^(?:0|[1-9]\d*)$/u;
 
 /**
@@ -80,24 +67,24 @@ function indexedItems(value: unknown): unknown[] | undefined {
   return items;
 }
 
-/** `top` laid over `base`: objects and lists merge by key and index, anything else is `top`. */
-function overlay(base: unknown, top: unknown): unknown {
-  const indexed = Array.isArray(base) ? indexedItems(top) : undefined;
-  if (Array.isArray(base) && indexed !== undefined) {
-    const list: readonly unknown[] = base;
-    const items: readonly unknown[] = indexed;
-    const merged = [...list];
-    for (const [at, item] of items.entries()) {
-      if (item !== undefined) merged[at] = overlay(list[at], item);
-    }
-    return merged;
+/**
+ * Whether `current` already holds every imported message of `value` (an import may hold only some
+ * of a key's messages): such a key is left as written.
+ */
+function contains(current: unknown, value: unknown): boolean {
+  if (typeof value === "string" || typeof current === "string") return value === current;
+  const items = Array.isArray(current) ? indexedItems(value) : undefined;
+  if (Array.isArray(current) && items !== undefined) {
+    const list: readonly unknown[] = current;
+    return items.every((item, at) => contains(list[at], item));
   }
-  if (isObj(base) && isObj(top) && !Array.isArray(base) && !Array.isArray(top)) {
-    const merged: Record<string, unknown> = { ...base };
-    for (const [key, item] of Object.entries(top)) merged[key] = overlay(base[key], item);
-    return merged;
+  if (!isObj(current) || !isObj(value) || Array.isArray(current) || Array.isArray(value)) {
+    return false;
   }
-  return top;
+  return Object.entries(value).every(
+    ([key, item]) =>
+      key === PROTO_KEY || (Object.hasOwn(current, key) && contains(current[key], item)),
+  );
 }
 
 /** `value` as a string literal in `quote`. */
@@ -257,24 +244,30 @@ function spreadKeys(ctx: MergeContext, expr: Expression, hops = 0): Set<string> 
   return keys;
 }
 
+interface Spread {
+  readonly index: number;
+  readonly argument: Expression;
+  readonly keys: Set<string> | undefined;
+}
+
 /** What an object literal writes: its keys by name (the last one wins), and its spreads. */
 interface Written {
   readonly props: ReadonlyMap<string, { readonly value: Expression; readonly index: number }>;
-  /** Each spread's place among the properties, and the keys it holds (`undefined`: unknown). */
-  readonly spreads: readonly { readonly index: number; readonly keys: Set<string> | undefined }[];
+  /** Each spread: its place among the properties, its argument, the keys it holds (`undefined`: unknown). */
+  readonly spreads: readonly Spread[];
   /** Whether it has keys whose name is unknown (computed keys, accessors, methods). */
   readonly computed: boolean;
 }
 
 function writtenKeys(ctx: MergeContext, object: ObjectExpression): Written {
   const props = new Map<string, { value: Expression; index: number }>();
-  const spreads: { index: number; keys: Set<string> | undefined }[] = [];
+  const spreads: Spread[] = [];
   let computed = false;
   for (const [index, prop] of object.properties.entries()) {
     const name = propertyName(prop);
-    if (prop.type === "SpreadElement")
-      spreads.push({ index, keys: spreadKeys(ctx, prop.argument) });
-    else if (name === undefined) computed = true;
+    if (prop.type === "SpreadElement") {
+      spreads.push({ index, argument: prop.argument, keys: spreadKeys(ctx, prop.argument) });
+    } else if (name === undefined) computed = true;
     else props.set(name, { value: prop.value, index });
   }
   return { props, spreads, computed };
@@ -309,7 +302,7 @@ function mergeList(
       if (element === undefined) refuse(ctx, path, "leaves a gap after the end of the list");
     } else if (element === undefined) {
       appended.push(item);
-    } else if (!deepEqual(item, current[index])) {
+    } else if (!contains(current[index], item)) {
       replaceValue(ctx, element, item, { path, current: current[index] });
     }
   }
@@ -343,17 +336,134 @@ function replaceValue(ctx: MergeContext, written: Expression, value: unknown, at
   mergeObject(ctx, node, value, at);
 }
 
-/** The value a key the object does not write gets: the import over what a spread gives it. */
+/** `expr` with constants followed to what they name. */
+function resolve(ctx: MergeContext, expr: Expression, hops = 0): Expression {
+  const node = unwrap(expr);
+  const init = node.type === "Identifier" ? ctx.consts.get(node.name) : undefined;
+  return init === undefined || hops > MAX_HOPS ? node : resolve(ctx, init, hops + 1);
+}
+
+/** The expression that gives `key` in the object `expr` (through constants and spreads; the last wins). */
+function sourceOf(ctx: MergeContext, expr: Expression, key: string): Expression | undefined {
+  const node = resolve(ctx, expr);
+  if (node.type !== "ObjectExpression") return undefined;
+  for (const prop of node.properties.toReversed()) {
+    if (prop.type !== "SpreadElement") {
+      if (propertyName(prop) === key) return prop.value;
+    } else if (spreadKeys(ctx, prop.argument)?.has(key) === true) {
+      return sourceOf(ctx, prop.argument, key);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * What `expr` holds when it is written as string literals, lists and objects only, or `undefined`
+ * when any part of it is not (a constant, a number, a call, a spread, a template with expressions).
+ */
+function literalValue(expr: Expression): unknown {
+  const node = unwrap(expr);
+  if (node.type === "Literal") return typeof node.value === "string" ? node.value : undefined;
+  if (node.type === "TemplateLiteral") {
+    return node.expressions.length === 0 ? (node.quasis[0]?.value.cooked ?? undefined) : undefined;
+  }
+  if (node.type === "ArrayExpression") {
+    const items = node.elements.map((element) =>
+      element === null || element.type === "SpreadElement" ? undefined : literalValue(element),
+    );
+    return items.includes(undefined) ? undefined : items;
+  }
+  if (node.type !== "ObjectExpression") return undefined;
+  const entries: [string, unknown][] = [];
+  for (const prop of node.properties) {
+    const name = propertyName(prop);
+    if (name === undefined || prop.type === "SpreadElement") return undefined;
+    const value = literalValue(prop.value);
+    if (value === undefined) return undefined;
+    if (name !== PROTO_KEY) entries.push([name, value]);
+  }
+  return Object.fromEntries(entries);
+}
+
+/** The imported `top` laid over `base` (a copy of what a spread gives), refused where a shape changes. */
+function overlayCopy(ctx: MergeContext, base: unknown, top: unknown, path: Path): unknown {
+  if (base === undefined) return top;
+  if (typeof base === "string") {
+    if (typeof top !== "string") {
+      refuse(ctx, path, "is a message a spread gives, and is imported as an object or list");
+    }
+    return top;
+  }
+  if (typeof top === "string") {
+    refuse(ctx, path, "is an object or list a spread gives, and is imported as a message");
+  }
+  if (Array.isArray(base)) {
+    const list: readonly unknown[] = base;
+    return overlayList(ctx, list, top, path);
+  }
+  if (!isObj(base) || !isObj(top) || Array.isArray(top)) {
+    refuse(ctx, path, "is an object a spread gives, and is imported as a list");
+  }
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, item] of Object.entries(top)) {
+    if (key !== PROTO_KEY) merged[key] = overlayCopy(ctx, base[key], item, [...path, key]);
+  }
+  return merged;
+}
+
+function overlayList(
+  ctx: MergeContext,
+  base: readonly unknown[],
+  top: unknown,
+  path: Path,
+): unknown[] {
+  const items = indexedItems(top);
+  if (items === undefined) {
+    refuse(ctx, path, "is a list a spread gives, and is imported as an object");
+  }
+  const merged = [...base];
+  for (const [index, item] of items.entries()) {
+    if (item !== undefined) merged[index] = overlayCopy(ctx, base[index], item, [...path, index]);
+    else if (index >= base.length)
+      refuse(ctx, [...path, index], "leaves a gap after the end of the list");
+  }
+  return merged;
+}
+
+/**
+ * The value a key the object does not write gets: the import, over a copy of what a spread gives
+ * it. The copy is read from the source, so it is made only of string literals, lists and objects.
+ */
 function addedValue(ctx: MergeContext, written: Written, value: unknown, at: At): unknown {
-  if (typeof value === "string") return value;
-  if (written.spreads.some((spread) => spread.keys === undefined)) {
+  const unknown = written.spreads.some((spread) => spread.keys === undefined);
+  if (typeof value === "string" && unknown) return value;
+  if (unknown) {
     refuse(
       ctx,
       at.path,
       "is not written in the object, and a spread whose keys cannot be read may hold the rest of it",
     );
   }
-  return overlay(at.current, value);
+  const key = String(at.path.at(-1));
+  const spread = written.spreads.findLast((each) => each.keys?.has(key) === true);
+  if (spread === undefined) return value;
+  const source = sourceOf(ctx, spread.argument, key);
+  if (typeof value === "string") {
+    const node = source === undefined ? undefined : resolve(ctx, source);
+    if (node?.type === "ObjectExpression" || node?.type === "ArrayExpression") {
+      refuse(ctx, at.path, "is an object or list a spread gives, and is imported as a message");
+    }
+    return value;
+  }
+  const base = source === undefined ? undefined : literalValue(source);
+  if (base === undefined) {
+    refuse(
+      ctx,
+      at.path,
+      "is given by a spread and holds more than string literals, lists and objects (a constant, a number, a call, or a template with expressions)",
+    );
+  }
+  return overlayCopy(ctx, base, value, at.path);
 }
 
 /** The edits that bring `object` (whose value is `at.current`) to hold `imported`. */
@@ -368,7 +478,7 @@ function mergeObject(
   for (const [key, value] of Object.entries(imported)) {
     const current = isObj(at.current) ? at.current[key] : undefined;
     // Unchanged, whatever its form (a spread or a constant gives it): left as written.
-    if (key === PROTO_KEY || deepEqual(value, current)) continue;
+    if (key === PROTO_KEY || contains(current, value)) continue;
     const path = [...at.path, key];
     const own = written.props.get(key);
     if (own === undefined) {
@@ -419,15 +529,17 @@ function styleOf(code: string, object: ObjectExpression): Style {
 /**
  * `imported` merged into the words object `object` of the language file `code`: each key that
  * differs from `current` (the file's words as they evaluate) gets its string literal replaced (in
- * lists, item by item), each key the file lacks is added after its last one (over what a spread
- * gives it), and keys the import lacks stay. `__proto__` keys are skipped.
+ * lists, item by item), each key the file lacks is added after its last one (over a copy of what a
+ * spread gives it, read from the source), and keys the import lacks stay. `__proto__` keys are
+ * skipped.
  *
  * @param input - The file (`code`, `file` for messages, its top-level `consts`), its words object,
  *   its words' current value, and the imported words.
  * @returns The new source.
  * @throws When a changed key is not a literal (a constant, a call, a template with expressions), a
- *   later spread supplies (or may supply) it, or a new key's place or rest is unknown (computed
- *   keys, a spread that cannot be read).
+ *   later spread supplies (or may supply) it, a new key's place or rest is unknown (computed
+ *   keys, a spread that cannot be read), what a spread gives it holds more than string literals,
+ *   lists and objects, or the import changes its shape (a message to an object, or back).
  */
 export function mergeWords(input: {
   readonly code: string;

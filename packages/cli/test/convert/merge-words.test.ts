@@ -74,6 +74,59 @@ describe("mergeWords", () => {
     );
   });
 
+  it("copies a spread's lists item by item, read from the source, not from its value", () => {
+    const code =
+      'const base = { nav: { deep: { x: "X1", list: ["l0", `l1`] } } };\nexport default {\n  ...base,\n};';
+    const current = { nav: { deep: { x: "X1", list: ["l0", "l1"] } } };
+    expect(merge(code, current, { nav: { deep: { x: "X2", list: { "1": "L1b" } } } })).toBe(
+      code.replace(
+        "  ...base,\n",
+        '  ...base,\n  nav: {\n    deep: {\n      x: "X2",\n      list: [\n        "l0",\n        "L1b"\n      ]\n    }\n  },\n',
+      ),
+    );
+    expect(() => merge(code, current, { nav: { deep: { list: { "3": "L3" } } } })).toThrow(
+      '"nav.deep.list.2" leaves a gap after the end of the list',
+    );
+  });
+
+  it.each([
+    ["a constant", 'const S = "P";\nconst base = { nav: { back: "R", a: S } };'],
+    ["a concatenation", 'const base = { nav: { back: "R", b: "x" + "y" } };'],
+    ["a template with an expression", "const base = { nav: { back: 'R', c: `T${1}` } };"],
+    ["a number", 'const base = { nav: { back: "R", d: 5 } };'],
+    ["null", 'const base = { nav: { back: "R", e: null } };'],
+    ["a function", 'const base = { nav: { back: "R", fn: () => "f" } };'],
+    ["a nested spread", 'const base = { nav: { back: "R", ...{ z: "Z" } } };'],
+    ["a constant in a list", 'const S = "P";\nconst base = { nav: { back: "R", f: [S] } };'],
+  ])("refuses to copy what a spread gives when it holds %s", (_what, consts) => {
+    const code = `${consts}\nexport default { ...base, title: "T" };`;
+    expect(() => merge(code, { title: "T" }, { nav: { back: "Arr" } })).toThrow(
+      '"nav" is given by a spread and holds more than string literals, lists and objects',
+    );
+  });
+
+  it("refuses to make a message a spread gives an object, or its object a message", () => {
+    const message = 'const base = { nav: "N" };\nexport default { ...base, title: "T" };';
+    expect(() => merge(message, { nav: "N", title: "T" }, { nav: { back: "Arr" } })).toThrow(
+      '"nav" is a message a spread gives, and is imported as an object or list',
+    );
+    const object = 'const base = { nav: { back: "R" } };\nexport default { ...base, title: "T" };';
+    const current = { nav: { back: "R" }, title: "T" };
+    expect(() => merge(object, current, { nav: "Nav" })).toThrow(
+      '"nav" is an object or list a spread gives, and is imported as a message',
+    );
+    expect(() => merge(object, current, { nav: { back: { x: "X" } } })).toThrow(
+      '"nav.back" is a message a spread gives, and is imported as an object or list',
+    );
+  });
+
+  it("leaves what a spread gives as it is when the import holds only messages it has", () => {
+    const code =
+      'const S = "P";\nconst base = { nav: { back: "R", a: S, n: 5 } };\nexport default { ...base };';
+    const current = { nav: { back: "R", a: "P", n: "5" } };
+    expect(merge(code, current, { nav: { back: "R", a: "P" } })).toBe(code);
+  });
+
   it("merges a list item by item, keeping its comments and trailing comma", () => {
     const code =
       'export default {\n  steps: [\n    "Un", // first\n    "Deux",\n    "Trois",\n  ],\n};';
