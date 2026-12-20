@@ -28,4 +28,9 @@ export {
   type SitemapPage,
 } from "./metadata.js";
 
-export { getLocaleInfo, type LocaleInfo, type TextDirection } from "./locale-info.js";
+export {
+  getLocaleInfo,
+  getLocaleName,
+  type LocaleInfo,
+  type TextDirection,
+} from "./locale-info.js";

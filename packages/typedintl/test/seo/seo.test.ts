@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   defineLocalizedRoutes,
   getLocaleInfo,
+  getLocaleName,
   getSeoMetadata,
   getSitemapEntries,
 } from "../../src/seo/index.js";
@@ -565,5 +566,23 @@ describe("optional catch-all routes", () => {
       params: { filters: "red/xl" },
     });
     expect(routes.withLocale.unsafe("/de/laden/red", "en")).toBe("/shop/red");
+  });
+});
+
+describe("getLocaleName", () => {
+  it("names a locale in its own language, capitalized as a menu entry", () => {
+    expect(getLocaleName("th")).toBe("ไทย");
+    expect(getLocaleName("de")).toBe("Deutsch");
+    expect(getLocaleName("fr")).toBe("Français");
+    expect(getLocaleName("ru")).toBe("Русский");
+    expect(getLocaleName("ja")).toBe("日本語");
+    expect(getLocaleName("zh-Hant")).toBe("繁體中文");
+  });
+
+  it("names it in another language, and returns undefined for a tag it cannot name", () => {
+    expect(getLocaleName("ja", "en")).toBe("Japanese");
+    expect(getLocaleName("th", "de")).toBe("Thailändisch");
+    expect(getLocaleName("not a tag")).toBeUndefined();
+    expect(getLocaleName("qaa")).toBeUndefined();
   });
 });
