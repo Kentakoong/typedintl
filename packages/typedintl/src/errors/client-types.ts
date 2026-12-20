@@ -170,7 +170,7 @@ export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
   /**
    * `errors.support` with `{id}` when the person can only report the problem: 5xx, unknown and
    * `internal.unexpected` problems, and one whose own message cannot be shown (missing, or its
-   * params degraded or unshowable).
+   * params degraded in a way that changes it, or unshowable).
    */
   readonly supportText?: string | undefined;
   /**
@@ -417,8 +417,9 @@ export interface ErrorClient<TRegistry extends ErrorRegistry> {
     code: TCode,
   ): problem is KnownProblem<TRegistry, TCode>;
   /**
-   * Localized message, never empty: `known` renders its message, `degraded` its title (else the
-   * generic copy), `unknown` the generic copy for its status class.
+   * Localized message, never empty: `known` renders its message, `degraded` its message too when
+   * the missing or ill-typed params do not change it (else its title, then the generic copy),
+   * `unknown` the generic copy for its status class.
    *
    * @param problem - A problem or a field problem.
    * @returns The message.

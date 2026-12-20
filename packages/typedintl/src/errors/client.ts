@@ -395,7 +395,9 @@ function codeMessage(
 ): Rendered | undefined {
   const { code } = problem;
   const def = codeDef(env, code);
-  if (problem.kind !== "known" || !def || code === undefined) return undefined;
+  if ((problem.kind !== "known" && problem.kind !== "degraded") || !def || code === undefined) {
+    return undefined;
+  }
   const path = `${code}.message`;
   if (find(env, path) === undefined) {
     if (!isTransportCode(code)) {
@@ -403,7 +405,9 @@ function codeMessage(
     }
     return undefined;
   }
-  // A printed value that cannot be shown falls through to the title or generic copy.
+  // A degraded problem's params hold only the valid ones: the missing or ill-typed ones count as
+  // absent, so the message shows only when it renders the same without them. A printed value that
+  // cannot be shown falls through to the title or generic copy.
   return renderPath(env, path, args(env, def, problem.params), context);
 }
 
