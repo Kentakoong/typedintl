@@ -557,7 +557,7 @@ const GERMAN = languageFile(
 );
 
 /** A PO file of German editor words: each entry `[key, translation, fuzzy?]`. */
-function po(entries: readonly (readonly [string, string, boolean?])[]): string {
+function po(entries: readonly (readonly [string, string, (boolean | undefined)?])[]): string {
   const header = ['msgid ""', 'msgstr ""', '"Language: de\\n"', ""];
   return [
     ...header,
@@ -589,8 +589,15 @@ ${body}
 }
 
 /** The project with German words, and `file` tagged "exchange" as `base`, then `branch`. */
-async function exchangeRepository(file: string, base: string, branch: string): Promise<string> {
-  const dir = await repository(baseWords, { files: { "locales/editor/de.ts": GERMAN } });
+async function exchangeRepository(
+  file: string,
+  base: string,
+  branch: string,
+  files?: Record<string, string>,
+): Promise<string> {
+  const dir = await repository(baseWords, {
+    files: files ?? { "locales/editor/de.ts": GERMAN },
+  });
   await put(dir, file, base);
   git(dir, ["add", "-A"]);
   git(dir, ["commit", "-q", "-m", "exchange"]);
@@ -640,6 +647,114 @@ describe("import --base --prune keeps keys the file lists but does not translate
     expect(await run([...args, "--base", "exchange", "--prune"])).toBe(0);
     expect(stdout.join("\n")).not.toContain("Removed");
     expect(await read(dir, "locales/editor/de.ts")).toBe(GERMAN);
+  });
+});
+
+const STEPS = ["Open", "Edit", "Close"];
+
+/** The German editor file with `steps`, and the English one it translates. */
+function stepFiles(steps: readonly string[]): Record<string, string> {
+  return {
+    "locales/editor/en.ts": main("editor", { ...baseWords.editor, steps: STEPS }),
+    "locales/editor/de.ts": languageFile(
+      { save: "Speichern", steps },
+      { main: false, namespace: "editor", specifier: "#locales/editor" },
+    ),
+  };
+}
+
+const stepEntries = (
+  items: readonly (readonly [string, boolean?])[],
+): (readonly [string, string, boolean | undefined])[] =>
+  items.map(([text, fuzzy], at) => [`editor.steps.${at}`, text, fuzzy] as const);
+
+const PO_BASE = po([["editor.save", "Speichern"], ...stepEntries(STEPS.map((step) => [step]))]);
+
+/** XLIFF units of `editor.steps`, each `[text, state]`. */
+const units = (
+  items: readonly (readonly [string, string])[],
+): (readonly [string, string, string])[] =>
+  items.map(([text, state], at) => [`editor.steps.${at}`, text, state] as const);
+
+describe("import --base never splits a list with an untranslated item", () => {
+  it("PO: a fuzzy item in the middle is a conflict on the whole list, and the target's edit stays", async () => {
+    const target = ["Open file", "Edit", "Close"];
+    const branch = po([
+      ["editor.save", "Speichern"],
+      ...stepEntries([["Open"], ["Edit?", true], ["Done"]]),
+    ]);
+    const dir = await exchangeRepository("old/de.po", PO_BASE, branch, stepFiles(target));
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run, stderr } = cli(dir);
+    const args = ["import", "-f", "po", "--in", "old/de.po", "-l", "de", "--base", "exchange"];
+    expect(await run(args)).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.steps (has untranslated items)");
+    expect(await run([...args, "--on-conflict", "ours"])).toBe(0);
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+    stderr.length = 0;
+    expect(await run([...args, "--on-conflict", "theirs", "--prune"])).toBe(0);
+    expect(stderr.join("\n")).toContain("editor.steps");
+    expect(stderr.join("\n")).toContain("would lose items");
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+
+  it("PO: an empty msgstr at the end, with the other items as at the base, changes nothing", async () => {
+    const branch = po([["editor.save", "Speichern"], ...stepEntries([["Open"], ["Edit"], [""]])]);
+    const dir = await exchangeRepository("old/de.po", PO_BASE, branch, stepFiles(STEPS));
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run, stdout } = cli(dir);
+    const args = ["import", "-f", "po", "--in", "old/de.po", "-l", "de", "--base", "exchange"];
+    expect(await run(args)).toBe(0);
+    expect(await run([...args, "--prune"])).toBe(0);
+    expect(stdout.at(-1)).toContain("Nothing to do");
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+
+  it("XLIFF: a needs-review item in the middle is a conflict on the whole list", async () => {
+    const base = xliff([
+      ["editor.save", "Speichern", "translated"],
+      ...units(STEPS.map((step) => [step, "translated"])),
+    ]);
+    const branch = xliff([
+      ["editor.save", "Speichern", "translated"],
+      ...units([
+        ["Open", "translated"],
+        ["Edit?", "needs-review-translation"],
+        ["Done", "translated"],
+      ]),
+    ]);
+    const dir = await exchangeRepository("old/de.xlf", base, branch, stepFiles(STEPS));
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run, stderr } = cli(dir);
+    const args = ["import", "-f", "xliff", "--in", "old/de.xlf", "-l", "de", "--base", "exchange"];
+    expect(await run([...args, "--prune"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.steps (has untranslated items)");
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+
+  it("JSON: a null at the end never trims the target's item, with or without --prune", async () => {
+    const base = JSON.stringify({ editor: { save: "Speichern", steps: STEPS } });
+    const branch = JSON.stringify({ editor: { save: "Speichern", steps: ["Open", "Edit", null] } });
+    const dir = await exchangeRepository("old/de.json", base, branch, stepFiles(STEPS));
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run } = cli(dir);
+    const args = ["import", "-f", "json", "--in", "old/de.json", "-l", "de", "--base", "exchange"];
+    expect(await run(args)).toBe(0);
+    expect(await run([...args, "--prune"])).toBe(0);
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
+  });
+
+  it("JSON: a null in the middle with a changed item is a conflict, with or without --prune", async () => {
+    const base = JSON.stringify({ editor: { save: "Speichern", steps: STEPS } });
+    const branch = JSON.stringify({ editor: { save: "Speichern", steps: ["Open", null, "Done"] } });
+    const dir = await exchangeRepository("old/de.json", base, branch, stepFiles(STEPS));
+    const before = await read(dir, "locales/editor/de.ts");
+    const { run, stderr } = cli(dir);
+    const args = ["import", "-f", "json", "--in", "old/de.json", "-l", "de", "--base", "exchange"];
+    expect(await run(args)).toBe(2);
+    expect(await run([...args, "--prune"])).toBe(2);
+    expect(stderr.join("\n")).toContain("editor.steps (has untranslated items)");
+    expect(await read(dir, "locales/editor/de.ts")).toBe(before);
   });
 });
 

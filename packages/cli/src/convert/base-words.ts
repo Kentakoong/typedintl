@@ -116,13 +116,52 @@ const same = (left: unknown, right: unknown): boolean =>
  * Every message of `node` by its path (as JSON). A list is one value: its items are compared, taken
  * and conflict together, as an item's index means nothing once another item is added or removed.
  */
-function leavesOf(node: unknown, prefix: readonly string[] = [], out = new Map<string, Leaf>()) {
-  if (!isObj(node)) {
-    if (prefix.length > 0) out.set(JSON.stringify(prefix), { path: prefix, value: node });
+function leavesOf(
+  node: unknown,
+  prefix: readonly string[] = [],
+  out = new Map<string, Leaf>(),
+  atoms: ReadonlySet<string> = new Set(),
+) {
+  const key = JSON.stringify(prefix);
+  if (!isObj(node) || atoms.has(key)) {
+    if (prefix.length > 0) out.set(key, { path: prefix, value: node });
     return out;
   }
-  for (const [key, item] of Object.entries(node)) leavesOf(item, [...prefix, key], out);
+  for (const [name, item] of Object.entries(node)) leavesOf(item, [...prefix, name], out, atoms);
   return out;
+}
+
+const INDEX_RE = /^(?:0|[1-9]\d*)$/u;
+
+/**
+ * The lists (of the base or the target) the branch holds with an untranslated item, as JSON paths:
+ * such a list arrives in part (an index-keyed object, or a shorter list), so it is never split
+ * into items nor trimmed.
+ */
+function partialLists(
+  listed: readonly (readonly string[])[],
+  base: unknown,
+  target: unknown,
+): Set<string> {
+  const found = new Set<string>();
+  for (const path of listed) {
+    const at = path.findIndex((segment, index) => index > 0 && INDEX_RE.test(segment));
+    if (at === -1) continue;
+    const list = path.slice(0, at);
+    if (Array.isArray(valueAt(base, list)) || Array.isArray(valueAt(target, list))) {
+      found.add(JSON.stringify(list));
+    }
+  }
+  return found;
+}
+
+/** Whether the items a partial list translates are those the base list has at their index. */
+function translatedAsBefore(partial: unknown, before: unknown): boolean {
+  if (!Array.isArray(before)) return false;
+  const entries = Array.isArray(partial)
+    ? partial.map((item, at) => [String(at), item] as const)
+    : Object.entries(isObj(partial) ? partial : {});
+  return entries.every(([at, item]) => same(item, before[Number(at)]));
 }
 
 /** Set `value` at `path` of `root`, creating objects. */
@@ -157,6 +196,8 @@ interface Trees {
   readonly branch: ReadonlyMap<string, Leaf>;
   /** Keys the branch lists untranslated, as paths: kept, not removed. */
   readonly listed: readonly (readonly string[])[];
+  /** Lists the branch holds with an untranslated item (JSON paths): one value, never taken. */
+  readonly partial: ReadonlySet<string>;
   readonly target: ReadonlyMap<string, Leaf>;
   readonly theirs: boolean;
 }
@@ -173,11 +214,22 @@ function listedAt(listed: Trees["listed"], path: readonly string[]): boolean {
  * base's text (or, like the base, lacks it); else, unless the target already has the branch's text,
  * it is a conflict: the target changed it, deleted it, or wrote it as another type.
  */
-function changedLeaves(trees: Trees, conflicts: string[]): Record<string, unknown> {
+function changedLeaves(
+  trees: Trees,
+  conflicts: string[],
+  refused: string[],
+): Record<string, unknown> {
   const changed: Record<string, unknown> = {};
   for (const [key, leaf] of trees.branch) {
     const before = trees.base.get(key)?.value;
     const now = trees.target.get(key)?.value;
+    if (trees.partial.has(key)) {
+      if (translatedAsBefore(leaf.value, before)) continue;
+      // Taking a list in part would lose its untranslated items: `theirs` refuses it.
+      if (trees.theirs) refused.push(dotted(leaf.path));
+      else conflicts.push(`${dotted(leaf.path)} (has untranslated items)`);
+      continue;
+    }
     if (same(before, leaf.value) || same(now, leaf.value)) continue;
     const conflict = !same(now, before);
     if (conflict) conflicts.push(dotted(leaf.path));
@@ -233,6 +285,11 @@ export interface SinceBase {
   readonly removedObjects: readonly (readonly string[])[];
   /** Keys the target and the branch both changed (dotted), with how each was resolved. */
   readonly conflicts: readonly string[];
+  /**
+   * Lists the branch changed but holds with an untranslated item, under `theirs` (dotted): not
+   * taken, as a list in part would lose items.
+   */
+  readonly refused: readonly string[];
 }
 
 const dotted = (path: readonly string[]): string => path.join(".");
@@ -260,15 +317,18 @@ export function sinceBase(input: {
   readonly onConflict: ConflictChoice;
 }): SinceBase {
   const listed = input.listed ?? [];
+  const partial = partialLists(listed, input.base, input.target);
   const trees: Trees = {
     base: leavesOf(input.base),
-    branch: leavesOf(input.branch),
+    branch: leavesOf(input.branch, [], new Map(), partial),
     listed,
+    partial,
     target: leavesOf(input.target),
     theirs: input.onConflict === "theirs",
   };
   const conflicts: string[] = [];
-  const changed = changedLeaves(trees, conflicts);
+  const refused: string[] = [];
+  const changed = changedLeaves(trees, conflicts, refused);
   const remove = [
     ...(input.prune ? removedLeaves(trees, conflicts) : []),
     ...trimmedItems(trees, changed),
@@ -280,5 +340,6 @@ export function sinceBase(input: {
       ? removedContainers(input.branch, input.base).filter((path) => !listedAt(listed, path))
       : [],
     conflicts,
+    refused,
   };
 }

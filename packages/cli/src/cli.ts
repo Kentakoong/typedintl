@@ -1386,23 +1386,32 @@ async function importIntoModules(
   const { importSince } = await import("./convert/import-since.js");
   const found = await importSince(sources, config, { ...since, locale, segments });
   if (found.notice !== undefined) ctx.io.stderr(`${ERROR_PREFIX} notice: ${shown(found.notice)}`);
-  const conflicts = reportConflicts(ctx, since, found.conflicts);
+  const conflicts = reportConflicts(ctx, since, found);
   if (conflicts !== 0) return conflicts;
   const written = await writeProjectWords(sources, config, locale, {
     words: found.changed,
     remove: found.remove,
     removedObjects: found.removedObjects,
   });
-  const kept = since.onConflict === "ours" ? found.conflicts.length : 0;
+  const kept = since.onConflict === "ours" ? found.conflicts.length : found.refused.length;
   return reportWritten(ctx, written, { options: since, kept });
 }
 
-/** Keys the language files and `--in` both changed: an error by default, else a warning. */
+/**
+ * Keys the language files and `--in` both changed: an error by default, else a warning. Lists not
+ * taken under `theirs`, as `--in` holds them with untranslated items, are warned about too.
+ */
 function reportConflicts(
   ctx: CommandContext,
   since: ImportSinceOptions,
-  conflicts: readonly string[],
+  found: { readonly conflicts: readonly string[]; readonly refused: readonly string[] },
 ): number {
+  if (found.refused.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} warning: ${countedAre(found.refused.length, "list", true)} not taken from ${shown(since.file)}, as ${found.refused.length === 1 ? "it has" : "they have"} untranslated items and taking ${found.refused.length === 1 ? "it" : "them"} in part would lose items (${sample(found.refused)}). Translate every item, or edit the language files by hand.`,
+    );
+  }
+  const { conflicts } = found;
   if (conflicts.length === 0) return 0;
   const what = `${counted(conflicts.length, "key")} changed both in the language files (edited, deleted or written as another type) and in ${shown(since.file)} since "${shown(since.base)}" (${sample(conflicts)})`;
   if (since.onConflict === "fail") {
@@ -1511,7 +1520,7 @@ function nothingWritten(
   const rest = `the language files already hold what ${shown(file)} changed since "${shown(base)}"`;
   ctx.io.stdout(
     since.kept > 0
-      ? `Nothing to do: kept the language files' text for ${counted(since.kept, "key")} (--on-conflict ours), and ${rest}.`
+      ? `Nothing to do: kept the language files' text for ${counted(since.kept, "key")}, and ${rest}.`
       : `Nothing to do: ${rest}.`,
   );
   return 0;
