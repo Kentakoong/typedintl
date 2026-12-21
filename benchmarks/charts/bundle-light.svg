@@ -30,9 +30,9 @@
 <text x="332.8238291676778" y="185" font-size="12" font-weight="400" fill="#52514e">4.6 kB + 4.0 kB</text>
 <rect x="0" y="199" width="3" height="16" rx="1.5" fill="#2a78d6"/>
 <text x="10" y="211" font-size="12.5" font-weight="600" fill="#0b0b0b">typedintl · simple</text>
-<path d="M196,200h88.04088813394807v14h-88.04088813394807z" fill="#2a78d6"/>
-<path d="M286.0408881339481,200h50.00788643533123a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-50.00788643533123z" fill="#9ec5f4"/>
-<text x="346.0487745692793" y="211" font-size="12" font-weight="600" fill="#52514e">5.9 kB + 3.6 kB</text>
+<path d="M196,200h88.0560543557389v14h-88.0560543557389z" fill="#2a78d6"/>
+<path d="M286.05605435573887,200h49.9927202135404a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-49.9927202135404z" fill="#9ec5f4"/>
+<text x="346.04877456927926" y="211" font-size="12" font-weight="600" fill="#52514e">5.9 kB + 3.6 kB</text>
 <text x="0" y="237" font-size="12.5" font-weight="400" fill="#0b0b0b">@formatjs/intl precompiled</text>
 <path d="M196,226h91.49878670225674v14h-91.49878670225674z" fill="#898781"/>
 <path d="M289.4987867022567,226h52.55581169619024a4,4 0 0 1 4,4v6a4,4 0 0 1 -4,4h-52.55581169619024z" fill="#d6d5ce"/>
