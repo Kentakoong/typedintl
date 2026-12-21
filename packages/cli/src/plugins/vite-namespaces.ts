@@ -450,9 +450,9 @@ export function createWordsGrouping(
 export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
 
 /**
- * The fewest descriptors an entry reaches for them to share a chunk. Fewer are a few requests
- * the entry's own chunk holds as well, and a small app's entry keeps its descriptors (and its
- * runtime) as it always has.
+ * The fewest namespaces of a build for the descriptors its entry reaches to share a chunk, and
+ * the runtime another. A small app keeps its descriptors and its runtime where the bundler puts
+ * them, as it always has.
  */
 const MIN_DESCRIPTORS = 24;
 
@@ -475,8 +475,7 @@ const isDescriptorModule = (id: string): boolean =>
 /**
  * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), and of
  * the runtime they import (see {@link DESCRIPTOR_RUNTIME_CHUNK}), for one module graph of a
- * client build, when the entry reaches at least {@link MIN_DESCRIPTORS}; `null` for any other
- * module.
+ * client build with at least {@link MIN_DESCRIPTORS} namespaces; `null` for any other module.
  */
 export function createDescriptorsGrouping(
   index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
@@ -486,10 +485,7 @@ export function createDescriptorsGrouping(
   let runtime: ReadonlySet<string> | undefined;
   return (id, getModuleInfo) => {
     if (!client) return null;
-    enough ??=
-      (index.resolvedNamespaces?.() ?? []).filter(
-        ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
-      ).length >= MIN_DESCRIPTORS;
+    enough ??= definedIn(index, getModuleInfo).length >= MIN_DESCRIPTORS;
     if (!enough) return null;
     runtime ??= runtimeOf(index, getModuleInfo);
     if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
@@ -505,6 +501,15 @@ export function createDescriptorsGrouping(
     return isOwnWords(id, index, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
   };
 }
+
+/** The definitions of the namespaces that are in a build's module graph. */
+const definedIn = (
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces">>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): string[] =>
+  (index.resolvedNamespaces?.() ?? [])
+    .map(({ define }) => define)
+    .filter((define) => getModuleInfo(define) !== null);
 
 /**
  * Whether every module a module imports is a descriptor module, in the runtime, or imports
@@ -549,12 +554,7 @@ function runtimeOf(
   getModuleInfo: (id: string) => ChunkModuleInfo | null,
 ): ReadonlySet<string> {
   const found = new Set<string>();
-  const queue = [
-    ...(index.resolvedNamespaces?.() ?? [])
-      .map(({ define }) => define)
-      .filter((define) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo)),
-    ...DESCRIPTOR_LOADERS,
-  ];
+  const queue = [...definedIn(index, getModuleInfo), ...DESCRIPTOR_LOADERS];
   const seen = new Set(queue);
   while (queue.length > 0) {
     for (const imported of getModuleInfo(queue.pop() ?? "")?.importedIds ?? []) {

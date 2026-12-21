@@ -66,6 +66,8 @@ interface Member {
   readonly id: string;
   readonly token: string;
   readonly locales: ReadonlyMap<string, Evaluated>;
+  /** Whether every locale of the app has its words in a file: the namespace has no other loader. */
+  readonly whole: boolean;
 }
 
 /** The words files of a client build. */
@@ -313,6 +315,29 @@ export class WordFiles {
   /** Client definitions whose words go into files, by the definition module's id. */
   private readonly members = new Map<string, Member>();
   private built: BuiltWords | undefined;
+  /** What stands for the stems of several definitions (see {@link WordFiles.list}), by token. */
+  private readonly lists = new Map<string, readonly string[]>();
+
+  /**
+   * What stands, until chunks render, for the words files of several namespaces: code that loads
+   * them ahead names the files, not each namespace's definition, so the entry of an app holds no
+   * definition of the namespaces only its lazy pages read.
+   *
+   * @param defines - The definition modules' ids, each loaded already.
+   * @returns The token (replaced by the files' stems, see `wordsFiles`), and the definitions it
+   *   does not stand for: those whose words are not all in files.
+   */
+  list(defines: readonly string[]): {
+    readonly token: string | undefined;
+    readonly others: readonly string[];
+  } {
+    const listed = defines.filter((define) => this.members.get(define)?.whole === true);
+    const others = defines.filter((define) => !listed.includes(define));
+    if (listed.length === 0) return { token: undefined, others };
+    const token = tokenOf(`list\0${listed.toSorted(byCodeUnit).join("\0")}`);
+    this.lists.set(token, listed);
+    return { token, others };
+  }
 
   /** A build starts: its files are grouped again once its module graph is complete. */
   start(): void {
@@ -364,7 +389,8 @@ export class WordFiles {
       return undefined;
     }
     const token = tokenOf(define);
-    this.members.set(define, { id: files.id, token, locales });
+    const whole = others.size === 0 && appLocales.every((locale) => locales.has(locale));
+    this.members.set(define, { id: files.id, token, locales, whole });
     const restCode = others.size === 0 ? undefined : rest(others);
     return definitionCode({
       files,
@@ -452,8 +478,24 @@ export class WordFiles {
         words[member.id] = { stem: `${prefix}${name}`, locales: [...member.locales.keys()] };
       }
     }
+    this.nameLists(stems);
     this.built = { files, words, stems };
     return this.built;
+  }
+
+  /** Adds to `stems` what each list's token becomes: the stems of its definitions' files. */
+  private nameLists(stems: Map<string, string>): void {
+    for (const [token, defines] of this.lists) {
+      const names = new Set<string>();
+      for (const define of defines) {
+        const stem = stems.get(this.members.get(define)?.token ?? "");
+        if (stem !== undefined) names.add(stem);
+      }
+      // The first stem whole, the others by their hash: `typedintl-*-3fa9c2d1,77b0c4e2`.
+      const [first = "", ...rest] = [...names].toSorted(byCodeUnit);
+      const shared = first.lastIndexOf("-") + 1;
+      stems.set(token, [first, ...rest.map((stem) => stem.slice(shared))].join(","));
+    }
   }
 }
 
@@ -567,6 +609,15 @@ export interface WordFilesPlugin {
   readonly words: (context: GraphContext) => Readonly<Record<string, WordsEntry>>;
   /** A definition is written as code after all (its namespace is a bundled one). */
   readonly forget: (define: string) => void;
+  /**
+   * In an app's client build, what code that loads namespaces ahead holds of them: an expression
+   * for the words files of those that have one in every locale, and the definitions it still
+   * imports (see {@link WordFiles.list}). Every definition is one elsewhere.
+   */
+  readonly listed: (
+    context: LoadContext & { readonly environment: Environment },
+    defines: readonly string[],
+  ) => Promise<{ readonly token: string | undefined; readonly others: readonly string[] }>;
 }
 
 /** The words folder of a build, in its output folder. */
@@ -624,6 +675,18 @@ function resolveLoader(
     : null;
 }
 
+/** {@link WordFilesPlugin.listed}, of the words files `files`. */
+async function listedIn(
+  files: WordFiles,
+  context: LoadContext & { readonly environment: Environment },
+  defines: readonly string[],
+): ReturnType<WordFilesPlugin["listed"]> {
+  if (!isClientApp(context.environment)) return { token: undefined, others: defines };
+  // A definition says where its words are once it loaded.
+  await Promise.all(defines.map((id) => context.load({ id })));
+  return files.list(defines);
+}
+
 /**
  * Writes the words of an app's namespaces into words files (see the top of this file).
  *
@@ -640,6 +703,8 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
     forget: (define) => {
       files.forget(define);
     },
+
+    listed: (context, defines) => listedIn(files, context, defines),
 
     async definition(context, define, namespace, loaded) {
       const { environment } = context;

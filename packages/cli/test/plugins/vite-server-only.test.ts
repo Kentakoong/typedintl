@@ -82,7 +82,7 @@ describe.skipIf(!existsSync(coreDist))("a route that calls a server function (vi
       const entry = run.files.get("server.js") ?? "";
       expect(entry).not.toContain("warehouse-key");
       const call =
-        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[([\w$]+)\]\)/u.exec(
+        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[[\w$]+\.group\("typedintl-\*-(\w+)"\)\]\)/u.exec(
           entry,
         );
       expect(call).not.toBeNull();

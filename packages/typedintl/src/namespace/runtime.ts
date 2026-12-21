@@ -767,6 +767,38 @@ function loadPicked(
 }
 
 /**
+ * Loads in `target` each of `ids` a module defined (`again`: also one whose words are complete),
+ * and expects the others, in `expected` (id → locales): each loads as soon as its module defines
+ * it.
+ */
+const createExpecting =
+  (
+    hooks: Pick<Hooks, "loading" | "start">,
+    modules: Pick<Modules, "isComplete">,
+    expected: Map<string, Set<string>>,
+  ) =>
+  (target: string, ids: readonly string[], again: boolean): Promise<void>[] => {
+    const loads: (Promise<void> | undefined)[] = [];
+    for (const id of ids) {
+      if (registry().byId.has(id)) {
+        loads.push(
+          !again && modules.isComplete(target, id)
+            ? hooks.loading(target, id)
+            : hooks.start(target, id),
+        );
+        continue;
+      }
+      let locales = expected.get(id);
+      if (locales === undefined) {
+        if (expected.size >= MAX_PATHS) continue;
+        expected.set(id, (locales = new Set()));
+      }
+      locales.add(target);
+    }
+    return loads.filter((loading) => loading !== undefined);
+  };
+
+/**
  * Starts loads in the browser as namespaces are asked for ahead (`import()`) or expected by the
  * page (each as soon as its module defines it): in the page's locale once it is known (a locale
  * switch, a render, or the server's list), queued until then so a visitor of another locale does
@@ -788,6 +820,12 @@ function createStarter(
   let settleKnown: ((locale: string) => void) | undefined;
   /** Expected by the page but not defined yet: id → locales. */
   const expected = new Map<string, Set<string>>();
+  /** The page's locale, once it is known. */
+  const whenKnown = (): Promise<string> =>
+    (known ??= new Promise<string>((resolve) => {
+      settleKnown = resolve;
+    }));
+  const expectIn = createExpecting(hooks, modules, expected);
   const start = (id: string): Promise<void> => {
     if (locale === undefined) {
       if (queued.size < MAX_PATHS) queued.add(id);
@@ -803,10 +841,7 @@ function createStarter(
       ) {
         return hooks.start(getLocale(), id);
       }
-      known ??= new Promise<string>((resolve) => {
-        settleKnown = resolve;
-      });
-      return known.then((settled) => hooks.start(settled, id));
+      return whenKnown().then((settled) => hooks.start(settled, id));
     }
     const loading = hooks.start(locale, id);
     loading.catch(() => undefined);
@@ -828,6 +863,16 @@ function createStarter(
     },
     load: (state, pick) =>
       loadPicked(hooks, modules, state.id, pick(choice.all(), getLocale(), choice.fallback)),
+    files: (group, pick) => {
+      if (!isBrowser()) return undefined;
+      const read = async (target: string): Promise<void> => {
+        await Promise.all(expectIn(target, await group.open(target), false));
+      };
+      if (pick === undefined) return locale === undefined ? whenKnown().then(read) : read(locale);
+      const targets = pick(choice.all(), getLocale(), choice.fallback);
+      if (targets.length === 0) return undefined;
+      return Promise.all(targets.map((target) => read(target))).then(() => undefined);
+    },
     settle: (next) => {
       if (locale === next) return;
       locale = next;
@@ -838,19 +883,7 @@ function createStarter(
       known = undefined;
     },
     expect: (target, ids) => {
-      const loads: Promise<void>[] = [];
-      for (const id of ids) {
-        if (registry().byId.has(id)) {
-          loads.push(hooks.start(target, id));
-          continue;
-        }
-        let locales = expected.get(id);
-        if (locales === undefined) {
-          if (expected.size >= MAX_PATHS) continue;
-          expected.set(id, (locales = new Set()));
-        }
-        locales.add(target);
-      }
+      const loads = expectIn(target, ids, true);
       // `getLocale` is read so a hydrating page with no list still settles on the active locale.
       locale ??= getLocale();
       return Promise.all(loads).then(() => undefined);
@@ -888,6 +921,7 @@ function watchWeakly(target: NamespaceWatcher): void {
       watchers.delete(watcher);
       return undefined;
     },
+    files: (group, pick) => ref.deref()?.files?.(group, pick),
   };
   watchers.add(watcher);
   unwatch ??= new FinalizationRegistry((collected) => {

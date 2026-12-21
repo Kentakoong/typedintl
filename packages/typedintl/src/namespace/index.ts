@@ -27,6 +27,7 @@ export {
   serverWordsFile,
   sharedWordsLoad,
   type WordsAssets,
+  type WordsFiles,
   wordsFiles,
   wordsFromAssets,
   wordsFromDirectory,

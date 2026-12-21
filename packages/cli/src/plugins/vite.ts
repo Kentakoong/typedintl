@@ -454,7 +454,7 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     wordsPlugin(registers),
     wordFiles.plugin,
     relatedPlugin(index),
-    hoistPlugin(namespaceHost, index, { loaderFunctions: options.loaderFunctions }),
+    hoistPlugin(namespaceHost, index, { loaderFunctions: options.loaderFunctions, wordFiles }),
     groupingPlugin(index),
     chunksPlugin({
       options,

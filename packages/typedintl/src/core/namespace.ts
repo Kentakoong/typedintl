@@ -70,6 +70,47 @@ export interface NamespaceWatcher {
     state: HandleState,
     pick: (locales: readonly string[], active: string, fallback: string) => readonly string[],
   ) => Promise<void> | undefined;
+  /**
+   * Code about to load or run reads namespaces it names only by their words files: read the
+   * files, in the page's locale (or the locales `pick` chooses, as for `load`), and load each
+   * namespace they hold, now when a module defined it already, else as soon as one does. Resolves
+   * once those defined by then loaded; `undefined` when there is nothing to wait for.
+   */
+  readonly files?: (
+    group: WordsGroupState,
+    pick?: (locales: readonly string[], active: string, fallback: string) => readonly string[],
+  ) => Promise<void> | undefined;
+}
+
+/**
+ * The words files of some namespaces: what a build's entry holds of the namespaces its lazy code
+ * reads, instead of each one's definition (see `wordsFiles`).
+ *
+ * @internal
+ */
+export interface WordsGroupState {
+  /** Reads the files of `locale`: the ids of the namespaces whose words they hold. */
+  readonly open: (locale: string) => Promise<readonly string[]>;
+}
+
+const GROUP = Symbol.for("typedintl.wordsGroup");
+
+/** @internal */
+export function makeGroup(state: WordsGroupState): object {
+  return Object.freeze(Object.defineProperty({}, GROUP, { value: state }));
+}
+
+/**
+ * The state of a words-files group, or `undefined` for any other value.
+ *
+ * @internal
+ */
+export function groupState(value: unknown): WordsGroupState | undefined {
+  const state: unknown = isObj(value) ? Reflect.get(value, GROUP) : undefined;
+  return isObj(state) && isFn(state["open"])
+    ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only `makeGroup` writes the slot
+      (state as unknown as WordsGroupState)
+    : undefined;
 }
 
 /** @internal */
@@ -236,16 +277,22 @@ export function preloadNamespaces(namespaces: readonly unknown[]): void {
   if (shared.watchers.size === 0) return;
   for (const namespace of namespaces) {
     const state = handleState(namespace);
-    if (state === undefined) continue;
+    const group = state === undefined ? groupState(namespace) : undefined;
+    if (group !== undefined) collecting?.groups.push(group);
     for (const watcher of shared.watchers) {
-      const loading = watcher.preload(state);
-      if (loading !== undefined) collecting?.push(loading);
+      let loading: Promise<void> | undefined;
+      if (state !== undefined) loading = watcher.preload(state);
+      else if (group !== undefined) loading = watcher.files?.(group);
+      if (loading !== undefined) collecting?.loads.push(loading);
     }
   }
 }
 
-/** The loads {@link preloadNamespaces} starts while {@link loadWithWords} runs its callback. */
-let collecting: Promise<void>[] | undefined;
+/**
+ * The loads {@link preloadNamespaces} starts while {@link loadWithWords} runs its callback, and
+ * the words files it was asked for.
+ */
+let collecting: { readonly loads: Promise<void>[]; readonly groups: WordsGroupState[] } | undefined;
 
 /**
  * Whether a caller waits for the loads being started, under Vitest (`loadWithWords` running its
@@ -258,7 +305,7 @@ export const awaitedInTest = (): boolean =>
 
 /**
  * Loads a module with `import()` and resolves once the words of the namespaces it reaches loaded
- * too, for code that reads them outside React right after (a route loader, a store, a command).
+ * too, so code that runs right after (outside React: a callback, a web component) reads them.
  * The `typedintl()` plugins start those namespaces' loads beside each `import()` they see (they
  * hoist `preloadNamespaces([...])` into it); this waits for the loads that `load` started. In the
  * browser only, in the page's locale (once it is known; under Vitest, in the active one until then:
@@ -274,16 +321,28 @@ export const awaitedInTest = (): boolean =>
  * ```
  */
 export async function loadWithWords<TModule>(load: () => Promise<TModule>): Promise<TModule> {
-  const loads: Promise<void>[] = [];
+  const started: NonNullable<typeof collecting> = { loads: [], groups: [] };
   const previous = collecting;
-  collecting = loads;
+  collecting = started;
   let module: Promise<TModule>;
   try {
     module = load();
   } finally {
     collecting = previous;
   }
-  const [loaded] = await Promise.all([module, ...loads]);
+  const [loaded] = await Promise.all([module, ...started.loads]);
+  // Namespaces named by their words files are defined by the module itself: their words, read
+  // already, load now that it evaluated.
+  if (started.groups.length > 0) {
+    const defined: Promise<void>[] = [];
+    for (const watcher of registry().watchers) {
+      for (const group of started.groups) {
+        const loading = watcher.files?.(group);
+        if (loading !== undefined) defined.push(loading);
+      }
+    }
+    await Promise.all(defined);
+  }
   return loaded;
 }
 

@@ -85,10 +85,14 @@ describe.skipIf(!existsSync(coreDist))("words files of a client build", () => {
       const entry = run.files.get("main.js") ?? "";
       const german = filesWith(run, "Zur Kasse gehen")[0] ?? "";
       expect(german).toMatch(wordsFileRe("de"));
-      // The whole definition: the id and the group's name, for every locale.
-      expect(entry).toMatch(
+      // The whole definition: the id and the group's name, for every locale. It is with the
+      // page that reads the namespace: the entry, which loads the words ahead, names the file.
+      const page = [...run.files].find(([name]) => name.startsWith("assets/checkout-"))?.[1];
+      expect(page).toMatch(
         new RegExp(String.raw`\w\(.[^"']*:checkout.,\s*.typedintl-\*-${groupOf(german)}.\)`, "u"),
       );
+      expect(entry).not.toContain(":checkout");
+      expect(entry).toContain(`.group(\`typedintl-*-${groupOf(german)}\`)`);
       expect(entry).not.toMatch(/import\("[^"]*typedintl-/u);
       expect(entry).not.toContain("__typedintl_words_");
       // The precompiled message names its template by its place in the words: written once.
@@ -176,6 +180,38 @@ describe.skipIf(!existsSync(coreDist))("words files of a client build", () => {
   );
 
   it(
+    "a page that reads namespaces of two files is named by both: the first whole, the other by its hash",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const file = path.join(root, "src/routes/checkout.ts");
+      // The checkout page reads the account page's namespace too: another file, which both use.
+      writeFileSync(
+        file,
+        `${readFileSync(file, "utf8")}\nimport account from "#locales/account";\nexport const other = account;\n`,
+      );
+      const run = await buildApp(root, { name: "two-files" });
+      expect(run.warnings).toEqual([]);
+      const groups = [
+        groupOf(filesWith(run, "Zur Kasse gehen")[0] ?? "?"),
+        groupOf(filesWith(run, "Dein Konto")[0] ?? "?"),
+      ].toSorted();
+      expect(new Set(groups).size).toBe(2);
+      const entry = run.files.get("main.js") ?? "";
+      expect(entry).toMatch(
+        new RegExp(
+          String.raw`\.group\("typedintl-\*-${groups[0] ?? "?"},${groups[1] ?? "?"}"\)\]\),[^\n]*checkout-`,
+          "u",
+        ),
+      );
+      const render = await renderer(run);
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
     "a locale whose words are more than plain data stays code, beside the files of the others",
     async () => {
       const root = fixtureCopy("vite-ns-app");
@@ -191,6 +227,15 @@ describe.skipIf(!existsSync(coreDist))("words files of a client build", () => {
       const german = filesWith(run, "Zur Kasse gehen");
       expect(german).toHaveLength(1);
       expect(german[0]).toMatch(/\.js$/u);
+      // The entry loads such a namespace ahead by its definition, as before: only a namespace
+      // with a words file in every locale is named by its files (the other page's).
+      const entry = run.files.get("main.js") ?? "";
+      const hoisted = (page: string): string =>
+        new RegExp(String.raw`preloadNamespaces\(\[([^\]]*)\]\),[^\n]*${page}-`, "u").exec(
+          entry,
+        )?.[1] ?? "";
+      expect(hoisted("checkout")).toMatch(/^[\w$]+$/u);
+      expect(hoisted("account")).toMatch(/^\w+\.group\("typedintl-\*-[\da-f]{8}"\)$/u);
       const render = await renderer(run);
       await expect(render("de", "checkout")).resolves.toBe(
         "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",

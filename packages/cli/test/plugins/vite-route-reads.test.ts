@@ -103,16 +103,19 @@ describe.skipIf(!existsSync(coreDist))("a route's reads outside components (vite
         alias: stubs(root),
       });
       const entry = run.files.get("server.js") ?? "";
-      // `__typedintl_routeReads(Route, { loader: [checkout], head: [checkout] }, [account])`, with
-      // the handles' local names: each option waits for its own.
+      // `__typedintl_routeReads(Route, { loader: [checkout], head: [checkout] }, [files.group("...")])`,
+      // with the handles' local names: each option waits for its own.
       const call =
-        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[([\w$]+)\]\)/u.exec(
+        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[[\w$]+\.group\("typedintl-\*-(\w+)"\)\]\)/u.exec(
           entry,
         );
       expect(call).not.toBeNull();
       const ids = idsOf(root);
       expect(definitionOf(entry, call?.[1])).toContain(JSON.stringify(ids.checkout));
-      expect(definitionOf(entry, call?.[2])).toContain(JSON.stringify(ids.account));
+      // Its component's words are named by their words file, not by a definition.
+      expect(run.files.get(`assets/typedintl-de-${call?.[2] ?? "?"}.json`)).toContain(
+        JSON.stringify(ids.account),
+      );
       // React Router: the browser's own loader is wrapped; its server loader is not in it.
       expect(entry).toMatch(/withReads\(clientLoader, \[[\w$]+\]\)/u);
       expect(entry).not.toMatch(/withReads\(loader,/u);
@@ -246,13 +249,16 @@ describe.skipIf(!existsSync(coreDist))("a route's reads follow the exports it im
       });
       const entry = run.files.get("server.js") ?? "";
       const call =
-        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[([\w$]+)\]\)/u.exec(
+        /routeReads\(Route\$?\d*,\s*\{\s*loader:\s*\[([\w$]+)\],\s*head:\s*\[[\w$]+\]\s*\},\s*\[[\w$]+\.group\("typedintl-\*-(\w+)"\)\]\)/u.exec(
           entry,
         );
       expect(call).not.toBeNull();
       const ids = idsOf(root);
       expect(definitionOf(entry, call?.[1])).toContain(JSON.stringify(ids.checkout));
-      expect(definitionOf(entry, call?.[2])).toContain(JSON.stringify(ids.account));
+      // Its component's words are named by their words file, not by a definition.
+      expect(run.files.get(`assets/typedintl-de-${call?.[2] ?? "?"}.json`)).toContain(
+        JSON.stringify(ids.account),
+      );
       const render = await runBuilt(run, "server.js", "renderRoutes");
       if (!isRender(render)) throw new TypeError("no renderer");
       const { de } = await renderBoth(render);

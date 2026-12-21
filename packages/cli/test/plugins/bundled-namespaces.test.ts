@@ -86,7 +86,10 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       );
       expect(words).toHaveLength(3);
       // The lazy route's import() starts the namespace that loads, and no other.
-      expect(run.files.get("app.js")).toMatch(/preloadNamespaces\(\[[\w$]+\]\), /u);
+      // By its words file: its definition is in the route's chunk.
+      expect(run.files.get("app.js")).toMatch(
+        /preloadNamespaces\(\[[\w$]+\.group\(["`]typedintl-\*-[\da-f]{8}["`]\)\]\), /u,
+      );
       await expect(shownBy(await runBuilt(run, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);
       expect(namespacesOn("bundledImports")["fatal"]?.locales).toEqual([]);
       expect(namespacesOn("bundledImports")["fatal"]?.id).toMatch(/:fatal$/u);

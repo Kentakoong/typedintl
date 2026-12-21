@@ -1,5 +1,5 @@
 import { isFn, isObj, own } from "@typedintl/shared";
-import { type HandleState, handleState, registry } from "../core/namespace.js";
+import { groupState, type HandleState, handleState, registry } from "../core/namespace.js";
 import type { Namespace } from "../core/types.js";
 import { SET_INFO, type SetInfo } from "./set.js";
 
@@ -178,28 +178,28 @@ const settle = (loads: readonly unknown[]): Promise<void> | undefined => {
  */
 function loadReads(reads: readonly unknown[], context: ReadContext): Promise<void> | undefined {
   const states = loadable(reads);
-  if (states.length === 0) return undefined;
+  // Namespaces a build names by their words files (a route's component's, in the browser).
+  const groups = reads.flatMap((value) => groupState(value) ?? []);
+  if (states.length === 0 && groups.length === 0) return undefined;
   const set = setIn(context);
+  const pick = (locales: readonly string[], active: string, fallback: string): string[] => {
+    const locale = localeOf(
+      context,
+      (value): value is string =>
+        typeof value === "string" &&
+        locales.includes(value) &&
+        (set === undefined || set.info.isLocale(value)),
+      { active: () => set?.info.active() ?? active, fallback },
+    );
+    return locale === undefined ? [] : [locale];
+  };
   const loads: unknown[] = [];
   for (const watcher of registry().watchers) {
-    for (const state of states) {
-      loads.push(
-        watcher.load?.(state, (locales, active, fallback) => {
-          const locale = localeOf(
-            context,
-            (value): value is string =>
-              typeof value === "string" &&
-              locales.includes(value) &&
-              (set === undefined || set.info.isLocale(value)),
-            { active: () => set?.info.active() ?? active, fallback },
-          );
-          return locale === undefined ? [] : [locale];
-        }),
-      );
-    }
+    for (const state of states) loads.push(watcher.load?.(state, pick));
+    for (const group of groups) loads.push(watcher.files?.(group, pick));
   }
   const locale = set === undefined ? undefined : localeOf(context, set.info.isLocale, set.info);
-  if (set !== undefined && locale !== undefined) {
+  if (set !== undefined && locale !== undefined && states.length > 0) {
     const handles = reads.filter((value): value is Namespace => handleState(value) !== undefined);
     loads.push(set.preload(locale, handles));
   }
