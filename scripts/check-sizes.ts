@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gzipSync } from "node:zlib";
-import { build } from "esbuild";
+import { build, type Metafile } from "esbuild";
 import { replaceBlock, replaceInline, syncReadmes } from "./readme-blocks.js";
 
 // `pnpm check:sizes` measures every budget below and fails when one is over, or when the size
@@ -20,6 +20,12 @@ interface SizeBudget {
   maxGzipBytes: number;
   /** Module paths (substrings of esbuild metafile inputs) that must not be bundled. */
   forbidInputs?: readonly string[];
+  /**
+   * Text that must not appear in the minified bundle (compared in lower case). Input paths cannot
+   * tell server code from client code inside a shared chunk, so this names what only the server
+   * code holds: an import of a Node module, a header it reads, an error message it throws.
+   */
+  forbidCode?: readonly string[];
   /** More entries bundled together with `entry` (needs `exports`), for realistic app bundles. */
   also?: readonly { readonly entry: string; readonly exports: readonly string[] }[];
   /**
@@ -39,9 +45,28 @@ const importGroup = (path: string): "zod" | "node:*" | undefined => {
   return path.startsWith("node:") ? "node:*" : undefined;
 };
 
+/**
+ * What only server code or the Node and Worker words readers hold. A browser entry (a client
+ * import of the root, `/namespace` or `/intl`) bundles none of it, in every minified byte.
+ */
+const SERVER_CODE = [
+  "node:",
+  "asynclocalstorage",
+  "accept-language",
+  "x-typedintl-locale",
+  "this server was built with",
+  "this worker reads its words",
+  "the assets answered",
+  "cloudflare:workers",
+];
+
+/** Chunks of `dist` that only server code is in (their names carry a content hash). */
+const SERVER_CHUNKS = ["dist/detect-", "dist/context-", "dist/route-"];
+
 const BUDGETS: readonly SizeBudget[] = [
   {
     name: "typedintl (createIntl)",
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["createIntl"],
     // The test mock is its own subpath: it must never reach an app bundle.
@@ -68,6 +93,8 @@ const BUDGETS: readonly SizeBudget[] = [
   },
   {
     name: "typedintl (defineI18n)",
+    forbidInputs: SERVER_CHUNKS,
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["defineI18n", "glob"],
     // `glob()` carries its path matching (folder-path namespaces, `{ pattern, mount }` lists, the
@@ -91,6 +118,8 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     // defineI18n only bundles the simple syntax; the ICU parser is opt-in (`syntax: icuSyntax`).
     name: "typedintl (full barrel)",
+    forbidInputs: SERVER_CHUNKS,
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/core/index.js",
     // Includes `messagesOf` (~30 B with the core already bundled) and `glob()`'s path matching.
     // Includes the allocation-free lookups of `createIntl` (~90 B).
@@ -129,6 +158,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // The locale cookie in the browser (`document.cookie = serializeLocaleCookie(...)`) or for a
     // cookie collector: no `node:` import, so a client bundle can import it.
     name: "typedintl (locale cookie helpers)",
+    forbidInputs: SERVER_CHUNKS,
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["serializeLocaleCookie", "localeCookie"],
     // Measured 775 B + 1%.
@@ -137,10 +168,11 @@ const BUDGETS: readonly SizeBudget[] = [
   {
     // Strict matching of a stored locale in browser code; `defineI18n` carries none of it.
     name: "typedintl (matchLocale)",
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/core/index.js",
     exports: ["matchLocale", "canonicalizeLocale"],
     // No `cookie`, header or `node:*` code: the matching is the module `/server` reads too.
-    forbidInputs: ["node_modules/cookie", "/server/"],
+    forbidInputs: ["node_modules/cookie", "/server/", ...SERVER_CHUNKS],
     // Measured 1323 B + 1%.
     // +~44 B: a strict tag that is exactly a supported locale matches before the script rule. Measured 1367 B.
     maxGzipBytes: 1385,
@@ -400,6 +432,17 @@ const BUDGETS: readonly SizeBudget[] = [
     forbidInputs: ["dist/testing/"],
   },
   {
+    // One helper of `/intl` is one helper: `joinSentences` and `sentenceSeparator` read no `Intl`
+    // object, so a bundle that imports them holds none of the formatter pool or the plural cache.
+    name: "@typedintl/core/intl (joinSentences)",
+    entry: "packages/typedintl/dist/intl/index.js",
+    exports: ["joinSentences", "sentenceSeparator"],
+    forbidInputs: ["dist/plural-", "dist/dist-"],
+    forbidCode: ["intl."],
+    // Measured 182 B + ~1%.
+    maxGzipBytes: 192,
+  },
+  {
     name: "@typedintl/core/seo",
     entry: "packages/typedintl/dist/seo/index.js",
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any
@@ -534,6 +577,8 @@ const BUDGETS: readonly SizeBudget[] = [
   },
   {
     name: "@typedintl/core/namespace",
+    forbidInputs: SERVER_CHUNKS,
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["createNamespaceSet", "hydrateNamespaces", "namespaces"],
     // An app whose namespaces are its catalog modules, with the `defineI18n` it plugs into: the
@@ -560,9 +605,39 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 11680,
   },
   {
+    // The request namespace set alone: the Node and Worker words readers (`wordsFromDirectory`,
+    // `workerWordsFile`, `serverWordsFile`) sit in the same entry and are shaken out of a client
+    // bundle, which holds no `node:` name and none of their messages.
+    name: "@typedintl/core/namespace (createNamespaceSet)",
+    forbidCode: SERVER_CODE,
+    forbidInputs: SERVER_CHUNKS,
+    entry: "packages/typedintl/dist/namespace/index.js",
+    exports: ["createNamespaceSet"],
+    // Measured 954 B + ~1%.
+    maxGzipBytes: 964,
+  },
+  {
+    // The browser side of an app that loads namespaces (`namespaces()` with the preload and
+    // hydration helpers), without the `defineI18n` it plugs into (see the budget above).
+    name: "@typedintl/core/namespace (client helpers)",
+    forbidCode: SERVER_CODE,
+    forbidInputs: SERVER_CHUNKS,
+    entry: "packages/typedintl/dist/namespace/index.js",
+    exports: [
+      "namespaces",
+      "hydrateNamespaces",
+      "defineNamespace",
+      "startNamespace",
+      "bundledWords",
+    ],
+    // Measured 8670 B + ~1%.
+    maxGzipBytes: 8760,
+  },
+  {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
     // below instead. Measured 688 B + 1%.
     name: "@typedintl/core/namespace (namespacePreloadLinks)",
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["namespacePreloadLinks"],
     // 0.4.0 review, +~70 B: `routes` (route ids, for a `head()` that has no router), read through the set's router. Measured 758 B + 1%.
@@ -578,6 +653,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // group's file of a locale once and hands each namespace its words. It replaces one
     // `import()` per locale in every definition (~170 B gzip a namespace in a 12-locale app).
     name: "@typedintl/core/namespace (wordsFiles)",
+    forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["wordsFiles"],
     maxGzipBytes: 935,
@@ -1048,6 +1124,23 @@ interface Measured {
   readonly gzipBytes?: number;
 }
 
+/** What a bundle holds that its budget forbids (`forbidInputs`, `forbidCode`), if anything. */
+function findLeak(item: SizeBudget, metafile: Metafile, text: string): string | undefined {
+  // Only the modules that leave bytes in the bundle: one a bundler loaded and shook out is no leak.
+  const inputs = Object.values(metafile.outputs).flatMap((meta) =>
+    Object.entries(meta.inputs)
+      .filter(([, used]) => used.bytesInOutput > 0)
+      .map(([input]) => input),
+  );
+  const leaked = (item.forbidInputs ?? []).filter((forbidden) =>
+    inputs.some((input) => input.includes(forbidden)),
+  );
+  if (leaked.length > 0) return `BUNDLES FORBIDDEN: ${leaked.join(", ")}`;
+  const lower = text.toLowerCase();
+  const found = (item.forbidCode ?? []).filter((snippet) => lower.includes(snippet));
+  return found.length > 0 ? `BUNDLES SERVER CODE: ${found.join(", ")}` : undefined;
+}
+
 async function measureBudget(item: SizeBudget): Promise<Measured> {
   const absEntry = resolve(process.cwd(), item.entry);
   if (!existsSync(absEntry)) {
@@ -1090,13 +1183,8 @@ async function measureBudget(item: SizeBudget): Promise<Measured> {
     return { ok: false, line: `${item.name.padEnd(40)} EMPTY OUTPUT` };
   }
 
-  const inputs = Object.keys(result.metafile.inputs);
-  const leaked = (item.forbidInputs ?? []).filter((forbidden) =>
-    inputs.some((input) => input.includes(forbidden)),
-  );
-  if (leaked.length > 0) {
-    return { ok: false, line: `${item.name.padEnd(40)} BUNDLES FORBIDDEN: ${leaked.join(", ")}` };
-  }
+  const leak = findLeak(item, result.metafile, output.text);
+  if (leak !== undefined) return { ok: false, line: `${item.name.padEnd(40)} ${leak}` };
 
   const imported = Object.values(result.metafile.outputs).flatMap((meta) =>
     meta.imports.filter((entry) => entry.external === true).map((entry) => entry.path),
