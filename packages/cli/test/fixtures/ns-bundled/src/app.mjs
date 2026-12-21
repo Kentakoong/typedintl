@@ -34,9 +34,31 @@ export async function show(locale) {
   };
 }
 
+/**
+ * As `show`, once the app switched to `locale`: a browser build holds the main language's words
+ * of a bundled namespace and loads the others with the locale the app is in.
+ *
+ * @param {"en" | "de" | "th"} locale - The locale.
+ * @returns {Promise<Record<string, string>>} The words, by how they were read.
+ */
+export async function showActive(locale) {
+  await i18n.intl.setLocale(locale);
+  return show(locale);
+}
+
+/**
+ * The bundled words of `locale` as they are now, with no switch and no load.
+ *
+ * @param {"en" | "de" | "th"} locale - The locale.
+ * @returns {string} The title.
+ */
+export const titleNow = (locale) => copy[locale].title;
+
 /** What each import became. */
 export const imports = { fatal, home };
 
 // The app's side effect: an app build keeps no exports of its entry.
 globalThis.bundledApp = show;
+globalThis.bundledActive = showActive;
+globalThis.bundledTitle = titleNow;
 globalThis.bundledImports = imports;

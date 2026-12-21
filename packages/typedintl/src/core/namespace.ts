@@ -5,15 +5,16 @@ import type { BundledNamespace, CatalogObject, Namespace } from "./types.js";
 declare const Deno: unknown;
 
 /**
- * The words of a bundled namespace (`./bundled.ts`), in every locale.
+ * The words of a bundled namespace (`./bundled.ts`): in every locale, or, in a browser build, in
+ * the main language and in each locale that loaded since.
  *
  * @internal
  */
 export interface BundledWords {
   /** Every locale of the app and of the namespace's project, the main language first. */
   readonly locales: readonly string[];
-  /** The words of each locale that has a file. */
-  readonly words: Readonly<Record<string, CatalogObject>>;
+  /** The words of each locale that has a file (and, when the others load, has loaded). */
+  readonly words: Record<string, CatalogObject>;
 }
 
 /**
@@ -76,6 +77,12 @@ export interface NamespaceWatcher {
 export interface Registry {
   readonly byId: Map<string, HandleState>;
   readonly watchers: Set<NamespaceWatcher>;
+  /**
+   * The ids of the namespaces a store loads in the page's locale without a render, and in the
+   * locale of a switch before it happens: the bundled ones of a browser build (`./bundled.ts`),
+   * whose words are there for what renders when nothing can load (an error page).
+   */
+  eager?: Set<string>;
 }
 
 const REGISTRY = Symbol.for("typedintl.namespaces");

@@ -499,7 +499,9 @@ export function defineCode(
 
 /**
  * The definition module of a bundled namespace: `defineBundled(id, locales, { locale: words })`, each
- * locale's words imported statically.
+ * locale's words imported statically. With `lazy` (an app's browser build), the main language's
+ * alone: `defineBundled(id, locales, { en: words }, { de: () => import(...) })`, each other
+ * locale a chunk the browser loads for the page's locale, so it downloads one locale, not all.
  *
  * @param files - The namespace.
  * @param options - As for {@link defineCode}.
@@ -511,20 +513,31 @@ export function bundledCode(
     readonly specifierOf: (file: string) => string;
     /** A module whose `bundled` export registers what the words modules hand over (Vite). */
     readonly loaded?: string | undefined;
+    /** Whether the locales other than the main language load (needs a file of the main one). */
+    readonly lazy?: boolean | undefined;
   },
 ): string {
   const { specifierOf, loaded } = options;
-  const entries = [...files.locales];
+  const [main] = files.known;
+  const lazy = options.lazy === true && main !== undefined && files.locales.has(main);
+  const entries = [...files.locales].filter(([locale]) => !lazy || locale === main);
+  const later = lazy ? [...files.locales].filter(([locale]) => locale !== main) : [];
   const modules = `{ ${entries.map(([locale], at) => `${JSON.stringify(locale)}: __typedintl_words${at}`).join(", ")} }`;
+  const loaders = `{ ${later.map(([locale, file]) => `${JSON.stringify(locale)}: () => import(${JSON.stringify(specifierOf(file))})`).join(", ")} }`;
   const args = [
     JSON.stringify(files.id),
     JSON.stringify(files.known),
     loaded === undefined ? modules : `/*#__PURE__*/ __typedintl_loaded(${modules})`,
+    ...(lazy
+      ? [loaded === undefined ? loaders : `/*#__PURE__*/ __typedintl_later(${loaders})`]
+      : []),
   ];
   return [
     ...(loaded === undefined
       ? []
-      : [`import { bundled as __typedintl_loaded } from ${JSON.stringify(loaded)};`]),
+      : [
+          `import ${lazy ? "__typedintl_later, " : ""}{ bundled as __typedintl_loaded } from ${JSON.stringify(loaded)};`,
+        ]),
     `import { defineBundled } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
     ...entries.map(
       ([, file], at) =>

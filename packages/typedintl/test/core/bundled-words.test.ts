@@ -226,3 +226,137 @@ describe("a bundled namespace counts as loaded", () => {
     expect((await i18n.forLocale("th").loadNamespace(lazy))("title")).toBe("อีกครั้ง");
   });
 });
+
+/** A catalog module, as an import of it is. */
+const moduleOf = (words: unknown): unknown => ({
+  default: words,
+  [Symbol.toStringTag]: "Module",
+});
+
+/** The app, in a browser from then on (until the test's `unstubAllGlobals`). */
+function browserApp() {
+  const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th", "de"] }));
+  vi.stubGlobal("window", {});
+  return i18n;
+}
+
+/** A bundled namespace as an app's browser build defines it: `en` here, each other locale loads. */
+function lazyBundled(prefix: string, gate: { th?: Promise<void>; fail?: boolean } = {}) {
+  const loads: string[] = [];
+  const handle = defineBundled(
+    `${prefix}:fatal`,
+    ["en", "th", "de"],
+    { en: moduleOf(defineMessages(EN, { bundled: true })) },
+    {
+      th: async () => {
+        loads.push("th");
+        await gate.th;
+        if (gate.fail === true) throw new Error("offline");
+        return moduleOf(TH);
+      },
+    },
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As the import of its main-language module is typed
+  return { gate, handle: handle as unknown as BundledNamespace<typeof EN>, loads };
+}
+
+describe("a bundled namespace of a browser build: the main language, and the locale the app is in", () => {
+  it("holds the main language's words at once, and loads nothing before the page's locale is known", async () => {
+    const { handle, loads } = lazyBundled("lz1");
+    browserApp();
+    try {
+      const words = bundledWords(handle);
+      expect(words["en"]).toEqual(EN);
+      // Not loaded: the main language's words, never a missing entry.
+      expect(words["th"]).toEqual(EN);
+      expect(words["de"]).toEqual(EN);
+      await flush();
+      expect(loads).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("loads the page's locale without a render, and the words read before see it", async () => {
+    vi.stubGlobal("window", {});
+    try {
+      const { handle, loads } = lazyBundled("lz2");
+      const words = bundledWords(handle);
+      const i18n = browserApp();
+      // What hydration does with the page's locale and the namespaces the server sent: none.
+      const expected: unknown = Reflect.get(i18n.intl, Symbol.for("typedintl.expect"));
+      if (typeof expected !== "function") throw new TypeError("no hydration hook");
+      await Reflect.apply(expected, i18n.intl, ["th", []]);
+      await flush();
+      expect(loads).toEqual(["th"]);
+      await i18n.intl.setLocale("th");
+      expect(loads).toEqual(["th"]);
+      expect(words["th"]).toEqual(TH);
+      expect(Object.isFrozen(words["th"])).toBe(true);
+      // A translator too, synchronously.
+      expect(i18n.intl.t.scope(handle)("title")).toBe(TH.title);
+      // A locale with no file: the main language's.
+      expect(words["de"]).toEqual(EN);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a switch waits for the new locale's words; until it commits, the old locale's are there", async () => {
+    vi.stubGlobal("window", {});
+    try {
+      // Held from the start: an instance of another test, in Thai, loads it as it is defined.
+      const open = Promise.withResolvers<void>();
+      const { handle, loads } = lazyBundled("lz3", { th: open.promise });
+      const i18n = browserApp();
+      // Read before the switch: the main language's words are in the instance by then.
+      expect(i18n.intl.t.scope(handle)("title")).toBe(EN.title);
+      const words = bundledWords(handle);
+      const switching = i18n.intl.setLocale("th");
+      await flush();
+      // An error page thrown now renders the active locale, with no request.
+      expect(loads).toEqual(["th"]);
+      expect(i18n.intl.getLocale()).toBe("en");
+      expect(words[i18n.intl.getLocale()]).toEqual(EN);
+      expect(i18n.intl.t.scope(handle)("title")).toBe(EN.title);
+      open.resolve();
+      await switching;
+      expect(i18n.intl.getLocale()).toBe("th");
+      expect(words["th"]).toEqual(TH);
+      expect(i18n.intl.t.scope(handle)("title")).toBe(TH.title);
+      // Back: nothing loads again, and both locales stay.
+      await i18n.intl.setLocale("en");
+      expect(loads).toEqual(["th"]);
+      expect(words["th"]).toEqual(TH);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a locale whose words cannot load shows the main language's, and the switch still happens", async () => {
+    vi.stubGlobal("window", {});
+    try {
+      const { handle } = lazyBundled("lz4", { fail: true });
+      const i18n = browserApp();
+      await i18n.intl.setLocale("th");
+      expect(i18n.intl.getLocale()).toBe("th");
+      expect(bundledWords(handle)["th"]).toEqual(EN);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("one defined after the app started loads in the page's locale as it is defined", async () => {
+    vi.stubGlobal("window", {});
+    try {
+      const i18n = browserApp();
+      await i18n.intl.setLocale("th");
+      const { handle, loads } = lazyBundled("lz5");
+      await flush();
+      expect(loads).toEqual(["th"]);
+      expect(bundledWords(handle)["th"]).toEqual(TH);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

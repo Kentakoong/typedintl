@@ -222,7 +222,10 @@ export function namespacesPlugin(
         // may have read the words (`bundledWords`) as it evaluated.
         if (await index.isBundled(file)) {
           inFiles?.forget(id);
-          return bundledCode(files, { specifierOf: wordsOf, loaded });
+          // An app's browser build downloads the page's locale, not every locale's words.
+          const { config } = this.environment;
+          const lazy = !serving && config.consumer === "client" && config.build.lib === false;
+          return bundledCode(files, { specifierOf: wordsOf, loaded, lazy });
         }
         // A build writes the words into files, where it can (see vite-word-files.ts).
         const filed = serving ? undefined : await inFiles?.definition(this, id, files, loaded);
@@ -255,6 +258,7 @@ interface ChunkModuleInfo {
   readonly importers: readonly string[];
   readonly dynamicImporters: readonly string[];
   readonly importedIds?: readonly string[];
+  readonly dynamicallyImportedIds?: readonly string[];
 }
 
 /**
@@ -494,8 +498,9 @@ export function createDescriptorsGrouping(
     if (!enough) return null;
     runtime ??= runtimeOf(index, getModuleInfo);
     if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
-      // A bundled definition imports its words: with words that import something, which stay
-      // with the entry, the chunk would import the entry that imports it. It stays with them.
+      // A bundled definition imports its words (and loads its other locales'): with words that
+      // import something, which stay with the entry, the chunk would import the entry that
+      // imports it. It stays with them.
       return reachesEntry(id, getModuleInfo) && importsOnlyOurs(id, runtime, getModuleInfo)
         ? DESCRIPTORS_CHUNK
         : null;
@@ -525,7 +530,9 @@ function importsOnlyOurs(
   runtime: ReadonlySet<string>,
   getModuleInfo: (id: string) => ChunkModuleInfo | null,
 ): boolean {
-  return (getModuleInfo(id)?.importedIds ?? []).every(
+  const info = getModuleInfo(id);
+  // And what it loads: the words of a bundled namespace's other locales, in a browser build.
+  return [...(info?.importedIds ?? []), ...(info?.dynamicallyImportedIds ?? [])].every(
     (imported) =>
       isDescriptorModule(imported) ||
       runtime.has(imported) ||

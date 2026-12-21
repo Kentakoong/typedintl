@@ -782,7 +782,8 @@ function createStarter(
   readonly expect: (locale: string, ids: readonly string[]) => Promise<void>;
 } {
   let locale: string | undefined;
-  const queued = new Set<string>();
+  // From the start, what loads without a render: in the page's locale, once it is known.
+  const queued = new Set<string>(registry().eager);
   /** Resolves once the page's locale is known (made when a load queues for it), and its resolve. */
   let known: Promise<string> | undefined;
   let settleKnown: ((locale: string) => void) | undefined;
@@ -953,14 +954,17 @@ function createLocaleSwitch({
   const loadFor = (locale: string, current: string): Promise<unknown> => {
     const names = options.localeSwitch === "loaded" ? undefined : mounted.namespaces();
     return Promise.allSettled(
-      (names ?? modules.loadedPaths(current)).map(async (name) => {
-        await hooks.start(locale, name);
-        // The browser defers fallbacks to a miss; a switch loads those the locale's words
-        // need now, so the first render in it shows no key.
-        const fallbacks =
-          modules.fallbacksFor(locale, name) ?? modules.deferredFallbacks(locale, name);
-        await Promise.all(fallbacks.map((fallback) => hooks.request(fallback, name)));
-      }),
+      // And what loads without a render: an error page of the new locale has its words too.
+      [...(names ?? modules.loadedPaths(current)), ...(registry().eager ?? [])].map(
+        async (name) => {
+          await hooks.start(locale, name);
+          // The browser defers fallbacks to a miss; a switch loads those the locale's words
+          // need now, so the first render in it shows no key.
+          const fallbacks =
+            modules.fallbacksFor(locale, name) ?? modules.deferredFallbacks(locale, name);
+          await Promise.all(fallbacks.map((fallback) => hooks.request(fallback, name)));
+        },
+      ),
     );
   };
   return {
@@ -1064,7 +1068,7 @@ export function namespaceSource(
         },
         expect: (locale, ids) => {
           starter.settle(locale);
-          return starter.expect(locale, keysOf(base, ids));
+          return starter.expect(locale, [...keysOf(base, ids), ...(registry().eager ?? [])]);
         },
       })(base);
       linked = {

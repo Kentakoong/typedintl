@@ -34,8 +34,13 @@ function join(
   for (const [locale, words] of Object.entries(state.bundled.words)) {
     catalogs.set(locale, { ...catalogs.get(locale), [id]: words });
   }
-  // A locale without a file has nothing to wait for either: its fallbacks' words are here.
-  for (const locale of Object.keys(locales)) done.add(`${locale}\0${id}`);
+  // A locale without a file has nothing to wait for either: its fallbacks' words are here. One
+  // whose words have not loaded (a browser build) is not done: the store loads it.
+  for (const locale of Object.keys(locales)) {
+    if (state.loaders?.[locale] === undefined || Object.hasOwn(state.bundled.words, locale)) {
+      done.add(`${locale}\0${id}`);
+    }
+  }
   return true;
 }
 
@@ -45,16 +50,22 @@ function join(
  *
  * @param id - The namespace's id.
  * @param locales - Every locale of the app and of the namespace's project, the main language first.
- * @param modules - Each locale's catalog module, for the locales that have one.
+ * @param modules - Each locale's catalog module, for the locales that have one (in a browser
+ *   build, the main language's alone).
+ * @param lazy - In a browser build, what loads each other locale's catalog module: the browser
+ *   downloads the words of the page's locale, not every locale's. No render waits for them (the
+ *   main language's are here): the store loads them in the page's locale, and in the locale of a
+ *   switch before it happens.
  * @returns The namespace.
  */
 export function defineBundled(
   id: string,
   locales: readonly string[],
   modules: Readonly<Record<string, unknown>>,
+  lazy?: Readonly<Record<string, () => Promise<unknown>>>,
 ): BundledNamespace<never> {
   const words: Record<string, CatalogObject> = {};
-  for (const [locale, module] of Object.entries(modules)) {
+  const add = (locale: string, module: unknown): void => {
     // The default export alone: a file without one is a mistake, not a file of other words.
     const found = isObj(module) ? wordsOfModule({ default: module["default"] }) : undefined;
     if (!isObj(found)) {
@@ -64,40 +75,101 @@ export function defineBundled(
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A catalog module's words
     words[locale] = found as CatalogObject;
+  };
+  for (const [locale, module] of Object.entries(modules)) add(locale, module);
+  let loaders: Record<string, () => Promise<unknown>> | undefined;
+  if (lazy !== undefined) {
+    loaders = {};
+    // The main language's too, as a load that is done: the store reads every locale one way.
+    for (const [locale, module] of Object.entries(modules)) {
+      loaders[locale] = () => Promise.resolve(module);
+    }
+    for (const [locale, load] of Object.entries(lazy)) {
+      // One load for every instance of the page; one that failed is tried again when asked.
+      let loading: Promise<unknown> | undefined;
+      loaders[locale] = () =>
+        (loading ??= load().then(
+          (module) => {
+            add(locale, module);
+            return module;
+          },
+          (error: unknown) => {
+            loading = undefined;
+            throw error;
+          },
+        ));
+    }
   }
   // Defined anew each time it evaluates, unlike a namespace that loads: its words are here, and may
   // differ with the same files (a module one of them imports changed).
   const state: HandleState = {
     id,
-    loaders: undefined,
+    loaders,
     words: words[locales[0] ?? ""] ?? {},
     bundled: { locales, words },
+    // With loaders too: the main language's words are read at once, with no load.
     join: (...store) => join(id, ...store),
   };
-  registry().byId.set(id, state);
+  const shared = registry();
+  shared.byId.set(id, state);
+  if (loaders === undefined) shared.eager?.delete(id);
+  else if (shared.eager?.has(id) !== true) {
+    // The stores load it in the page's locale: those to come, and those that are there.
+    (shared.eager ??= new Set()).add(id);
+    for (const watcher of shared.watchers) watcher.preload(state)?.catch(() => undefined);
+  }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The marker exists only in the type system
   return makeHandle(state) as BundledNamespace<never>;
 }
 
 const records = new WeakMap<object, Readonly<Record<string, object>>>();
 
-/** Every locale's words: the main language's, under its parents' (furthest first), under its own. */
-function recordOf({ locales, words }: BundledWords): Readonly<Record<string, object>> {
+/** A locale's words: the main language's, under its parents' (furthest first), under its own. */
+function wordsIn({ locales, words }: BundledWords, locale: string): object {
   const main: object = words[locales[0] ?? ""] ?? {};
-  const record: Record<string, object> = {};
-  for (const locale of locales) {
-    const chain = [locale, ...parentLocales(locale, (parent) => Object.hasOwn(words, parent))];
-    let merged = main;
-    for (const candidate of chain.toReversed()) {
-      const own = words[candidate];
-      if (own !== undefined && own !== merged) merged = mergeObj({ ...merged }, own);
-    }
-    record[locale] = merged;
+  const chain = [locale, ...parentLocales(locale, (parent) => Object.hasOwn(words, parent))];
+  let merged = main;
+  for (const candidate of chain.toReversed()) {
+    const own = words[candidate];
+    if (own !== undefined && own !== merged) merged = mergeObj({ ...merged }, own);
   }
+  return merged;
+}
+
+/** Every locale's words (see {@link wordsIn}). */
+function recordOf(bundled: BundledWords): Readonly<Record<string, object>> {
+  const record: Record<string, object> = {};
+  for (const locale of bundled.locales) record[locale] = wordsIn(bundled, locale);
   // In production too, unlike loaded words: plain data handed out, which every request of a server
   // and every translator of the namespace reads.
   deepFreeze(record, 0);
   return record;
+}
+
+/**
+ * Every locale's words of a namespace whose locales load (a browser build): each entry is read
+ * when asked for, from the locales that loaded by then.
+ */
+function liveRecordOf(bundled: BundledWords): Readonly<Record<string, object>> {
+  const record: Record<string, object> = {};
+  /** What each locale's entry was, and how many locales had loaded then. */
+  const read = new Map<string, readonly [loaded: number, words: object]>();
+  for (const locale of bundled.locales) {
+    Object.defineProperty(record, locale, {
+      enumerable: true,
+      get: () => {
+        const loaded = Object.keys(bundled.words).length;
+        let found = read.get(locale);
+        if (found?.[0] !== loaded) {
+          found = [loaded, wordsIn(bundled, locale)];
+          deepFreeze(found[1], 0);
+          read.set(locale, found);
+        }
+        return found[1];
+      },
+    });
+  }
+  return Object.freeze(record);
 }
 
 /**
@@ -107,6 +179,12 @@ function recordOf({ locales, words }: BundledWords): Readonly<Record<string, obj
  * works at the top of a module and in the options `defineI18n` is given. Messages are as written,
  * placeholders included. A locale without a file of its own has its parents' words (`de` for
  * `de-CH`), then the main language's; so has a key a regional file leaves out.
+ *
+ * A server holds every locale's words. A browser build holds the main language's and downloads
+ * the page's locale with the app, and another locale's when the app switches to it (the switch
+ * waits for them): there the active locale's entry and the main language's are its words, and
+ * any other locale's entry is the main language's words until that locale has loaded. Read an
+ * entry when it is needed (`copy[locale]`), not once at the top of a module.
  *
  * The bundler plugin (Node's `--import @typedintl/cli/register`) puts the words there. Without it
  * the import holds the main language's words only, and this throws rather than answer with those.
@@ -124,7 +202,9 @@ export function bundledWords<TWords>(
   namespace: BundledNamespace<TWords>,
 ): Readonly<Record<RegisteredLocale, LocaleShape<TWords>>> {
   const state = handleState(namespace satisfies Namespace);
-  const bundled = state && (registry().byId.get(state.id)?.bundled ?? state.bundled);
+  // The current definition: a module a dev server has not run again holds the one before.
+  const current = state && (registry().byId.get(state.id) ?? state);
+  const bundled = current?.bundled ?? state?.bundled;
   if (bundled === undefined) {
     throw new TypeError(
       // `undefined` when a language file of the namespace imports the caller, through others or not.
@@ -136,7 +216,10 @@ export function bundledWords<TWords>(
     );
   }
   let record = records.get(bundled);
-  if (record === undefined) records.set(bundled, (record = recordOf(bundled)));
+  if (record === undefined) {
+    record = current?.loaders === undefined ? recordOf(bundled) : liveRecordOf(bundled);
+    records.set(bundled, record);
+  }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The words `TranslationOf` checked, by locale
   return record as Readonly<Record<RegisteredLocale, LocaleShape<TWords>>>;
 }

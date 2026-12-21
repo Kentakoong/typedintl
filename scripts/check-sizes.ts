@@ -649,7 +649,10 @@ const BUDGETS: readonly SizeBudget[] = [
       "bundledWords",
     ],
     // Measured 8670 B + ~1%.
-    maxGzipBytes: 8760,
+    // +~130 B: a bundled namespace of a browser build holds the main language and loads the
+    // page's locale (`bundledWords` reads each locale when asked, ~110 B; the store loads those
+    // namespaces at startup and before a locale switch, ~20 B). Measured 8804 B + ~1%.
+    maxGzipBytes: 8892,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
