@@ -374,6 +374,11 @@ async function addedFiles(
   return files.flat();
 }
 
+/** The modules (by file) a module's loaded or served code imports, after every transform. */
+async function liveImports(host: ExportReadsHost, id: string): Promise<ReadonlySet<string>> {
+  return new Set((await host.importsOf(id)).map((imported) => cleanModuleId(imported)));
+}
+
 /** Reads and parses a module's source, once per id: only the plain module of a source file. */
 function shapeCache(): (id: string) => Promise<ModuleShape | undefined> {
   const shapes = new Map<string, Promise<ModuleShape | undefined>>();
@@ -432,6 +437,10 @@ export function createExportReads(): {
     const follow = async (importer: string, ref: ImportRef & { star: boolean }) => {
       const resolved = await host.resolve(ref.source, importer);
       if (resolved === null || Boolean(resolved.external)) return undefined;
+      // The source names the import, the code the importer runs decides: a transform may drop it
+      // (a framework strips a server function's body, and the server-only modules it imports),
+      // and a module the browser's code never imports is not loaded for its words.
+      if (!(await liveImports(host, importer)).has(cleanModuleId(resolved.id))) return undefined;
       return { id: resolved.id, name: ref.name, star: ref.star };
     };
     const run = async (step: Step): Promise<readonly (Step | undefined)[]> => {
