@@ -1,5 +1,47 @@
 # @typedintl/cli
 
+## 0.10.0
+
+### Minor Changes
+
+- e240ce7: Generated Go and Python list each enum's values by registry name, the name `ParamSpec.Enum` / `ParamSpec.enum` holds: `var Enums = map[string][]string{"plan_tier": {"enterprise", "free", "pro"}}` in Go, `ENUMS: Final[Mapping[str, tuple[str, ...]]]` in Python, in the contract's order, with or without the runtime. A generated Go enum type's `MarshalJSON` now returns a known value's JSON as a constant instead of encoding it each time: 1 allocation of 16 B for a short value, where it was 5 allocations of 256 B in all. A value that is not one of the enum's is still refused. Without a runtime, the Go file declares only the param wire types some param uses.
+- e240ce7: `gen errors --lang go --runtime none` takes two choices for a service with params types of its own:
+
+  - `--params none` leaves out the params structs and the param types (`DateTime`, `Money`, ...), so the package can declare its own params types and `New<Code>` constructors. The constants, enums, `Registry` (with each code's `ParamSpec`s) and the contract constants stay.
+  - `--go-type datetime=time.Time,duration_seconds=time.Duration,money=example.com/acme/types.MoneyMinor` types the params struct fields of a registry param type with a Go type of the service. A type from an import path is imported under a name that does not depend on the order of the mapping, and a mapped param type's own type is not generated. An unknown param type or a value that is not a Go type is an error.
+
+  Both need `--runtime none`, because the generated problem writer sends typedintl's own param types. `contract pull` takes them as `--gen go:<file>,runtime=none,params=none` and `go-type=<type>=<Go type>` (`;` between mappings, or the option repeated), and records them in the lock.
+
+- e240ce7: Generated Go and Python describe each code's params and vendor fields in the registry: `Meta.Params` (`[]ParamSpec`) / `Meta.params` (`tuple[ParamSpec, ...]`) with each param's name, type, enum, optional flag and nested `of` / `fields`, and `Meta.Extensions` (`map[string]json.RawMessage`) / `Meta.extensions` with the code's `x-*` fields as JSON. The generated files change for every registry:
+
+  - Go: the contract header value is the exported `ContractHeader` constant (it was the unexported `contractHeader`), and the param wire types (`Money`, `DateTime`, `Date`, `Bytes`, ...) are declared before the problem runtime in `problem.go`.
+  - Python: the header value is the public `CONTRACT_HEADER` (it was `_CONTRACT_HEADER`), and `ParamSpec` and `MoneyWire` come before the runtime.
+  - Go identifiers keep more initialisms upper case: those of Go's lint lists that were missing (AMQP, DB, GID, LHS, RHS, RTP, SIP, TS, XMPP) and common API words (AI, CSV, CVC, FX, MFA, OS, OTP, PDF, QR, SMS, TOTP, VAT). The plural of an initialism is the initialism and a lower-case `s` (`user_ids` gives `UserIDs`, `urls` gives `URLs`). This renames generated identifiers that contain them, for example `CodeAuthOtpExpired` becomes `CodeAuthOTPExpired`, a param `smsCode` becomes the field `SMSCode` and a param `userIds` becomes `UserIDs`; update the call sites when you regenerate. Two names that now spell the same (`auth.t_s` and `auth.ts`) get a numeric suffix on the second (`CodeAuthTS2`).
+
+  Every consumer's `contract check` reports the generated Go and Python files stale after upgrading: run `typedintl contract pull` once. The wire output is unchanged.
+
+- e240ce7: `typedintl gen errors --lang go|py --runtime none` writes only the contract data: code constants, enums, params types, `Registry` / `REGISTRY` and the contract name, version, type base and header value. There is no problem runtime and no `New<Code>` / `Field<Code>` constructors, so a service with its own `Problem`, `FieldError`, `WriteProblem` and constructors can use it in the same package. The Go file declares, besides the `Code<Name>` constants, the enum types and values and the `<Code>Params` / `<Code><Param>Item` structs: `Code` (unless `--code-type`), `Registry`, `Meta`, `ParamSpec`, `Deprecation`, `ContractName`, `ContractVersion`, `TypeBase`, `ContractHeader`, `Enums`, the param types `DateTime`, `Date` and `DateOf`, `DurationSeconds`, `Money`, `Bytes` and `Currency` that some param uses and `--go-type` does not map, and the unexported `typedintlEnumError` (with enums) and `typedintlIsCurrency` (with `Money` or `Currency`). The Python module has `MoneyWire` only with a money param. `--code-type <Name>` (Go) types the code constants and the `Registry` keys with a type the package already declares; a name the file declares itself is refused. `contract pull` takes the same choices as `--gen go:<file>,runtime=none,code-type=Code` and `--gen py:<file>,runtime=none`, records them in the lock and lists only the one generated file.
+
+  `contract pull` now deletes what the previous lock's targets generated and it no longer does (the Go runtime files after a switch to `runtime=none`, a target that was dropped or moved), when the file is unchanged and still carries the generated header. It never deletes a file the pull writes, a path outside the project root (even with `--allow-outside-root`) or under `.git`, or anything through a symlink; such a file is left with a warning. `contract check` reports a Go runtime file next to a target that no longer generates it (`contract-generated-stray`), since the package does not compile with it.
+
+  `import-registry --type-base <uri>` sets the registry's `typeBase`.
+
+- e240ce7: A code in a `typedintl/errors-registry@1` registry may hold `x-*` vendor fields (`"x-acme": { "legacyCode": 4020 }`), passed through like the top-level `extensions`. They are left out of the contract hash and of the `--public` projection, `contract diff` reports a change to one as a patch, and generated Go and Python carry them in `Meta`. `import-registry --from code-list-v3` and `contract pull` now keep the code-list fields typedintl has no field for on each code's own `x-code-list`, instead of `extensions["x-code-list"].fields`; the contract hash is the same either way. A project vendored from a code list with such fields gets a `contract-drift` finding from `contract check` after upgrading, until the vendored copy moves them: run `typedintl contract pull` once. That pull keeps the version it derives for a code list (`1.0.0` stays `1.0.0`): a change to vendor fields alone never raises it, so `ContractVersion` and the `Typedintl-Contract` header stay the same. `codeListField` and `errorFacts` read a code's own `x-code-list` first and still read the older location, with the same literal types.
+- e240ce7: Problem responses can follow a service's established RFC 9457 profile. `createProblems`, the generated Go `WriteOptions` and the generated Python `problem_response` take the same options:
+
+  - `instancePrefix` / `InstancePrefix` / `instance_prefix`: the start of `instance`, followed by the request id (default `urn:typedintl:<contract>:request:`). An empty string is the default here and for `contentType`, in all three languages.
+  - `emptyMembers` / `EmptyMembers` / `empty_members`: always send `params` (`{}`), `errors` (`[]`) and `retryAfter` (`null`), and `params` on every field error.
+  - `contentType` / `ContentType` / `content_type`: the `Content-Type` header (default `application/problem+json`).
+  - `members` and `fieldMembers` / `Members` and `FieldMembers` / `members` and `field_members`: extension members of a problem and of each field error, sent after the standard members in name order. A name that is a standard member or not 3 or more ASCII letters, digits and underscores starting with a letter is never sent. Values must be JSON: `null`, booleans, strings, finite numbers, arrays and plain objects (nested keys sent in name order, as Go sends map keys). A hook that fails, or returns `NaN`, a `Date`, a function or another value that is not JSON, gives `internal.unexpected` without extensions, and `onInternal` is called once, with the request id the response carries. The hooks see the whole problem on a 5xx, `detail` and `cause` included, which the body withholds.
+
+  Without these options every response is the same as before, and the Go writer allocates no more than before. `ProblemDocument.retryAfter` is now `number | null | undefined` (`null` with `emptyMembers`). `contractHeader(registry)` returns the `Typedintl-Contract` header value for a server that writes problem responses itself.
+
+### Patch Changes
+
+- Updated dependencies [e240ce7]
+- Updated dependencies [e240ce7]
+  - @typedintl/core@0.10.0
+
 ## 0.9.1
 
 ### Patch Changes
