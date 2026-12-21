@@ -1,5 +1,5 @@
 import { createErrorClient } from "@typedintl/core/errors";
-import { apiErrors } from "./api-errors.js";
+import { apiErrors } from "./api-errors.ts";
 import { intl, wire } from "./intl.js";
 
 const errors = createErrorClient(apiErrors, { intl });

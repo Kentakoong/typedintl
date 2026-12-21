@@ -72,8 +72,8 @@ describe.skipIf(!existsSync(coreDist))("the registry as a loader, built with Vit
       mkdirSync(path.join(root, "src"), { recursive: true });
       writeFileSync(path.join(root, "src/api-errors.ts"), content);
 
-      const lazy = await buildApp(root, { name: "lazy", entry: "src/main.ts" });
-      const eager = await buildApp(root, { name: "eager", entry: "src/eager.ts" });
+      const lazy = await buildApp(root, { name: "lazy", entry: "src/main.js" });
+      const eager = await buildApp(root, { name: "eager", entry: "src/eager.js" });
 
       // The control: the same registry given as a value is part of the entry's imports.
       expect(holding(eager, "eager.js")).not.toEqual([]);
