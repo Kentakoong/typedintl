@@ -81,11 +81,41 @@ const reload = (state: HandleState): void => {
 };
 
 /**
- * What starts the load of a locale's words, for each bundled namespace of a browser build: once
- * one of them is asked for a locale, all load it. They are there for what renders when nothing
- * can load, so an error page has its words in the locale the app showed another of them in.
+ * What starts the load of a locale's words, for each bundled namespace of a browser build. They
+ * are there for what renders when nothing can load (an error page, a `missing` callback), which
+ * nothing reads before it is needed: so they load in every locale the app loads a namespace in.
  */
 const together = new Set<(locale: string) => void>();
+
+/** Same well-known symbol as `namespace/runtime.ts`: words a page carried, by `locale\0id`. */
+const SEEDED = Symbol.for("typedintl.seeded");
+
+/** The realm's stores of carried words that are listened to. */
+const heard = new WeakSet<object>();
+
+/**
+ * Listens to what the stores of the realm load. A store asks the realm's carried words for each
+ * namespace it is about to load, by `locale\0id`: at a page's hydration, and for what is on
+ * screen when the app switches locale, before the switch happens. The bundled namespaces then
+ * start loading in that locale too, without holding anything back: by the time an error page
+ * renders in the new locale its words are there. Here, and not in a store, so an app without a
+ * bundled namespace of a browser build has no code for it.
+ */
+function hearLoads(): void {
+  const found: unknown = Reflect.get(globalThis, SEEDED);
+  const carried = found instanceof Map ? found : new Map<string, unknown>();
+  if (carried !== found) Object.defineProperty(globalThis, SEEDED, { value: carried });
+  if (heard.has(carried)) return;
+  heard.add(carried);
+  const get = carried.get.bind(carried);
+  carried.get = (key: unknown): unknown => {
+    const end = typeof key === "string" ? key.indexOf("\0") : -1;
+    if (typeof key === "string" && end > 0) {
+      for (const start of together) start(key.slice(0, end));
+    }
+    return get(key);
+  };
+}
 
 /**
  * The loaders of a browser build's bundled namespace, as a store takes them: each other locale's
@@ -115,22 +145,17 @@ function loadersOf(
     // place of a request.
     let loading: Promise<unknown> | undefined;
     let waiting = false;
-    const read = (): Promise<unknown> => {
-      if (loading === undefined) {
-        loading = load(carriedModule(locale, id)).then(
-          (module) => {
-            add(locale, module);
-            return module;
-          },
-          (error: unknown) => {
-            loading = undefined;
-            throw error;
-          },
-        );
-        for (const start of together) start(locale);
-      }
-      return loading;
-    };
+    const read = (): Promise<unknown> =>
+      (loading ??= load(carriedModule(locale, id)).then(
+        (module) => {
+          add(locale, module);
+          return module;
+        },
+        (error: unknown) => {
+          loading = undefined;
+          throw error;
+        },
+      ));
     const again = (): void => {
       waiting = false;
       read().then(() => {
@@ -150,6 +175,7 @@ function loadersOf(
   together.add((locale) => {
     if (Object.hasOwn(loaders, locale)) loaders[locale]?.().catch(() => undefined);
   });
+  hearLoads();
   return loaders;
 }
 
@@ -289,8 +315,8 @@ function liveRecordOf(bundled: BundledWords): Readonly<Record<string, object>> {
  *
  * A server holds every locale's words. A browser build holds the main language's, a server-rendered
  * page brings its own locale's with it, and another locale's load when a component reads the
- * namespace in it or the app asks (`intl.loadNamespace(namespace)`); once one bundled namespace
- * loads a locale, the others do. This is plain data and cannot wait: an entry whose locale has not
+ * namespace in it or the app asks (`intl.loadNamespace(namespace)`), and as the app loads any
+ * namespace in that locale (a switch to it, which does not wait). This is plain data and cannot wait: an entry whose locale has not
  * loaded is the main language's words. Read an entry when it is needed (`copy[locale]`), not once
  * at the top of a module; a translator (`useTranslations(namespace)`) waits for the words instead.
  *

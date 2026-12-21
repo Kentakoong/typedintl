@@ -67,12 +67,13 @@ const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
  * What the same app's first load grows by, gzipped, with one bundled namespace of three short
  * messages in 12 locales that it reads as plain data: its definition and its main language's
  * words, an `import()` per other locale, `bundledWords`, and what loads the other locales, takes
- * a page's words for them and falls back when a file cannot be fetched. Measured locally 1456 B
- * on Vite 7. On Vite 8, 2193 B: Rolldown then puts what the entry and the lazy routes share in a
+ * a page's words for them, falls back when a file cannot be fetched, and starts their load in
+ * each locale the app loads a namespace in. Measured locally 1549 B
+ * on Vite 7. On Vite 8, 2336 B: Rolldown then puts what the entry and the lazy routes share in a
  * second file (as it does on any bundled namespace, one that holds every locale too), which
  * brings Vite's preload helper and the exports between the two.
  */
-const BUNDLED_CEILING = { vite: 2225, vite7: 1485 } as const;
+const BUNDLED_CEILING = { vite: 2370, vite7: 1580 } as const;
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;
 const created: string[] = [];

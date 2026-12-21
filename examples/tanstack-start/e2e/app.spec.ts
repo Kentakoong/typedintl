@@ -393,3 +393,27 @@ test("bundled words that cannot be fetched read as the main language, and the pa
   await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
   await expect(page.getByTestId("notice")).toHaveText(NOTICE_EN);
 });
+
+test("an error after a switch to another language shows that language: the switch loads the error page's words", async ({
+  page,
+  consoleWatch,
+}, info) => {
+  test.skip(modeOf(info) !== "build", "a dev server's modules hold every language");
+  consoleWatch.allow(/Failed to load resource|ERR_FAILED|Failed to fetch dynamically imported/u);
+  await page.goto("/en");
+  await hydrated(page);
+  // Nothing on the page reads the error page's words, in either language.
+  await page.getByRole("link", { name: "Deutsch" }).click();
+  await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
+  // A moment later (the words were asked for with the switch, which did not wait for them),
+  // the checkout page's code cannot be fetched: the router renders its error page.
+  await page.waitForLoadState("networkidle");
+  await page.route("**/*.js", async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    if (body.includes("payment.card.label")) return route.abort();
+    return route.fulfill({ response, body });
+  });
+  await page.getByRole("link", { name: "Zur Kasse" }).click();
+  await expect(page.getByTestId("fatal-title")).toHaveText("Da ist etwas schiefgelaufen.");
+});

@@ -6,7 +6,7 @@ import { i18n } from "../i18n";
 /**
  * The router's error page. It renders when something threw, so it never suspends: its words are
  * bundled, read by locale as it renders. In the browser the page's language came with the page;
- * another one reads as English until its words loaded (a switch to it waits for them).
+ * another one reads as English until its words loaded (a switch to it starts their load).
  */
 export function Fatal() {
   const { locale } = useParams({ strict: false });

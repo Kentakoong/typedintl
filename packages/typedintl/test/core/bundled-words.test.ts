@@ -344,6 +344,32 @@ describe("a bundled namespace of a browser build: the main language, and the loc
     }
   });
 
+  it("a switch to another locale starts their load: an error page after it reads that locale", async () => {
+    vi.stubGlobal("window", {});
+    try {
+      registry().watchers.clear();
+      const modules = namespaceModules();
+      const home = modules.namespace("home", { en: { title: "Home" }, th: { title: "หน้าแรก" } });
+      // Read by nothing: the error page's words.
+      const fatal = lazyBundled("lz9");
+      const i18n = browserApp();
+      await i18n.intl.loadNamespace(home);
+      await flush();
+      expect(fatal.loads).toEqual([]);
+      expect(bundledWords(fatal.handle)["th"]).toEqual(EN);
+      // The switch loads what the app shows, and does not wait for the bundled words.
+      await i18n.intl.setLocale("th");
+      expect(fatal.loads).toEqual(["th"]);
+      // An error thrown a moment later: its page is in Thai, as plain data and for a translator.
+      await flush();
+      expect(bundledWords(fatal.handle)[i18n.intl.getLocale()]).toEqual(TH);
+      expect(i18n.intl.t.scope(fatal.handle)("title")).toBe(TH.title);
+      expect(fatal.loads).toEqual(["th"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("once one of them loads a locale, the others load it too: an error page has its words", async () => {
     vi.stubGlobal("window", {});
     try {
