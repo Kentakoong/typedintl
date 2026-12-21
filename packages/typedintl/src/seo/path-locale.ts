@@ -80,12 +80,21 @@ export function pathLocale<const TLocale extends string>(
     path.startsWith("/") ? path : `/${path}`,
     normalizeBasePath(options.basePath),
   );
-  const segment = inner === undefined ? undefined : firstSegment(inner);
-  // Compared canonical, as routing compares tags: case aside, an alias is the tag it stands for.
+  return inner === undefined ? undefined : segmentLocale(firstSegment(inner), options.locales);
+}
+
+/**
+ * The locale a path segment names (internal: `pathLocale` and `localizeSiteHref` read it alike).
+ * Compared canonical, as routing compares tags: case aside, an alias is the tag it stands for.
+ */
+export function segmentLocale<const TLocale extends string>(
+  segment: string | undefined,
+  locales: readonly TLocale[],
+): TLocale | undefined {
   const canonical = segment === undefined ? "" : canonicalTag(segment.trim());
   return canonical === ""
     ? undefined
-    : options.locales.find((locale) => canonicalTag(locale) === canonical);
+    : locales.find((locale) => canonicalTag(locale) === canonical);
 }
 
 /** `tag` in canonical form (`iw` → `he`, `tl` → `fil`), as routing compares tags; "" when it is none. */

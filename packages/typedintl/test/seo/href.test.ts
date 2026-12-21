@@ -20,9 +20,14 @@ interface Setup {
 }
 
 /** Where the server's locale redirect sends `path` when the page's locale is `locale`. */
-function redirectedTo(path: string, locale: Locale, setup: Setup = {}): string {
+function redirectedTo(
+  path: string,
+  locale: string,
+  setup: Setup = {},
+  among: readonly string[] = locales,
+): string {
   const { redirect } = resolveLocaleRoute(new Request(`http://x${path}`), {
-    locales,
+    locales: among,
     defaultLocale: locale,
     redirect: true,
     ignoredPaths,
@@ -295,6 +300,126 @@ describe("localizeSiteHref", () => {
     });
     expect(localizeSiteHref(translated, "/about", "de")).toBe("/de/about");
     expect(translated.withLocale("/about", "de")).toBe("/de/ueber-uns");
+  });
+
+  describe("reads the first segment as the router does", () => {
+    const among = ["en", "he", "id", "pt-BR"] as const;
+    const aliased = defineLocalizedRoutes({
+      locales: among,
+      defaultLocale: "en",
+      prefixMode: "always",
+    });
+    const cases: readonly [string, Setup][] = [
+      ["/iw/about", {}],
+      ["/IW/about/", {}],
+      ["/in/about", {}],
+      ["/he/about", {}],
+      ["/ th/x", {}],
+      ["/ en/x", {}],
+      ["/%20en/x", {}],
+      ["/en /x", {}],
+      ["/x y", {}],
+      ["/ en/x", {}],
+      ["/app//th/x", { basePath: "/app" }],
+      ["/app//he/x", { basePath: "/app" }],
+      ["/app///iw/x", { basePath: "/app" }],
+      ["/a/..//he/x", {}],
+      ["/a/..//th/x", {}],
+      ["/..//iw/x", {}],
+      ["/pt_BR/x", {}],
+      ["/en_US/x", {}],
+      ["/ü/x", {}],
+    ];
+
+    it("answers as the redirect does for alias tags, whitespace and empty segments", () => {
+      for (const locale of among) {
+        for (const [path, setup] of cases) {
+          const got = localizeSiteHref(aliased, path, locale, {
+            ignoredPaths,
+            ...(setup.basePath === undefined ? {} : { basePath: setup.basePath }),
+          });
+          expect([locale, path, got]).toEqual([
+            locale,
+            path,
+            redirectedTo(path, locale, setup, among),
+          ]);
+        }
+      }
+    });
+
+    it("names the three classes the redirect reads differently from a page path", () => {
+      expect(localizeSiteHref(aliased, "/iw/about", "en")).toBe("/he/about");
+      expect(localizeSiteHref(aliased, "/in/about", "en")).toBe("/id/about");
+      expect(localizeSiteHref(aliased, "/ th/x", "en")).toBe("/en/%20th/x");
+      expect(localizeSiteHref(aliased, "/app//th/x", "en", { basePath: "/app" })).toBe(
+        "/app/en/th/x",
+      );
+    });
+  });
+
+  describe("locale argument", () => {
+    it("is checked against the routes' locales at compile time", () => {
+      const param = "th" as string;
+      // @ts-expect-error `de` is not a locale of `routes`
+      expect(localizeSiteHref(routes, "/explore", "de")).toBe("/explore");
+      // @ts-expect-error an unchecked string is not a locale of `routes`
+      expect(localizeSiteHref(routes, "/explore", param)).toBe("/th/explore");
+    });
+
+    it("returns the href as given for a locale the routes do not have", () => {
+      for (const locale of [
+        "\\evil.com",
+        "/evil.com",
+        "de",
+        "",
+        "TH",
+        " th",
+        "th/",
+        "%5Cevil.com",
+        "__proto__",
+      ]) {
+        // @ts-expect-error an unchecked string is not a locale of `routes`
+        expect(localizeSiteHref(routes, "/explore", locale)).toBe("/explore");
+      }
+    });
+
+    it("never lets a random locale put anything but the routes' own locales in a path", () => {
+      const alphabet = [
+        "\\",
+        "/",
+        ".",
+        "%",
+        "5",
+        "c",
+        "t",
+        "h",
+        "e",
+        "n",
+        " ",
+        "-",
+        "\t",
+        "@",
+        "?",
+        "#",
+        "evil.com",
+      ];
+      let seed = 7;
+      const next = (n: number): number => {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        return seed % n;
+      };
+      const hrefs = ["/explore", "/", "/x/y?a=1#h", "/app/z", "/th/x", "/TH/x"];
+      for (let i = 0; i < 3000; i++) {
+        const length = next(5);
+        const locale = Array.from({ length }, () => alphabet[next(alphabet.length)]).join("");
+        const href = hrefs[next(hrefs.length)] ?? "/";
+        // @ts-expect-error random strings are not locales of `routes`
+        const out = localizeSiteHref(routes, href, locale, { basePath: i % 2 === 0 ? "/app" : "" });
+        if ((locales as readonly string[]).includes(locale)) continue;
+        expect([locale, href, out]).toEqual([locale, href, href]);
+        expect(out.startsWith("//") || out.startsWith("/\\")).toBe(false);
+      }
+    });
   });
 
   it("throws for routes whose prefix mode the redirect does not have", () => {

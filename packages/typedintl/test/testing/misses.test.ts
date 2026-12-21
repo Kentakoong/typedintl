@@ -347,4 +347,29 @@ describe("failOnMisses", () => {
       first.endTest();
     }).not.toThrow();
   });
+
+  it("shares one recorder and watcher between calls that pass the same afterEach", () => {
+    // A runner that does not isolate files runs the set-up once per file with the same `afterEach`.
+    const test = runner();
+    const a = failOnMisses(test.afterEach);
+    const b = failOnMisses(test.afterEach);
+    relayMisses(unloaded);
+    expect(a.events).toEqual([unloaded]);
+    expect(b.events).toBe(a.events);
+    // Each call registered its hook; the miss fails the test once and is forgotten.
+    expect(() => {
+      test.endTest();
+    }).toThrow(MissError);
+    expect(a.events).toEqual([]);
+    b.stop();
+    relayMisses(unloaded);
+    expect(a.events).toEqual([]);
+    expect(() => {
+      test.endTest();
+    }).not.toThrow();
+    // After stop() a new call starts a recorder of its own.
+    const c = failOnMisses(test.afterEach);
+    expect(c.events).not.toBe(a.events);
+    c.stop();
+  });
 });

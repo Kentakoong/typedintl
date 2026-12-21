@@ -483,11 +483,11 @@ const BUDGETS: readonly SizeBudget[] = [
   },
   {
     // The stored-link localizer beside the routes it takes: its own code and the ignored-path and
-    // file rules routing shares. Shaken out of an app that omits it. Measured 1202 B + ~1%.
+    // file rules routing shares. Shaken out of an app that omits it. Measured 1224 B + ~1%.
     name: "@typedintl/core/seo (localizeSiteHref)",
     entry: "packages/typedintl/dist/seo/index.js",
     exports: ["localizeSiteHref"],
-    maxGzipBytes: 1215,
+    maxGzipBytes: 1240,
   },
   {
     name: "@typedintl/core/seo (pathLocale + defineLocalizedRoutes)",

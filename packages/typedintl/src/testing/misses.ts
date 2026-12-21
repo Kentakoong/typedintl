@@ -225,17 +225,33 @@ export interface FailOnMissesOptions {
 export interface FailOnMisses extends MissRecorder {
   /**
    * Stops listening and stops failing tests, so a second set-up does not stack on this one. The
-   * runner's hook stays registered (a runner cannot drop one) but does nothing.
+   * runner's hooks stay registered (a runner cannot drop one) but do nothing.
    */
   readonly stop: () => void;
 }
+
+/** One recorder and watcher, shared by every call that passes the same `afterEach` and `strict`. */
+interface MissGate {
+  readonly misses: MissRecorder;
+  readonly strict: StrictMisses;
+  readonly unwatch: () => void;
+  active: boolean;
+}
+
+const gates = new WeakMap<object, MissGate>();
 
 /**
  * The whole set-up of "a test fails when it reads a message before its words loaded", in one call
  * from a test set-up file: a strict recorder hears the misses of every instance built with
  * `onMissing: relayMisses` (see {@link watchMisses}), and after each test it is verified, then
- * cleared. Takes the runner's `afterEach`, so `/testing` imports no test framework. Call it once
- * per set-up; call `stop()` before putting another in place.
+ * cleared. Takes the runner's `afterEach`, so `/testing` imports no test framework.
+ *
+ * Calls that pass the same `afterEach` and the same `strict` share one recorder and one watcher,
+ * and each registers its own hook: a runner that does not isolate test files (Vitest
+ * `isolate: false`) runs the set-up file once per test file and still keeps one recorder. A miss
+ * is charged to the test whose `afterEach` runs first, so with `it.concurrent` or a read outside
+ * a test (module scope, `beforeAll`) it may fail another test than the one that caused it. Call
+ * `stop()` to take the set-up away before putting a different one in place.
  *
  * @param afterEach - The runner's `afterEach` (Vitest, Jest, `node:test`'s `afterEach`, ...).
  * @param options - `strict` kinds that fail a test.
@@ -253,22 +269,27 @@ export function failOnMisses(
   afterEach: (hook: () => void) => unknown,
   options: FailOnMissesOptions = {},
 ): FailOnMisses {
-  const misses = createMissRecorder({ strict: options.strict ?? true });
-  const unwatch = watchMisses(misses.onMissing);
-  let active = true;
+  const strict = options.strict ?? true;
+  let gate = gates.get(afterEach);
+  if (gate?.active !== true || gate.strict !== strict) {
+    const misses = createMissRecorder({ strict });
+    gate = { misses, strict, unwatch: watchMisses(misses.onMissing), active: true };
+    gates.set(afterEach, gate);
+  }
+  const shared = gate;
   afterEach(() => {
-    if (!active) return;
+    if (!shared.active) return;
     try {
-      misses.verify();
+      shared.misses.verify();
     } finally {
-      misses.clear();
+      shared.misses.clear();
     }
   });
   return {
-    ...misses,
+    ...shared.misses,
     stop: () => {
-      active = false;
-      unwatch();
+      shared.active = false;
+      shared.unwatch();
     },
   };
 }
