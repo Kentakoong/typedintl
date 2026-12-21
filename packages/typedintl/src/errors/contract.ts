@@ -1,4 +1,5 @@
 import { isObj } from "@typedintl/shared";
+import { REGISTRY_BRAND } from "./registry-brand.js";
 import { TRANSPORT_CODES, TRANSPORT_DOMAINS, type TransportCodes } from "./registry/transport.js";
 import type {
   CodeDef,
@@ -326,7 +327,7 @@ export function buildRegistry(input: RegistryInput): ErrorRegistry {
     ...(input.retired ?? []),
     ...parents.flatMap((parent) => parent.retired),
   ]);
-  return {
+  const registry: ErrorRegistry = {
     name: input.name,
     version: input.version,
     ...(input.typeBase === undefined ? {} : { typeBase: input.typeBase }),
@@ -344,6 +345,8 @@ export function buildRegistry(input: RegistryInput): ErrorRegistry {
     retired,
     ...(isObj(extensions) ? { extensions } : {}),
   };
+  Object.defineProperty(registry, REGISTRY_BRAND, { value: true });
+  return registry;
 }
 
 /** Options for {@link defineErrors}. */

@@ -1,4 +1,5 @@
 import { isFn, isObj, own, quietly, remapPath } from "@typedintl/shared";
+import { REGISTRY_BRAND } from "./registry-brand.js";
 import type { ApiFieldErrorInput } from "../forms/types.js";
 import {
   codeDef,
@@ -664,7 +665,31 @@ const NO_UNSUBSCRIBE = (): void => undefined;
 const LOADED = /* @__PURE__ */ Promise.resolve();
 
 const isRegistry = (value: unknown): value is ErrorRegistry =>
-  isObj(value) && typeof value["name"] === "string" && isObj(value["codes"]);
+  (isObj(value) || isFn(value)) && Reflect.get(value, REGISTRY_BRAND) === true;
+
+/**
+ * The registry a loader's module gives: the module itself, its `default` export when that is a
+ * registry, else its one registry export. Anything else is a failed load that names the exports.
+ */
+function registryOf(module: unknown): ErrorRegistry {
+  if (isRegistry(module)) return module;
+  const exports: Record<string, unknown> = isObj(module) ? module : {};
+  const fromDefault = exports["default"];
+  if (isRegistry(fromDefault)) return fromDefault;
+  const found = Object.entries(exports).filter((entry): entry is [string, ErrorRegistry] =>
+    isRegistry(entry[1]),
+  );
+  const [only] = found;
+  if (only !== undefined && found.length === 1) return only[1];
+  const names = Object.keys(exports);
+  const listed = names.length === 0 ? "none" : names.join(", ");
+  throw new TypeError(
+    found.length === 0
+      ? `The loaded module has no error registry (its exports: ${listed}).`
+      : `The loaded module has ${found.length} error registries (${found.map(([name]) => name).join(", ")}); ` +
+          "export one, or pick it: () => import(...).then((module) => module.name).",
+  );
+}
 
 /** Stands in for the registry of a loader that has not resolved: every code is unknown. */
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The client reads only these fields.
@@ -680,11 +705,7 @@ function registrySource(
   const report = guarded(onIssue);
   // A loader gives a registry, or a module with a registry export.
   const fetchRegistry = async (loader: RegistryLoader): Promise<void> => {
-    const module = await loader();
-    loaded = [module, ...(isObj(module) ? Object.values(module) : [])].find(
-      (value): value is ErrorRegistry => isRegistry(value),
-    );
-    if (loaded === undefined) throw new TypeError("The loaded module has no error registry.");
+    loaded = registryOf(await loader());
     for (const listener of listeners) guarded(listener)();
     // Later subscriptions are refused (the registry is loaded): nothing more to call.
     listeners.clear();
@@ -757,8 +778,9 @@ function buildClient(
   const decode = (input: unknown): Promise<AnyProblem> =>
     isResponse(input) ? parseResponse(env, input) : Promise.resolve(fromValue(env, input));
   const client = {
+    // Reading it never starts the load (spreading or serializing a client would).
     get registry() {
-      return source.get();
+      return source.peek();
     },
     get ready() {
       return source.ready();

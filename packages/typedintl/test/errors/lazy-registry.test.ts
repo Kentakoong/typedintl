@@ -152,6 +152,70 @@ describe("a registry given as a loader", () => {
     expect(issues.map((issue) => issue.kind)).toEqual(["registry-load-failed"]);
   });
 
+  describe("which registry a module gives", () => {
+    const other = defineErrors({
+      name: "other-api",
+      version: "1.0.0",
+      domains: ["room"],
+      codes: { "room.full": { status: 409, surface: "field", params: { name: p.string() } } },
+    });
+    const cast = (load: () => Promise<unknown>) => load as () => Promise<typeof apiErrors>;
+
+    it("takes the default export when it is a registry", async () => {
+      const errors = createErrorClient(cast(async () => ({ default: other, apiErrors })), { intl });
+      await errors.preload();
+      expect(errors.registry.name).toBe("other-api");
+    });
+
+    it("takes the one registry export, whatever else the module exports", async () => {
+      const errors = createErrorClient(
+        cast(async () => ({ name: "module", codes: {}, helper: () => 1, apiErrors })),
+        { intl },
+      );
+      await errors.preload();
+      expect(errors.registry.name).toBe("lazy-api");
+      expect((await errors.parse(wire)).kind).toBe("known");
+    });
+
+    it("fails the load, naming the exports, when two exports are registries", async () => {
+      const issues: ErrorClientIssue[] = [];
+      const errors = createErrorClient(cast(async () => ({ zeta: apiErrors, alpha: other })), {
+        intl,
+        onIssue: (issue) => void issues.push(issue),
+      });
+      await errors.preload();
+      expect(errors.ready).toBe(false);
+      expect(issues).toHaveLength(1);
+      expect(String((issues[0] as { error: unknown }).error)).toMatch(/alpha.*zeta|zeta.*alpha/);
+    });
+
+    it("does not take a plain object shaped like a registry for one", async () => {
+      const issues: ErrorClientIssue[] = [];
+      const errors = createErrorClient(cast(async () => ({ name: "x", codes: {} })), {
+        intl,
+        onIssue: (issue) => void issues.push(issue),
+      });
+      await errors.preload();
+      expect(errors.ready).toBe(false);
+      expect(issues.map((issue) => issue.kind)).toEqual(["registry-load-failed"]);
+    });
+  });
+
+  it("reading registry does not start the load, so spreading or serializing a client does not", () => {
+    const loader = gate(apiErrors);
+    const errors = createErrorClient(loader.load, { intl });
+    void { ...errors };
+    JSON.stringify(errors);
+    expect(loader.state.calls).toBe(0);
+  });
+
+  it("is() does not read the registry, so it does not start the load", () => {
+    const loader = gate(apiErrors);
+    const errors = createErrorClient(loader.load, { intl });
+    errors.is({}, "room.full");
+    expect(loader.state.calls).toBe(0);
+  });
+
   it("throwIfProblem decodes with the registry", async () => {
     const errors = createErrorClient(() => Promise.resolve(apiErrors), { intl });
     const response = new Response(JSON.stringify(wire), {

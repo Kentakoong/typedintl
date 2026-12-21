@@ -156,4 +156,28 @@ describe.skipIf(!existsSync(coreDist))("the registry as a loader, built with Vit
     },
     TIMEOUT,
   );
+
+  it(
+    "stays out of the entry when the catalog is checked from the registry's type",
+    async () => {
+      const root = await appWithRegistry();
+      const typed = await buildApp(root, { name: "typed", entry: "src/main-catalog.js" });
+      const valued = await buildApp(root, { name: "valued", entry: "src/main-catalog-value.js" });
+
+      // The type-only catalog adds no import of the registry: only the loader's chunk holds it.
+      expect(holding(typed, "main-catalog.js")).toEqual([]);
+      expect([...typed.files].filter(([, code]) => code.includes(MARKER))).toHaveLength(1);
+      // The control: the value form keeps the registry in the entry's static imports.
+      expect(holding(valued, "main-catalog-value.js")).not.toEqual([]);
+
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The fixture's own object.
+      const app = (await runBuilt(typed, "main-catalog.js", "catalogApp")) as {
+        ready(): boolean;
+        show(): Promise<unknown>;
+      };
+      expect(app.ready()).toBe(false);
+      expect(await app.show()).toMatchObject(SHOWN);
+    },
+    TIMEOUT,
+  );
 });
