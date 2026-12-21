@@ -46,13 +46,23 @@ export interface RangeOptions {
   /**
    * Written between the two ends in place of the locale's range mark and the spaces around it
    * (`"–"` gives `3–5` where the locale writes `3-5`, and `15%–20%` for `15% – 20%`), or a
-   * function of that mark, to keep some (`(mark) => mark.replace("-", "–")` turns a hyphen into
+   * function of that mark, to keep some (`enDash` turns a hyphen into
    * an en dash and keeps Japanese `～`). With a separator, the thin and no-break spaces Intl
    * writes (which differ between ICU versions, so between server and browser) become plain
    * spaces. Unset, the locale's own mark and spaces stay.
    */
   readonly separator?: string | ((mark: string) => string) | undefined;
 }
+
+/**
+ * A `separator` that writes a hyphen range mark as an en dash and leaves every other mark as the
+ * locale writes it (Japanese `～`, Korean ` ~ `): `joinRange("en", "3", "5", { separator: enDash })`
+ * is `3–5` where the locale writes `3-5`.
+ *
+ * @param mark - The range mark the locale writes.
+ * @returns The mark, with a hyphen turned into an en dash.
+ */
+export const enDash = (mark: string): string => mark.replace("-", "–");
 
 /** The thin and no-break spaces Intl writes, which differ between ICU versions. */
 const SPACES_RE = /[\u00A0\u2009\u202F]/gu;

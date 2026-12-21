@@ -314,6 +314,28 @@ Both defaults read `process.env.NODE_ENV`, so production must say it is producti
 - **Server and client must agree.** The server's `NODE_ENV` must match the client build's, or a miss renders the key on one side and `""` on the other and hydration fails. Set `missing` explicitly to rule it out.
 - **Where the check does not run.** Deno runs as production, since its `process.env` throws without `--allow-env`. Browsers have no `process`, so the check runs in the browser only on the dev servers of the Vite plugin and `withTypedintl` (Next.js), which mark themselves. It skips web workers in Vite dev, a Next.js client without `withTypedintl`, and plain webpack setups. Server rendering and tests still check.
 
+## Names and compact amounts
+
+Two small functions of `@typedintl/core/intl` (standalone, so an app that never calls one ships neither):
+
+```ts
+import { compactWhenAbbreviated, getDisplayName, getNumberFormat } from "@typedintl/core/intl";
+
+getDisplayName("en", "region", "th"); // "Thailand" (a region code may be either case)
+getDisplayName(["fr-CA", "fr"], "currency", "THB"); // "baht thaïlandais"
+getDisplayName("en", "region", "not a region"); // undefined
+
+const options = {
+  style: "currency",
+  currency: "THB",
+  ...compactWhenAbbreviated("en", 3123.45),
+} as const;
+getNumberFormat("en", options).format(3123.45); // "THB 3.1K"
+```
+
+- `getDisplayName(locale | locales, type, code)` names one region, language, currency, script, calendar or date-time field code from the cached `Intl.DisplayNames`, with English behind the locale. It answers `undefined`, never the code, when the runtime has no name or the code is not one of the type (the `RangeError` is caught), so you choose what to show.
+- `compactWhenAbbreviated(locale, amount)` returns `{ maximumFractionDigits: 1, notation: "compact" }` only when the locale writes that amount abbreviated (`3.1K` in English, `3,1 Mio.` in German, `3.1万` in Japanese), and `{}` when it does not (`THB 312.45`, not a rounded `THB 312.5`). Spread it into the options of the formatter that writes the amount.
+
 ## Ranges and durations
 
 `@typedintl/core/intl` also has standalone functions (`formatDateRange`, `formatNumberRange`, `formatDuration`, `joinRange`, `rangeSeparator`), so an app that does not write a range ships none of them. All but `rangeSeparator` take the locale first, like `createIntlFormatters`; `rangeSeparator` takes the format:
@@ -331,6 +353,7 @@ formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hour
 - Two instants on the same day with different zone labels (across a daylight-saving change) write the date once, as `Intl` does: `1 Nov 2026, 01:00 GMT-4 – 02:00 GMT-5`.
 - `getLocaleName` names `id` "Bahasa Indonesia" and `ms` "Bahasa Melayu" in their own language (also `id-ID`, `ms-MY` and the legacy `in`), where `Intl` gives the bare "Indonesia" and "Melayu"; in any other language the names are `Intl`'s.
 - `rangeSeparator(format, separator?)` is the mark a format writes between a range's ends: `–`, Japanese `～`, Korean `~`, without a word every end opens or closes with (Vietnamese `lúc`). `format` is an `Intl.NumberFormat` or `Intl.DateTimeFormat`; `separator` is the option of `joinRange`. Use it to join two ends formatted apart.
+- `enDash` is a `separator` that writes a hyphen mark as an en dash and keeps any other (Japanese `～`, Korean `~`): `joinRange("en", "3", "5", { separator: enDash })` is `3–5`.
 - `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
 - A compact amount is `money(minor, "USD", { notation: "compact" })`.
 
