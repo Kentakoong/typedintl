@@ -127,8 +127,18 @@ describe("the cycle check", () => {
       "d.js": chunk(DESCRIPTORS_CHUNK, ["main.js"]),
       "main.js": chunk("main", ["d.js"]),
     });
-    expect(problem).toContain("codeSplitting");
-    expect(problem).not.toContain("manualChunks");
+    expect(problem).toContain("output.codeSplitting to false (Vite 8)");
+    expect(problem).toContain("output.manualChunks to an object (Vite 6 and 7)");
+    expect(problem).not.toContain("your own groups");
+  });
+
+  it("names the words' runtime chunk when a chunk it imports imports it back", () => {
+    const problems = descriptorCycles({
+      "r.js": chunk("typedintl-runtime", ["w.js"]),
+      "w.js": chunk("typedintl-de-abc123", ["r.js"]),
+    });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("r.js");
   });
 
   it("names a descriptors chunk the entry it imports imports back", () => {

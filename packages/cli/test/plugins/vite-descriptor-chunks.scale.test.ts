@@ -61,4 +61,14 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     },
     120_000,
   );
+
+  // Three catalogs in a chain: a bundled namespace's words import another namespace's catalog,
+  // and a third catalog imports the bundled one.
+  it.each(["vite6", "vite7"] as const)(
+    "%s: a bundled namespace in a chain of catalog imports runs in both languages",
+    async (vite) => {
+      expect((await expectSmallApp(vite, 3, 0, undefined, false, "chain")).descriptors).toBe(0);
+    },
+    120_000,
+  );
 });
