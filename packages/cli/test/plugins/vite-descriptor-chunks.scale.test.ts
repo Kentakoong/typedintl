@@ -1,7 +1,15 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { coreDist, type ViteName } from "../helpers/namespace-build.js";
-import { expectPreloadedApp, expectRoutedBuild, expectSmallApp } from "../helpers/routed-app.js";
+import {
+  expectAdvancedChunks,
+  expectOwnHelper,
+  expectPreloadedApp,
+  expectRoutedBuild,
+  expectSmallApp,
+  expectStartupWords,
+  initialChunk,
+} from "../helpers/routed-app.js";
 
 // The routed app's descriptors on the other majors: Rollup (Vite 6 and 7) keeps them with the entry,
 // and Rolldown 1.2 (Vite 8.3, which an app on an older Vite 8 has) gets the one startup chunk of
@@ -73,6 +81,52 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     },
     120_000,
   );
+
+  // The chain of catalogs with and without an app's own chunk of every module its entry reaches
+  // (a `manualChunks` function on Rollup, a group of the `$initial` modules on Rolldown), in a
+  // small and in a larger app: no chunk imports a chunk that imports it back.
+  it.each(
+    MAJORS.flatMap((vite) =>
+      [false, true].flatMap((initial) => [
+        [vite, 3, 0, initial] as const,
+        [vite, 30, 30, initial] as const,
+      ]),
+    ),
+  )(
+    "%s: catalogs that import each other in a chain (%i entry namespaces, %i lazy pages, the app's own chunk of the entry's modules: %s) build without an import cycle, and run",
+    async (vite, statics, lazy, initial) => {
+      const output = initial ? initialChunk(vite === "vite83") : undefined;
+      const built = await expectSmallApp(vite, statics, lazy, output, false, "chain");
+      expect(built.descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
+  it.each(MAJORS)(
+    "%s: words the entry imports go with an app's own chunk of the entry's modules: no import cycle",
+    async (vite) => {
+      expect((await expectStartupWords(vite)).cycles).toEqual([]);
+    },
+    120_000,
+  );
+
+  // On Rollup such a module is in the chunk of what the words import (`typedintl-runtime`); on
+  // Rolldown, in the words' own.
+  it.each(MAJORS)(
+    "%s: a module only one namespace's words import is in their chunk, with no import cycle",
+    async (vite) => {
+      const holders = await expectOwnHelper(vite);
+      // One chunk per language's words, or the one chunk of what the words import.
+      expect(holders).toHaveLength(vite === "vite83" ? 2 : 1);
+      const chunk = vite === "vite83" ? /^assets\/typedintl-(?:en|de)-/u : /^assets\/typedintl-/u;
+      for (const file of holders) expect(file).toMatch(chunk);
+    },
+    120_000,
+  );
+
+  it("vite83: carries an app's advancedChunks groups into the build: they make their chunks, with no import cycle", async () => {
+    expect((await expectAdvancedChunks("vite83")).length).toBeGreaterThan(0);
+  }, 120_000);
 
   // Three catalogs in a chain: a bundled namespace's words import another namespace's catalog,
   // and a third catalog imports the bundled one.
