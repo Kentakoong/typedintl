@@ -8,6 +8,8 @@ import {
   buildApp,
   filesMatching,
   fixtureCopy,
+  padNamespaces,
+  staticCycles,
   isRender,
   loadVite,
   ROUTED_PAGES,
@@ -167,8 +169,11 @@ export async function expectWordsAndDescriptors(): Promise<string[]> {
   return names[0] ?? [];
 }
 
-/** What the words of a bundled namespace import: another words file, or a module of the app. */
-export type BundledWords = "words" | "app" | "chain";
+/**
+ * What the words of a bundled namespace import: another words file, or a module of the app; or
+ * nothing (`plain`: each locale's words are plain data).
+ */
+export type BundledWords = "words" | "app" | "chain" | "plain";
 
 /** The words of the bundled namespace `s0` of {@link smallApp}. */
 function bundledWords(kind: BundledWords, locale: string): string {
@@ -189,8 +194,8 @@ function bundledWords(kind: BundledWords, locale: string): string {
       `export default defineMessages({ title: "s0 ${locale}", tag }, ${tail});`,
     ].join("\n");
   }
-  if (locale === "en")
-    return `${head}\nexport default defineMessages({ title: "s0 en" }, ${tail});`;
+  if (locale === "en" || kind === "plain")
+    return `${head}\nexport default defineMessages({ title: "s0 ${locale}" }, ${tail});`;
   return [
     head,
     'import base from "../en/s0";',
@@ -322,4 +327,86 @@ export async function expectSmallApp(
     expect(text).not.toContain(` ${other}`);
   }
   return { descriptors: filesMatching(run, DESCRIPTORS_RE).length };
+}
+
+/** Whether an entry reaches a module through static imports alone. */
+function isInitial(
+  id: string,
+  getModuleInfo: (id: string) => { isEntry: boolean; importers: readonly string[] } | null,
+): boolean {
+  const seen = new Set([id]);
+  const queue = [id];
+  while (queue.length > 0) {
+    const info = getModuleInfo(queue.pop() ?? "");
+    if (info?.isEntry === true) return true;
+    for (const importer of info?.importers ?? []) {
+      if (!seen.has(importer)) queue.push(importer);
+      seen.add(importer);
+    }
+  }
+  return false;
+}
+
+/**
+ * The `output` of an app that keeps every module its entry reaches statically in one chunk: a
+ * Rolldown group of the `$initial` modules (Vite 8), a `manualChunks` that names them (Rollup).
+ * Either moves Vite's preload helper, which every `import()` calls, into that chunk.
+ */
+export const initialChunk = (rolldown: boolean): Record<string, unknown> =>
+  rolldown
+    ? { codeSplitting: { groups: [{ name: "app", tags: ["$initial"] }] } }
+    : {
+        manualChunks: (id: string, meta: { getModuleInfo: Parameters<typeof isInitial>[1] }) =>
+          isInitial(id, meta.getModuleInfo) ? "app" : undefined,
+      };
+
+/**
+ * Builds a small app as a browser build is by default (module preload on: each `import()` calls
+ * Vite's preload helper), with a bundled namespace whose other locale loads with an `import()`
+ * of its own: no chunk statically imports a chunk that imports it back, whatever the app's own
+ * chunking, and the app runs in both languages. With `named`, the app has the 100 namespaces from
+ * which its entry names words files.
+ */
+export async function expectPreloadedApp(
+  vite: ViteName,
+  options: { readonly initial?: boolean; readonly named?: boolean } = {},
+): Promise<{ descriptors: number; files: ReadonlyMap<string, string> }> {
+  const rolldown = (await loadVite(vite)).version.startsWith("8.");
+  const [statics, lazy] = [30, 30];
+  const root = smallApp(statics, lazy, false, "plain");
+  if (options.named === true) padNamespaces(root);
+  const run = await buildApp(root, {
+    name: `preloaded-${vite}${options.initial === true ? "-initial" : ""}${options.named === true ? "-named" : ""}`,
+    vite,
+    minify: true,
+    modulePreload: true,
+    output: options.initial === true ? initialChunk(rolldown) : undefined,
+  });
+  expect(run.warnings).toEqual([]);
+  expect(staticCycles(run.files)).toEqual([]);
+  // What Vite's preload helper asks of a page before an `import()`: no link is there yet, and
+  // the ones it adds load nothing here.
+  Reflect.set(globalThis, "document", {
+    getElementsByTagName: () => [],
+    querySelector: () => null,
+    createElement: () => ({}),
+    head: { appendChild: () => undefined },
+  });
+  try {
+    const render = await runBuilt(run, "main.js", "renderPage");
+    if (typeof render !== "function") throw new TypeError("no renderer");
+    for (const locale of ["en", "de"] as const) {
+      // oxlint-disable-next-line no-await-in-loop -- Each render sets the language of the next.
+      const text: unknown = await Reflect.apply(render, undefined, [locale]);
+      expect(text).toBe(
+        [
+          ...Array.from({ length: statics }, (_, at) => `s${at} ${locale}`),
+          ...Array.from({ length: lazy }, (_, at) => `p${at} ${locale}`),
+        ].join(" | "),
+      );
+    }
+  } finally {
+    Reflect.deleteProperty(globalThis, "document");
+  }
+  return { descriptors: filesMatching(run, DESCRIPTORS_RE).length, files: run.files };
 }

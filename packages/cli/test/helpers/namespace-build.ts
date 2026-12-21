@@ -669,6 +669,29 @@ export function startupClosure(files: ReadonlyMap<string, string>, entry: string
   return seen;
 }
 
+/**
+ * The scripts that statically import a script that imports them back, through any number of
+ * scripts: one of the two then runs before what it imports.
+ */
+export function staticCycles(files: ReadonlyMap<string, string>): string[] {
+  const scripts = [...files.keys()].filter((file) => file.endsWith(".js"));
+  return scripts.filter((file) => {
+    const seen = new Set<string>();
+    const queue = [file];
+    while (queue.length > 0) {
+      const from = queue.pop() ?? "";
+      for (const specifier of staticChunkImports(files.get(from) ?? "")) {
+        const target = path.posix.join(path.posix.dirname(from), specifier);
+        if (target === file) return true;
+        if (!files.has(target) || seen.has(target)) continue;
+        seen.add(target);
+        queue.push(target);
+      }
+    }
+    return false;
+  });
+}
+
 /** Lazy modules of the routed app: pages (some loaded by the entry, the rest by other pages). */
 export const ROUTES = 60;
 /** Modules several pages share, each reading namespaces. */

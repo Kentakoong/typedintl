@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { coreDist, type ViteName } from "../helpers/namespace-build.js";
-import { expectRoutedBuild, expectSmallApp } from "../helpers/routed-app.js";
+import { expectPreloadedApp, expectRoutedBuild, expectSmallApp } from "../helpers/routed-app.js";
 
 // The routed app's descriptors on the other majors: Rollup (Vite 6 and 7) keeps them with the entry,
 // and Rolldown 1.2 (Vite 8.3, which an app on an older Vite 8 has) gets the one startup chunk of
@@ -58,6 +58,18 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     async (vite, statics, kind) => {
       const { descriptors } = await expectSmallApp(vite, statics, 0, undefined, false, kind);
       expect(descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
+  // A browser build with module preload on (Vite's default), a bundled namespace, and an app
+  // that keeps every module its entry reaches in one chunk (a `manualChunks` function on Rollup,
+  // a group of the `$initial` modules on Rolldown), which takes Vite's preload helper along.
+  it.each(MAJORS.flatMap((vite) => [[vite, false] as const, [vite, true] as const]))(
+    "%s: an app that chunks its entry's modules together builds without an import cycle, and runs (100 namespaces more: %s)",
+    async (vite, named) => {
+      const { descriptors } = await expectPreloadedApp(vite, { initial: true, named });
+      expect(descriptors).toBe(vite === "vite83" ? 1 : 0);
     },
     120_000,
   );

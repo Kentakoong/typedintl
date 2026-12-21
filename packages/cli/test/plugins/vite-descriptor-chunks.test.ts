@@ -18,6 +18,7 @@ import {
 } from "../helpers/namespace-build.js";
 import {
   expectPages,
+  expectPreloadedApp,
   expectRoutedBuild,
   expectSmallApp,
   expectStableRuntime,
@@ -32,6 +33,7 @@ interface Info {
   readonly importers: readonly string[];
   readonly dynamicImporters: readonly string[];
   readonly importedIds?: readonly string[];
+  readonly dynamicallyImportedIds?: readonly string[];
 }
 
 const vendorChunks = (id: string): string | undefined =>
@@ -273,6 +275,54 @@ describe("the descriptors' chunk", () => {
     expect(group(lazyWords, info(modules))).toBeNull();
   });
 
+  it("holds Vite's preload helper in the runtime chunk when only a bundled namespace's descriptor calls it", () => {
+    const modules = graph(names("a", 30), ["p"]);
+    const helper = "\0vite/preload-helper.js";
+    const loader = "\0typedintl-words-loader";
+    // A bundled namespace is none the index plans from: its descriptor imports its main
+    // language's words, and loads the others with an `import()`, which calls the helper.
+    const define = `${DEFINE_PREFIX}${source("bundled")}`;
+    const words = `${source("bundled")}?typedintl-words`;
+    const later = "/app/locales/de/bundled.ts?typedintl-words";
+    const planned = indexOf(modules);
+    modules.set(define, {
+      isEntry: false,
+      importers: ["/app/main.ts"],
+      dynamicImporters: [],
+      importedIds: [loader, RUNTIME, words, helper],
+      dynamicallyImportedIds: [later],
+    });
+    modules.set(loader, {
+      isEntry: false,
+      importers: [define],
+      dynamicImporters: [],
+      importedIds: [RUNTIME],
+    });
+    modules.set(words, { isEntry: false, importers: [define], dynamicImporters: [] });
+    modules.set(later, { isEntry: false, importers: [], dynamicImporters: [define] });
+    // The entry's own `import()` of a page calls the helper too.
+    modules.set(helper, {
+      isEntry: false,
+      importers: [define, "/app/main.ts"],
+      dynamicImporters: [],
+    });
+    const group = createDescriptorsGrouping(planned);
+    expect(group(define, info(modules))).toBe(DESCRIPTORS_CHUNK);
+    // Left to the entry, the descriptors' chunk would import the entry that imports it.
+    expect(group(helper, info(modules))).toBe(DESCRIPTOR_RUNTIME_CHUNK);
+    // The words are no runtime: they go with their descriptor, or load later.
+    expect(group(words, info(modules))).toBe(DESCRIPTORS_CHUNK);
+    expect(group(later, info(modules))).toBeNull();
+  });
+
+  it("leaves Vite's preload helper to the app when no descriptor calls it", () => {
+    const modules = graph(names("a", 30), ["p"]);
+    const helper = "\0vite/preload-helper.js";
+    modules.set(helper, { isEntry: false, importers: ["/app/main.ts"], dynamicImporters: [] });
+    const group = createDescriptorsGrouping(indexOf(modules));
+    expect(group(helper, info(modules))).toBeNull();
+  });
+
   it("leaves every other module to the other groups", () => {
     const modules = graph(names("a", 30), ["b"]);
     const group = createDescriptorsGrouping(indexOf(modules));
@@ -349,6 +399,23 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
     "a bundled namespace whose words import %s (%i entry namespaces) runs in both languages",
     async (kind, count) => {
       expect((await expectSmallApp("vite", count, 0, undefined, false, kind)).descriptors).toBe(1);
+    },
+    120_000,
+  );
+
+  // A browser build as it is by default (module preload on): every `import()` calls Vite's
+  // preload helper, the one of a bundled namespace's other locale included. An app's own group
+  // of the modules its entry reaches takes the helper along; the chunks of the descriptors and of
+  // their runtime import nothing of that group back.
+  it.each([
+    ["its own group of the entry's modules", true, false],
+    ["its own group of the entry's modules, and 100 namespaces more", true, true],
+    ["no group of its own", false, false],
+    ["no group of its own, and 100 namespaces more", false, true],
+  ] as const)(
+    "an app with module preload, a bundled namespace and %s builds without an import cycle, and runs",
+    async (_label, initial, named) => {
+      expect((await expectPreloadedApp("vite", { initial, named })).descriptors).toBe(1);
     },
     120_000,
   );
