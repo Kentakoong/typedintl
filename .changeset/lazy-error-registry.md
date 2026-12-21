@@ -21,4 +21,4 @@ Behaviour change: `errorMessages({ part: true })({ ... })` without the registry 
 
 In Next.js, `useErrorClient()` in a Client Component now loads the error namespace's messages itself, as it does in React: a component that only calls it no longer needs `useTranslations(errors)` beside it to show the real messages in the browser.
 
-A non-suspending `useErrorClient()` never causes a hydration mismatch: on the server and while the browser hydrates it renders the generic copy, loaded registry or not, and renders the real message right after hydration; a client a component kept from that render (in an event handler) gives real results afterwards. The correct message in the server-rendered HTML needs `useErrorClient({ suspense: true })`.
+A non-suspending `useErrorClient()` never causes a hydration mismatch: with a registry given as a loader, on the server and while the browser hydrates it renders the generic copy, loaded or not, and renders the real message right after hydration; a client a component kept from that render (in an event handler) gives real results afterwards. The correct message in the server-rendered HTML needs `useErrorClient({ suspense: true })`.

@@ -88,6 +88,8 @@ jobs:
       # (tsconfig.base.json paths), so they do not depend on build output; building first is
       # belt-and-braces.
       - run: pnpm verify:ci
+      # The Version workflow's bench job runs this first; a type error there fails the version PR.
+      - run: pnpm --filter @typedintl/benchmarks typecheck
       # Packs both packages and installs them into throwaway consumers: imports, bundles, the CLI,
       # require() of every subpath, and the published types under bundler and node16 resolution.
       - run: pnpm pack:smoke

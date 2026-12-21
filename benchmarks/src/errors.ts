@@ -10,12 +10,27 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 
 const root = process.argv[2];
-const load = async (sub: string): Promise<Record<string, any>> =>
+// The module is chosen at run time (the built dist of an older release can stand in), so only the
+// members this script calls are typed, and the ones an older release lacks are optional.
+interface Registry {
+  codes: Record<string, unknown>;
+}
+interface Client {
+  from(wire: unknown): unknown;
+}
+interface Errors {
+  p: { string(): unknown };
+  defineErrors(input: unknown): Registry;
+  createErrorClient(registry: Registry, options: unknown): Client;
+  toRegistryJson?: (registry: Registry) => unknown;
+  errorFacts?: (registry: Registry, code: string) => unknown;
+}
+const load = async (sub: string): Promise<Partial<Errors>> =>
   root === undefined
     ? import(`@typedintl/core/${sub}`)
     : import(pathToFileURL(path.join(path.resolve(root), "dist", sub, "index.js")).href);
-const errors = await load("errors");
-let facts = errors;
+const errors = (await load("errors")) as Errors;
+let facts: Partial<Errors> = errors;
 try {
   facts = await load("errors/registry");
 } catch {
@@ -59,15 +74,17 @@ const wire = { code: "room.code_7", status: 407, params: { n: "x" } };
 best("client.from(), 300k calls", 9, () => {
   for (let i = 0; i < 300_000; i += 1) sink += client.from(wire) === undefined ? 0 : 1;
 });
-if (typeof facts.errorFacts === "function") {
+const { errorFacts } = facts;
+if (typeof errorFacts === "function") {
   best("errorFacts(), 1e6 lookups", 9, () => {
     for (let i = 0; i < 1_000_000; i += 1)
-      sink += facts.errorFacts(registry, keys[i % keys.length]!) === undefined ? 0 : 1;
+      sink += errorFacts(registry, keys[i % keys.length]!) === undefined ? 0 : 1;
   });
 }
-if (typeof errors.toRegistryJson === "function") {
+const { toRegistryJson } = errors;
+if (typeof toRegistryJson === "function") {
   best("toRegistryJson(registry), x20", 9, () => {
-    for (let i = 0; i < 20; i += 1) sink += JSON.stringify(errors.toRegistryJson(registry)).length;
+    for (let i = 0; i < 20; i += 1) sink += JSON.stringify(toRegistryJson(registry)).length;
   });
 }
 best("defineErrors + first codes read, x200", 9, () => {

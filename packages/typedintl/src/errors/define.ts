@@ -131,7 +131,7 @@ export function defineErrors<const TRegistry extends RegistryInput>(
   };
   // Each field is built on first read and kept in the closure behind a getter that never changes,
   // so a frozen, sealed or deep-frozen registry reads like any other. Fields are added in key
-  // order, never redefined, which keeps the object in V8's fast mode.
+  // order; the first read of each swaps its getter for a plain value (below) where it can.
   const lazy = (key: string, build: () => unknown): void => {
     let built = false;
     let value: unknown;
