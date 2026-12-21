@@ -188,6 +188,23 @@ async function checkWrite(
 }
 
 /**
+ * Delete a project file, on the terms {@link writeProjectFile} writes one: never through a
+ * symlink, never outside the boundary. A missing file is not an error.
+ *
+ * @param root - Project root.
+ * @param file - Path relative to the root.
+ * @param options - Boundary options.
+ */
+export async function deleteProjectFile(
+  root: string,
+  file: string,
+  options: WriteProjectFileOptions = {},
+): Promise<void> {
+  const target = await checkWrite(root, file, options);
+  await rm(target, { force: true });
+}
+
+/**
  * Check, without writing, that {@link writeProjectFile} would accept `file` (so a command can
  * refuse before writing any of its outputs). In-memory providers accept every path.
  *

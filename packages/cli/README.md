@@ -280,7 +280,7 @@ Only the main language's file is imported by code. The plugins import the other 
 
 ## Error contract code for Go and Python
 
-`gen errors --lang go` writes the registry file next to `--out` plus the problem runtime (`problem.go`, with `New<Code>` constructors and `RenderProblem`); `--lang py` writes one module with both. A service that already has its own error types and problem writer can take the contract data alone:
+`gen errors --lang go` writes the registry file at `--out` (codes, params structs, `Registry` and the `New<Code>` / `Field<Code>` constructors) and the problem runtime next to it (`problem.go`, `problem_strict.go` and `problem_release.go`, with `Problem`, `FieldError`, `WriteProblem` and `RenderProblem`); `--lang py` writes one module with both. A service that already has its own error types and problem writer can take the contract data alone:
 
 ```sh
 typedintl gen errors --lang go --runtime none --code-type Code --package apierr \
@@ -288,7 +288,18 @@ typedintl gen errors --lang go --runtime none --code-type Code --package apierr 
 typedintl gen errors --lang py --runtime none --registry errors.registry.json --out app/contract.py
 ```
 
-`--runtime none` writes one file: the code constants, enums, params structs (`TypedDict`s in Python), `Registry` / `REGISTRY` and the contract name, version, type base and header value (`ContractHeader`, `CONTRACT_HEADER`). There is no runtime file and no constructor, so nothing collides with the package's own `Problem`, `FieldError` or `New*`. `--code-type <Name>` (Go only) types the constants and the `Registry` keys with a type the package already declares, instead of declaring `type Code string`. `contract pull` takes the same choices as `--gen go:<file>,package=apierr,runtime=none,code-type=Code` and `--gen py:<file>,runtime=none`, records them in the lock, and lists only the one file under `generated`.
+`--runtime none` writes one file: the code constants, enums, params structs (`TypedDict`s in Python), `Registry` / `REGISTRY` and the contract name, version, type base and header value (`ContractHeader`, `CONTRACT_HEADER`). There is no runtime file and no constructor, so the package's own `Problem`, `FieldError`, `WriteProblem`, `WriteOptions`, `RenderProblem` and `New<Code>` / `Field<Code>` fit beside it. The Go file declares exactly these package-level names:
+
+| Declared                                                                                                        | Unless                                                      |
+| --------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `Code<Name>` constants, the enum types and their values                                                         |                                                             |
+| `Code`                                                                                                          | `--code-type <Name>`                                        |
+| `<Code>Params` and `<Code><Param>Item` structs                                                                  | `--params none`                                             |
+| `DateTime`, `Date`, `DateOf`, `DurationSeconds`, `Money`, `Bytes`, `Currency`                                   | `--params none`, or that param type mapped with `--go-type` |
+| `Registry`, `Meta`, `ParamSpec`, `Deprecation`, `ContractName`, `ContractVersion`, `TypeBase`, `ContractHeader` |                                                             |
+| unexported `typedintlEncodeEnum`, `typedintlMarshalJSON`, `typedintlIsCurrency`                                 |                                                             |
+
+`--code-type <Name>` (Go only) types the constants and the `Registry` keys with a type the package already declares, instead of declaring `type Code string`. `contract pull` takes the same choices as `--gen go:<file>,package=apierr,runtime=none,code-type=Code` and `--gen py:<file>,runtime=none`, records them in the lock, and lists only the one file under `generated`. A pull deletes the files the previous lock listed that it no longer generates, such as the runtime files after a switch to `runtime=none`, unless they changed since (then it warns), and `contract check` reports a generated runtime file left next to such a target (`contract-generated-stray`).
 
 A Go service with params types of its own goes further. `--params none` leaves out the params structs and the param types (`DateTime`, `Money`, ...), so the package declares its own `AuthEmailTakenParams` and `New<Code>`; `Registry` still describes every param. `--go-type` keeps the params structs and types their fields with the service's own types instead, by registry param type (`datetime`, `date`, `duration_seconds`, `money`, `bytes`, `currency`, `integer`, `number`, `string`, `boolean`):
 
@@ -318,7 +329,7 @@ opts := apierrors.WriteOptions{
 apierrors.WriteProblem(w, r, err, opts) // or RenderProblem(err, requestID, opts)
 ```
 
-Python: `problem_response(error, instance_prefix=..., empty_members=True, content_type=..., members=..., field_members=...)`. Extension members follow the standard ones in name order; a name that is a standard member, or not 3+ ASCII letters, digits and underscores starting with a letter, is dropped, and a hook that fails gives `internal.unexpected` without extensions. Without the options the output is unchanged.
+Python: `problem_response(error, instance_prefix=..., empty_members=True, content_type=..., members=..., field_members=...)`. An empty prefix or content type is the default in every language. Extension members follow the standard ones in name order; a name that is a standard member, or not 3+ ASCII letters, digits and underscores starting with a letter, is dropped. Values must be JSON (`null`, booleans, strings, finite numbers, lists and objects). A hook that fails or returns anything else (`NaN`, a date, a function) turns the response into `internal.unexpected` without extensions, logged once through `onInternal` with the response's request id: a profile that needs a member fails closed, at the cost of a 500 for what would have been a 4xx. On a 5xx the hooks see the whole problem, `detail` and `cause` included, which the body withholds; do not copy them into a member. Flat members are the same bytes in all three languages, and nested objects are sent with their keys in name order; they are equal as JSON, though number spelling (`1.0`) and escapes (`\u2028`) may differ. Without the options the output is unchanged, and so is the Go writer's allocation count.
 
 A code may hold `x-*` vendor fields (`"x-acme": { "legacyCode": 4020 }`). They pass through like `extensions`: they are left out of the contract hash and the `--public` projection, and `contract diff` reports a change to one as a patch. `import-registry --from code-list-v3` puts the code-list fields typedintl has no field for on each code's `x-code-list`, and `--type-base <uri>` sets the registry's `typeBase`.
 

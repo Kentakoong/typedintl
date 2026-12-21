@@ -8,6 +8,7 @@ import { registryHash } from "../contract/registry-hash.js";
 import { importProjectModule, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import {
+  GO_DATA_NAMES,
   isGoIdentifier,
   isGoPackageName,
   parseGoTypes,
@@ -249,6 +250,11 @@ function checkRuntimeOptions(options: GenErrorsOptions): void {
   }
   if (!isGoIdentifier(codeType)) {
     throw new Error(`--code-type "${codeType}" is not a usable Go type name.`);
+  }
+  if (GO_DATA_NAMES.includes(codeType)) {
+    throw new Error(
+      `--code-type "${codeType}" is a name the generated file declares: name the package's own code type.`,
+    );
   }
 }
 

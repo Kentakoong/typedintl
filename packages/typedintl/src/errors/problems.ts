@@ -205,6 +205,7 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
    * Prefix of the problem `instance`, followed by the request id (percent-encoded like
    * `encodeURIComponent`), e.g. `"urn:acme:request:"`. The generated Go (`InstancePrefix`) and
    * Python (`instance_prefix`) runtimes take the same option.
+   * An empty string is the default, as in Go and Python.
    * @default "urn:typedintl:<contract name, percent-encoded>:request:"
    */
   readonly instancePrefix?: string | undefined;
@@ -216,7 +217,8 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
   readonly emptyMembers?: boolean | undefined;
   /**
    * `Content-Type` of problem responses, e.g. `"application/problem+json; charset=utf-8"`. Go:
-   * `ContentType`; Python: `content_type`. @default "application/problem+json"
+   * `ContentType`; Python: `content_type`. An empty string is the default.
+   * @default "application/problem+json"
    */
   readonly contentType?: string | undefined;
   /**
@@ -225,9 +227,13 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
    * `title`, `status`, `instance`, `code`, `params`, `errors`, `requestId`, `retryable`,
    * `retryAfter`, `detail`), or that is not 3+ ASCII letters, digits and underscores starting
    * with a letter (the form RFC 9457 recommends), is never sent, so an extension cannot change
-   * the profile. Values must be JSON values. Called for `internal.unexpected` too (with that
-   * code); a throwing function makes the response `internal.unexpected` without extensions. Go:
-   * `Members`; Python: `members`.
+   * the profile. Values must be JSON values: `null`, booleans, strings, finite numbers, arrays
+   * and plain objects (a property set to `undefined` is left out; nested keys are sent in
+   * code-unit order, as Go sends map keys). Called for `internal.unexpected` too (with that code);
+   * a throwing function or a value that is not JSON (`NaN`, a `Date`, a function, a class
+   * instance) makes the response `internal.unexpected` without extensions, as in Go and Python.
+   * On a 5xx the function sees the whole problem, `detail` and `cause` included, which the body
+   * withholds: do not copy them into a member. Go: `Members`; Python: `members`.
    */
   readonly members?:
     | ((problem: ServerProblem) => Readonly<Record<string, unknown>> | undefined)
@@ -421,26 +427,77 @@ const FIELD_MEMBERS: ReadonlySet<string> = new Set(["field", "code", "params"]);
 /** The form RFC 9457 section 3.2 recommends for extension member names. */
 const MEMBER_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{2,}$/u;
 
-/**
- * `body` (a new object, extended in place) followed by the extension members that do not name a
- * standard one and have a recommended name, in key order. Such names are never integer-like, so
- * they keep this order in the JSON.
- */
-function withMembers<TBody extends object>(
-  body: TBody,
-  members: Readonly<Record<string, unknown>> | undefined,
-  standard: ReadonlySet<string>,
-): TBody {
-  const extensions: Record<string, unknown> = {};
-  if (isObj(members)) {
-    for (const key of Object.keys(members).toSorted()) {
-      if (!standard.has(key) && MEMBER_NAME_RE.test(key)) extensions[key] = members[key];
-    }
-  }
-  return Object.assign(body, extensions);
+/** A failed `members` / `fieldMembers` call: the response is `internal.unexpected`. */
+class MembersError extends Error {
+  override readonly name = "MembersError";
 }
 
-function wireFields(env: Env, fields: readonly ServerFieldProblem[]): WireFieldError[] {
+/** Whether `value` is a plain object (an object literal, or one without a prototype). */
+function isPlainObject(value: object): value is Record<string, unknown> {
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * A JSON copy of an extension member value: `null`, booleans, strings, finite numbers, arrays and
+ * plain objects (keys in code-unit order, `undefined` properties left out). Anything else throws,
+ * as Go's encoder and Python's runtime refuse it.
+ */
+function memberValue(value: unknown, path: string, depth = 0): unknown {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  // Deeper than any JSON a member needs; also stops at a cycle.
+  if (typeof value === "object" && depth < MAX_MEMBER_DEPTH) {
+    if (Array.isArray(value)) {
+      return value.map((item: unknown, index) => memberValue(item, `${path}.${index}`, depth + 1));
+    }
+    if (isPlainObject(value)) {
+      const out: Record<string, unknown> = {};
+      for (const key of Object.keys(value).toSorted()) {
+        const item = value[key];
+        if (item !== undefined) out[key] = memberValue(item, `${path}.${key}`, depth + 1);
+      }
+      return out;
+    }
+  }
+  const shown = typeof value === "number" ? String(value) : typeof value;
+  throw new TypeError(`${path}: ${shown} is not a JSON value`);
+}
+
+const MAX_MEMBER_DEPTH = 64;
+
+/**
+ * The extension members a hook returns that do not name a standard one and have a recommended
+ * name, in key order, as JSON copies. Such names are never integer-like, so they keep this order
+ * in the JSON. A hook that throws or returns a value that is not JSON throws a MembersError.
+ */
+function callMembers<TArg>(
+  hook: ((arg: TArg) => Readonly<Record<string, unknown>> | undefined) | undefined,
+  arg: TArg,
+  standard: ReadonlySet<string>,
+): Record<string, unknown> {
+  const extensions: Record<string, unknown> = {};
+  if (hook === undefined) return extensions;
+  try {
+    const members = hook(arg);
+    if (!isObj(members)) return extensions;
+    for (const key of Object.keys(members).toSorted()) {
+      const value = members[key];
+      if (!standard.has(key) && MEMBER_NAME_RE.test(key) && value !== undefined) {
+        extensions[key] = memberValue(value, key);
+      }
+    }
+  } catch (error) {
+    throw new MembersError("[typedintl] Extension members failed", { cause: error });
+  }
+  return extensions;
+}
+
+function wireFields(
+  env: Env,
+  fields: readonly ServerFieldProblem[],
+  extend: boolean,
+): WireFieldError[] {
   const { emptyMembers, fieldMembers } = env.options;
   return fields.map((field) => {
     const params = encodeParams(codeDef(env, field.code) ?? {}, field.params, env.enums);
@@ -448,7 +505,7 @@ function wireFields(env: Env, fields: readonly ServerFieldProblem[]): WireFieldE
       emptyMembers === true || Object.keys(params).length > 0
         ? { field: field.field, code: field.code, params }
         : { field: field.field, code: field.code };
-    return withMembers(entry, fieldMembers?.(field), FIELD_MEMBERS);
+    return extend ? Object.assign(entry, callMembers(fieldMembers, field, FIELD_MEMBERS)) : entry;
   });
 }
 
@@ -456,13 +513,21 @@ interface Resolved {
   readonly problem: ServerProblem;
   readonly def: CodeDef;
   readonly requestId: string | undefined;
+  /** What `onInternal` gets once the response is built: the cause of a 5xx. */
+  readonly cause?: unknown;
+  /** Whether this is `internal.unexpected` standing in for the error. */
+  readonly internal?: boolean | undefined;
 }
 
 function internalProblem(env: Env, cause: unknown, requestId: string | undefined): Resolved {
-  const id = requestId ?? generateRef("req");
-  notify(env, cause, id);
   const def = codeDef(env, INTERNAL_UNEXPECTED) ?? { status: SERVER_ERROR };
-  return { problem: { code: INTERNAL_UNEXPECTED, params: {}, fields: [] }, def, requestId: id };
+  return {
+    problem: { code: INTERNAL_UNEXPECTED, params: {}, fields: [] },
+    def,
+    requestId: requestId ?? generateRef("req"),
+    cause,
+    internal: true,
+  };
 }
 
 /** Picks the problem to send: valid problems as is, anything else as `internal.unexpected`. */
@@ -503,8 +568,7 @@ function sendable(env: Env, error: unknown, resolved: Resolved): Resolved {
   ) {
     reportUndeclared(env, resolved.problem, requestId);
   }
-  if (isServerError) notify(env, error, requestId ?? "");
-  return { ...resolved, requestId };
+  return isServerError ? { ...resolved, requestId, cause: error } : { ...resolved, requestId };
 }
 
 /**
@@ -559,13 +623,15 @@ function buildDocument(
     ...(requestId === undefined ? {} : { instance: instanceUri(env, requestId) }),
     code: problem.code,
     ...(always || Object.keys(params).length > 0 ? { params } : {}),
-    ...(always || problem.fields.length > 0 ? { errors: wireFields(env, problem.fields) } : {}),
+    ...(always || problem.fields.length > 0
+      ? { errors: wireFields(env, problem.fields, extend) }
+      : {}),
     ...(requestId === undefined ? {} : { requestId }),
     retryable: def.retryable === true,
     ...(retryAfter === undefined ? {} : { retryAfter }),
     ...(detail === undefined ? {} : { detail }),
   };
-  return extend ? withMembers(body, members?.(problem), PROBLEM_MEMBERS) : body;
+  return extend ? Object.assign(body, callMembers(members, problem, PROBLEM_MEMBERS)) : body;
 }
 
 /** Localized text and its language, through a `localize` function or an i18n object. */
@@ -594,15 +660,41 @@ interface Rendered extends ProblemBody {
 }
 
 function baseHeaders(env: Env): Headers {
-  const headers = new Headers({ "Content-Type": env.options.contentType ?? PROBLEM_JSON });
+  const headers = new Headers({ "Content-Type": textOf(env.options.contentType) ?? PROBLEM_JSON });
   if (env.contract !== undefined) headers.set("Typedintl-Contract", env.contract);
   return headers;
 }
 
+/**
+ * The document of a resolved problem, and what `onInternal` gets for it. A failing extension
+ * hook makes it `internal.unexpected` without extensions (logged with the hook's error), and so
+ * does one failing for `internal.unexpected` itself (logged with the original cause), as the
+ * generated Go and Python runtimes do: one call, with the request id the body carries.
+ */
+function resolvedDocument(
+  env: Env,
+  resolved: Resolved,
+  locale: string | undefined,
+): { readonly body: ProblemDocument; readonly language?: string | undefined; cause: unknown } {
+  const { text, language } = localizeProblem(env, resolved, locale);
+  try {
+    return { body: buildDocument(env, resolved, text), language, cause: resolved.cause };
+  } catch (error) {
+    if (!(error instanceof MembersError)) throw error;
+    const internal = resolved.internal === true ? resolved : internalProblem(env, error, undefined);
+    const fallback = { ...internal, requestId: resolved.requestId ?? internal.requestId };
+    const localized = localizeProblem(env, fallback, locale);
+    return {
+      body: buildDocument(env, fallback, localized.text, false),
+      language: localized.language,
+      cause: fallback.cause,
+    };
+  }
+}
+
 function renderProblem(env: Env, error: unknown, context: ProblemContext | undefined): Rendered {
   const resolved = resolveProblem(env, error);
-  const { text, language } = localizeProblem(env, resolved, context?.locale);
-  const body = buildDocument(env, resolved, text);
+  const { body, language, cause } = resolvedDocument(env, resolved, context?.locale);
   if (
     !Number.isInteger(body.status) ||
     body.status < MIN_RESPONSE_STATUS ||
@@ -611,6 +703,7 @@ function renderProblem(env: Env, error: unknown, context: ProblemContext | undef
     throw new RangeError(`[typedintl] Status ${body.status} of ${body.code} cannot be sent`);
   }
   const json = JSON.stringify(body);
+  if (cause !== undefined) notify(env, cause, body.requestId ?? "");
   const headers = baseHeaders(env);
   if (typeof body.retryAfter === "number") headers.set("Retry-After", String(body.retryAfter));
   if (language !== undefined && LANGUAGE_TAG_RE.test(language)) {
@@ -742,8 +835,9 @@ export function createProblems<TRegistry extends ErrorRegistry>(
     typeBase: options.typeBase ?? registry.typeBase ?? "urn:typedintl:",
     validate: options.validateParams ?? true,
     contract: contractValue(registry, options.contractHeader),
+    // An empty prefix or content type is unset, as in Go and Python (Go cannot tell them apart).
     instancePrefix:
-      options.instancePrefix ??
+      textOf(options.instancePrefix) ??
       `urn:typedintl:${encodeURIComponent(registry.name.toWellFormed())}:request:`,
   };
   const isProblem = (error: unknown): error is ProblemError<ServerProblemOf<TRegistry>> =>

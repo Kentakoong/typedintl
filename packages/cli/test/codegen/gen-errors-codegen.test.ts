@@ -257,6 +257,7 @@ describe("typedintl gen errors --lang go|py", () => {
       [...GO_ARGS, "--out", "x.go", "--code-type", "Code"],
       [...none, "--code-type", "code-type"],
       [...none, "--code-type", "func"],
+      [...none, "--code-type", "Meta"],
       [
         "gen",
         "errors",

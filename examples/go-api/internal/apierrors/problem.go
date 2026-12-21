@@ -355,16 +355,22 @@ type member struct {
 var errMembers = errors.New("typedintl: extension members failed")
 
 type wireFieldError struct {
-	Field   string
-	Code    Code
-	Params  json.RawMessage
+	Field  string          `json:"field"`
+	Code   Code            `json:"code"`
+	Params json.RawMessage `json:"params,omitempty"`
+}
+
+// profileFieldError is an errors[] entry under a profile option: params always sent with
+// EmptyMembers, and the extension members.
+type profileFieldError struct {
+	wireFieldError
 	always  bool
 	members []member
 }
 
 // MarshalJSON writes field, code, params (omitted when empty unless EmptyMembers is set) and the
 // extension members.
-func (f wireFieldError) MarshalJSON() ([]byte, error) {
+func (f profileFieldError) MarshalJSON() ([]byte, error) {
 	var body []byte
 	var err error
 	if f.always {
@@ -378,11 +384,7 @@ func (f wireFieldError) MarshalJSON() ([]byte, error) {
 			Params json.RawMessage `json:"params"`
 		}{f.Field, f.Code, params})
 	} else {
-		body, err = marshalJSON(struct {
-			Field  string          `json:"field"`
-			Code   Code            `json:"code"`
-			Params json.RawMessage `json:"params,omitempty"`
-		}{f.Field, f.Code, f.Params})
+		body, err = marshalJSON(f.wireFieldError)
 	}
 	if err != nil {
 		return nil, err
@@ -402,42 +404,70 @@ type problemDocument struct {
 	Retryable  bool             `json:"retryable"`
 	RetryAfter *int64           `json:"retryAfter,omitempty"`
 	Detail     string           `json:"detail,omitempty"`
-	always     bool
-	members    []member
+	// always (EmptyMembers), members and fieldMembers (per Errors entry) are the profile; without
+	// them the document encodes as is, with no per-field encoder.
+	always       bool
+	members      []member
+	fieldMembers [][]member
 }
 
-// alwaysDocument is problemDocument with params, errors and retryAfter always sent.
+// profileDocument is problemDocument under a profile option, with its errors[] entries.
+type profileDocument struct {
+	Type       string              `json:"type"`
+	Title      string              `json:"title"`
+	Status     int                 `json:"status"`
+	Instance   string              `json:"instance,omitempty"`
+	Code       Code                `json:"code"`
+	Params     json.RawMessage     `json:"params,omitempty"`
+	Errors     []profileFieldError `json:"errors,omitempty"`
+	RequestID  string              `json:"requestId,omitempty"`
+	Retryable  bool                `json:"retryable"`
+	RetryAfter *int64              `json:"retryAfter,omitempty"`
+	Detail     string              `json:"detail,omitempty"`
+}
+
+// alwaysDocument is profileDocument with params, errors and retryAfter always sent.
 type alwaysDocument struct {
-	Type       string           `json:"type"`
-	Title      string           `json:"title"`
-	Status     int              `json:"status"`
-	Instance   string           `json:"instance,omitempty"`
-	Code       Code             `json:"code"`
-	Params     json.RawMessage  `json:"params"`
-	Errors     []wireFieldError `json:"errors"`
-	RequestID  string           `json:"requestId,omitempty"`
-	Retryable  bool             `json:"retryable"`
-	RetryAfter *int64           `json:"retryAfter"`
-	Detail     string           `json:"detail,omitempty"`
+	Type       string              `json:"type"`
+	Title      string              `json:"title"`
+	Status     int                 `json:"status"`
+	Instance   string              `json:"instance,omitempty"`
+	Code       Code                `json:"code"`
+	Params     json.RawMessage     `json:"params"`
+	Errors     []profileFieldError `json:"errors"`
+	RequestID  string              `json:"requestId,omitempty"`
+	Retryable  bool                `json:"retryable"`
+	RetryAfter *int64              `json:"retryAfter"`
+	Detail     string              `json:"detail,omitempty"`
 }
 
 func encodeDocument(doc *problemDocument) ([]byte, error) {
+	if !doc.always && doc.members == nil && doc.fieldMembers == nil {
+		return marshalJSON(doc)
+	}
+	fields := make([]profileFieldError, len(doc.Errors))
+	for i, field := range doc.Errors {
+		fields[i] = profileFieldError{wireFieldError: field, always: doc.always}
+		if doc.fieldMembers != nil {
+			fields[i].members = doc.fieldMembers[i]
+		}
+	}
 	var body []byte
 	var err error
 	if doc.always {
 		full := alwaysDocument{
-			doc.Type, doc.Title, doc.Status, doc.Instance, doc.Code, doc.Params, doc.Errors,
+			doc.Type, doc.Title, doc.Status, doc.Instance, doc.Code, doc.Params, fields,
 			doc.RequestID, doc.Retryable, doc.RetryAfter, doc.Detail,
 		}
 		if full.Params == nil {
 			full.Params = json.RawMessage("{}")
 		}
-		if full.Errors == nil {
-			full.Errors = []wireFieldError{}
-		}
 		body, err = marshalJSON(full)
 	} else {
-		body, err = marshalJSON(doc)
+		body, err = marshalJSON(profileDocument{
+			doc.Type, doc.Title, doc.Status, doc.Instance, doc.Code, doc.Params, fields,
+			doc.RequestID, doc.Retryable, doc.RetryAfter, doc.Detail,
+		})
 	}
 	if err != nil {
 		return nil, err
@@ -580,7 +610,7 @@ func buildDocument(err error, requestID string, opts WriteOptions) (*problemDocu
 	if paramsErr != nil {
 		return nil, fmt.Errorf("typedintl: invalid params of %s: %w", p.Code, paramsErr)
 	}
-	fields, fieldsErr := encodeFields(p.Fields, opts)
+	fields, extensions, fieldsErr := encodeFields(p.Fields, opts)
 	if fieldsErr != nil {
 		return nil, fieldsErr
 	}
@@ -598,6 +628,8 @@ func buildDocument(err error, requestID string, opts WriteOptions) (*problemDocu
 		Retryable: meta.Retryable,
 		always:    opts.EmptyMembers,
 		members:   members,
+		// Set with a FieldMembers hook only, so the plain path stays without one.
+		fieldMembers: extensions,
 	}
 	if requestID == "" && meta.Status >= http.StatusInternalServerError {
 		// Every 5xx carries a request id, like internal.unexpected.
@@ -614,23 +646,32 @@ func buildDocument(err error, requestID string, opts WriteOptions) (*problemDocu
 	return doc, nil
 }
 
-func encodeFields(fields []FieldError, opts WriteOptions) ([]wireFieldError, error) {
+// encodeFields encodes the errors[] entries and, with a FieldMembers hook, their extension
+// members (one list per entry).
+func encodeFields(fields []FieldError, opts WriteOptions) ([]wireFieldError, [][]member, error) {
 	out := make([]wireFieldError, 0, len(fields))
+	var extensions [][]member
+	if opts.FieldMembers != nil {
+		extensions = make([][]member, 0, len(fields))
+	}
 	for _, field := range fields {
 		if _, ok := Registry[field.Code]; !ok {
-			return nil, fmt.Errorf("typedintl: field %q has unknown code %q", field.Field, field.Code)
+			return nil, nil, fmt.Errorf("typedintl: field %q has unknown code %q", field.Field, field.Code)
 		}
 		params, err := encodeParams(field.Params)
 		if err != nil {
-			return nil, fmt.Errorf("typedintl: invalid params of %s at %q: %w", field.Code, field.Field, err)
+			return nil, nil, fmt.Errorf("typedintl: invalid params of %s at %q: %w", field.Code, field.Field, err)
 		}
-		members, err := callMembers(opts.FieldMembers, field, fieldMembers)
-		if err != nil {
-			return nil, err
+		out = append(out, wireFieldError{field.Field, field.Code, params})
+		if opts.FieldMembers != nil {
+			members, err := callMembers(opts.FieldMembers, field, fieldMembers)
+			if err != nil {
+				return nil, nil, err
+			}
+			extensions = append(extensions, members)
 		}
-		out = append(out, wireFieldError{field.Field, field.Code, params, opts.EmptyMembers, members})
 	}
-	return out, nil
+	return out, extensions, nil
 }
 
 // internalDocument is internal.unexpected, with its extension members when extend is set and
@@ -648,7 +689,7 @@ func internalDocument(requestID string, opts WriteOptions, extend bool) *problem
 		Retryable: meta.Retryable,
 		always:    opts.EmptyMembers,
 	}
-	if extend {
+	if extend && opts.Members != nil {
 		doc.members, _ = callMembers(opts.Members, &Problem{Code: internalUnexpected}, problemMembers)
 	}
 	setRequestID(doc, requestID, opts.InstancePrefix)
@@ -660,9 +701,11 @@ func setRequestID(doc *problemDocument, requestID, prefix string) {
 		return
 	}
 	if prefix == "" {
-		prefix = "urn:typedintl:" + urnPart(ContractName) + ":request:"
+		// One concatenation, one allocation.
+		doc.Instance = "urn:typedintl:" + urnPart(ContractName) + ":request:" + urnPart(requestID)
+	} else {
+		doc.Instance = prefix + urnPart(requestID)
 	}
-	doc.Instance = prefix + urnPart(requestID)
 	doc.RequestID = requestID
 }
 

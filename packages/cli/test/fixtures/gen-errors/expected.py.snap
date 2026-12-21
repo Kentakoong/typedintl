@@ -376,7 +376,10 @@ class _Profile:
 
 
 def _member_value(value: object, path: str) -> object:
-    """A JSON-native copy of an extension member value (None is null)."""
+    """A JSON-native copy of an extension member value (None is null).
+
+    Keys of a mapping are sorted, as Go sends map keys, so nested members match in every language.
+    """
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, int):
@@ -386,12 +389,9 @@ def _member_value(value: object, path: str) -> object:
             raise ValueError(f"{path}: {value} is not finite")
         return value
     if isinstance(value, Mapping):
-        out: dict[str, object] = {}
-        for key, item in value.items():
-            if not isinstance(key, str):
-                raise TypeError(f"{path}: member names must be strings")
-            out[key] = _member_value(item, f"{path}.{key}")
-        return out
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError(f"{path}: member names must be strings")
+        return {key: _member_value(value[key], f"{path}.{key}") for key in sorted(value)}
     if isinstance(value, (list, tuple)):
         return [_member_value(item, f"{path}.{index}") for index, item in enumerate(value)]
     raise TypeError(f"{path}: {type(value).__name__} is not a JSON value")
@@ -549,7 +549,8 @@ def problem_response(
         request_id = None
     if not isinstance(type_base, str):
         type_base = TYPE_BASE
-    if not isinstance(instance_prefix, str):
+    # An empty prefix or content type is unset, as in Go and TypeScript.
+    if not isinstance(instance_prefix, str) or not instance_prefix:
         instance_prefix = None
     profile = _Profile(type_base, instance_prefix, empty_members is True, members, field_members)
     cause: BaseException | None = None

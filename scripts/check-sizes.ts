@@ -758,7 +758,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~340 B: the wire profile options of `createProblems` (instance prefix, always-present
     // members, content type, extension members), `contractHeader`, and per-code `x-code-list`
     // fields. Measured 20861 B + 1%.
-    maxGzipBytes: 21070,
+    // +~345 B: extension member values checked and copied as JSON (sorted nested keys), an empty
+    // prefix or content type read as unset, and onInternal called once per response. Measured
+    // 21205 B + 1%.
+    maxGzipBytes: 21417,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -824,7 +827,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~50 B: the registry built on first read and the first-use check (see the contract budget). Measured 5708 B.
     // +~315 B: the wire profile options (instance prefix, always-present members, content type,
     // extension members that never override a standard one). Measured 6047 B + 1%.
-    maxGzipBytes: 6108,
+    // +~350 B: extension member values checked and copied as JSON, an empty prefix or content
+    // type read as unset, and onInternal called once per response. Measured 6395 B + 1%.
+    maxGzipBytes: 6459,
   },
   {
     // What an app's registry module and the code that reads it synchronously load: the registry

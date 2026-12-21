@@ -1785,6 +1785,14 @@ async function runContractPull(
   ctx.io.stdout(
     `Pulled ${name}@${version} (${result.codes} ${result.codes === 1 ? "code" : "codes"}) from ${source}${converted} -> ${result.written.join(", ")}`,
   );
+  if (result.removed !== undefined && result.removed.length > 0) {
+    ctx.io.stdout(`Removed ${result.removed.join(", ")} (no longer generated)`);
+  }
+  if (result.leftover !== undefined && result.leftover.length > 0) {
+    ctx.io.stderr(
+      `${ERROR_PREFIX} No longer generated, but changed since: ${result.leftover.map((file) => shown(file)).join(", ")}. Delete them if nothing else needs them.`,
+    );
+  }
   return 0;
 }
 

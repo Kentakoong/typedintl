@@ -856,6 +856,34 @@ describe("contract pull --gen go: / py:", () => {
     expect(await run("contract", "check")).toBe(0);
   });
 
+  it("a switch to runtime=none removes the runtime files, and check flags any left", async () => {
+    const { sources, run, stdout, stderr } = memory();
+    const go = "internal/apierr/contract_gen.go";
+    const from = ["contract", "pull", "--from", "upstream/errors.registry.json"] as const;
+    expect(await run(...from, "--gen", `go:${go},package=apierr`)).toBe(0);
+    const runtime = ["problem.go", "problem_strict.go", "problem_release.go"].map(
+      (name) => `internal/apierr/${name}`,
+    );
+    const original = await read(sources, runtime[0] ?? "");
+    // A changed runtime file is its owner's: it stays, with a warning.
+    await sources.writeFile(runtime[2] ?? "", `${original}// kept\n`);
+    stdout.length = 0;
+    expect(await run(...from, "--gen", `go:${go},package=apierr,runtime=none`)).toBe(0);
+    expect(stdout.at(-1)).toBe(`Removed ${runtime[0]}, ${runtime[1]} (no longer generated)`);
+    expect(stderr.join("\n")).toContain(`No longer generated, but changed since: ${runtime[2]}`);
+    await expect(sources.readFile(runtime[0] ?? "")).rejects.toThrow(/not found/u);
+    expect(await read(sources, runtime[2] ?? "")).toContain("// kept");
+    // The package would not compile with it: check says so.
+    stdout.length = 0;
+    expect(await run("contract", "check")).toBe(1);
+    expect(stdout.join("\n")).toContain(`[contract-generated-stray] ${runtime[2]}`);
+    await sources.deleteFile?.(runtime[2] ?? "");
+    expect(await run("contract", "check")).toBe(0);
+    // A file of the service's own next to it is not the contract's business.
+    await sources.writeFile(runtime[0] ?? "", "package apierr\n");
+    expect(await run("contract", "check")).toBe(0);
+  });
+
   it("records params=none and go-type in the lock, and regenerates the same way", async () => {
     const { sources, run, stderr } = memory();
     const lean = "internal/apierr/contract_gen.go";

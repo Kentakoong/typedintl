@@ -157,6 +157,117 @@ describe("createProblems wire profile options", () => {
   });
 });
 
+describe("createProblems extension member parity with Go and Python", () => {
+  const outage = defineErrors({
+    name: "outage-api",
+    version: "1.0.0",
+    domains: ["billing", "auth"],
+    codes: {
+      "billing.down": { status: 503, retryable: true },
+      "auth.taken": { status: 409, params: { email: { type: "string" } } },
+    },
+  } as const);
+
+  it("calls onInternal once, with the request id the response carries, when a hook throws", () => {
+    let ids = 0;
+    const calls: [unknown, string][] = [];
+    const problems = createProblems(outage, {
+      requestId: () => `r${(ids += 1)}`,
+      onInternal: (error, id) => {
+        calls.push([error, id]);
+      },
+      members: () => {
+        throw new Error("hook failed");
+      },
+    });
+    const cases: [unknown, string][] = [
+      [problems.problem("billing.down"), "hook failed"],
+      [problems.problem("auth.taken", { email: "a@example.com" }), "hook failed"],
+      // internal.unexpected's own hook failing keeps the original cause.
+      [new Error("boom"), "boom"],
+    ];
+    for (const [error, logged] of cases) {
+      calls.length = 0;
+      const { body } = problems.toBody(error);
+      expect(body).toMatchObject({ code: "internal.unexpected", status: 500 });
+      expect(calls).toHaveLength(1);
+      const [[cause, id] = [undefined, ""]] = calls;
+      expect(id).toBe(body.requestId);
+      expect(body.instance).toBe(`urn:typedintl:outage-api:request:${id}`);
+      const message = cause instanceof Error ? (cause.cause ?? cause) : cause;
+      expect(message instanceof Error ? message.message : "").toBe(logged);
+    }
+  });
+
+  it("calls onInternal once for a 5xx whose hook succeeds", () => {
+    const onInternal = vi.fn<(error: unknown, requestId: string) => void>();
+    const problems = createProblems(outage, {
+      requestId: () => "req_1",
+      onInternal,
+      members: () => ({ legacyCode: 5030 }),
+    });
+    const { body } = problems.toBody(problems.problem("billing.down"));
+    expect(body).toMatchObject({ code: "billing.down", legacyCode: 5030 });
+    expect(onInternal).toHaveBeenCalledOnce();
+  });
+
+  it("treats an empty instance prefix and content type as unset", () => {
+    const problems = createProblems(outage, {
+      requestId: () => "req_1",
+      instancePrefix: "",
+      contentType: "",
+    });
+    const response = problems.toResponse(problems.problem("auth.taken", { email: "a@b.io" }));
+    expect(response.headers.get("content-type")).toBe("application/problem+json");
+    expect(problems.toBody(problems.problem("auth.taken", { email: "a@b.io" })).body.instance).toBe(
+      "urn:typedintl:outage-api:request:req_1",
+    );
+  });
+
+  it("refuses member values that are not JSON, as Go and Python do", () => {
+    const bad: unknown[] = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      new Date(0),
+      () => 1,
+      10n,
+      Symbol("s"),
+      new Map(),
+      { toJSON: () => ({ type: "evil", status: 200 }) },
+      [undefined],
+    ];
+    const cyclic: Record<string, unknown> = {};
+    cyclic["self"] = cyclic;
+    for (const value of [...bad, cyclic]) {
+      const problems = createProblems(outage, { members: () => ({ legacyCode: value }) });
+      const { status, body } = problems.toBody(problems.problem("auth.taken", { email: "a@b.io" }));
+      expect(status).toBe(500);
+      expect(body).toMatchObject({ code: "internal.unexpected" });
+      expect(body).not.toHaveProperty("legacyCode");
+    }
+    // A member named toJSON is data, never a serializer of the document.
+    const named = createProblems(outage, { members: () => ({ toJSON: 1 }) });
+    const { body: namedBody } = named.toBody(named.problem("auth.taken", { email: "a@b.io" }));
+    expect(JSON.parse(JSON.stringify(namedBody))).toMatchObject({
+      code: "auth.taken",
+      status: 409,
+      toJSON: 1,
+    });
+  });
+
+  it("sends nested member keys in name order and leaves out undefined properties", () => {
+    const problems = createProblems(outage, {
+      members: () => ({
+        legacy: { zeta: 1, alpha: [true, null, { b: "x", a: 2.5 }], gone: undefined },
+      }),
+    });
+    const { body } = problems.toBody(problems.problem("auth.taken", { email: "a@b.io" }));
+    expect(JSON.stringify(body)).toContain(
+      '"legacy":{"alpha":[true,null,{"a":2.5,"b":"x"}],"zeta":1}}',
+    );
+  });
+});
+
 describe("contractHeader", () => {
   it("is the Typedintl-Contract value createProblems sends", () => {
     expect(contractHeader(apiErrors)).toBe("example-api@1.0.0");

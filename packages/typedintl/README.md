@@ -564,7 +564,7 @@ export const problems = createProblems(apiErrors, {
 });
 ```
 
-Extension members follow the standard ones in name order. A name that is a standard member (`type`, `code`, `params`...) or not 3 or more ASCII letters, digits and underscores starting with a letter is never sent, so an extension cannot change the profile, and a hook that throws gives `internal.unexpected` without extensions. Without these options the output is the same as before. `contractHeader(registry)` is the `Typedintl-Contract` header value (`name@version`) for a server that writes responses itself.
+Extension members follow the standard ones in name order. A name that is a standard member (`type`, `code`, `params`...) or not 3 or more ASCII letters, digits and underscores starting with a letter is never sent, so an extension cannot change the profile. Values must be JSON: `null`, booleans, strings, finite numbers, arrays and plain objects (a property set to `undefined` is left out). A hook that throws or returns anything else (`NaN`, a `Date`, a function) gives `internal.unexpected` without extensions, and `onInternal` hears of it once. On a 5xx the hooks see the whole problem, `detail` and `cause` included, which the body withholds. An empty `instancePrefix` or `contentType` is the default. Without these options the output is the same as before. `contractHeader(registry)` is the `Typedintl-Contract` header value (`name@version`) for a server that writes responses itself.
 
 ## Testing
 

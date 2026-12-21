@@ -76,9 +76,9 @@ const (
 func (v LengthUnit) MarshalJSON() ([]byte, error) {
 	switch v {
 	case LengthUnitCharacters, LengthUnitItems:
-		return encodeEnum("length_unit", string(v), true)
+		return typedintlEncodeEnum("length_unit", string(v), true)
 	default:
-		return encodeEnum("length_unit", string(v), false)
+		return typedintlEncodeEnum("length_unit", string(v), false)
 	}
 }
 
@@ -96,9 +96,9 @@ const (
 func (v PlanTier) MarshalJSON() ([]byte, error) {
 	switch v {
 	case PlanTierEnterprise, PlanTierFree, PlanTierPro:
-		return encodeEnum("plan_tier", string(v), true)
+		return typedintlEncodeEnum("plan_tier", string(v), true)
 	default:
-		return encodeEnum("plan_tier", string(v), false)
+		return typedintlEncodeEnum("plan_tier", string(v), false)
 	}
 }
 
@@ -408,7 +408,7 @@ type Money struct {
 // MarshalJSON writes {"amountMinor", "currency"}; a currency that is not three upper-case
 // letters is an error.
 func (m Money) MarshalJSON() ([]byte, error) {
-	if !isCurrency(m.Currency) {
+	if !typedintlIsCurrency(m.Currency) {
 		return nil, fmt.Errorf("currency %q is not an ISO 4217 code", m.Currency)
 	}
 	type wire Money
@@ -431,13 +431,13 @@ type Currency string
 
 // MarshalJSON writes the code; anything but three upper-case letters is an error.
 func (c Currency) MarshalJSON() ([]byte, error) {
-	if !isCurrency(string(c)) {
+	if !typedintlIsCurrency(string(c)) {
 		return nil, fmt.Errorf("currency %q is not an ISO 4217 code", string(c))
 	}
 	return json.Marshal(string(c))
 }
 
-func isCurrency(s string) bool {
+func typedintlIsCurrency(s string) bool {
 	if len(s) != 3 {
 		return false
 	}
@@ -449,17 +449,17 @@ func isCurrency(s string) bool {
 	return true
 }
 
-// encodeEnum is the MarshalJSON of the generated enum types: a value that is not one of the enum's
+// typedintlEncodeEnum is the MarshalJSON of the generated enum types: a value that is not one of the enum's
 // is refused before it ships.
-func encodeEnum(enum string, value string, known bool) ([]byte, error) {
+func typedintlEncodeEnum(enum string, value string, known bool) ([]byte, error) {
 	if !known {
 		return nil, fmt.Errorf("%q is not a value of the %s enum", value, enum)
 	}
-	return marshalJSON(value)
+	return typedintlMarshalJSON(value)
 }
 
-// marshalJSON encodes v as JSON without escaping <, > and & (as JSON.stringify does).
-func marshalJSON(v any) ([]byte, error) {
+// typedintlMarshalJSON encodes v as JSON without escaping <, > and & (as JSON.stringify does).
+func typedintlMarshalJSON(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

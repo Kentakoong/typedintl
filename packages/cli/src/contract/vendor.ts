@@ -1,7 +1,13 @@
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
-import { isGoIdentifier, isGoPackageName, parseGoTypes } from "../codegen/go/generate.js";
+import {
+  GENERATED_HEADER,
+  GO_RUNTIME_FILES,
+  isGoIdentifier,
+  isGoPackageName,
+  parseGoTypes,
+} from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
@@ -419,6 +425,13 @@ export interface PullResult {
   readonly codes: number;
   /** Every file written. */
   readonly written: readonly string[];
+  /**
+   * Files the previous lock listed that this pull no longer generates (a target dropped, moved
+   * or switched to `runtime=none`), deleted as they were unchanged.
+   */
+  readonly removed?: readonly string[] | undefined;
+  /** Such files left in place: changed since they were generated, or not deletable here. */
+  readonly leftover?: readonly string[] | undefined;
 }
 
 function resolveFrom(
@@ -775,8 +788,41 @@ export async function pullContract(
     ),
   };
   await sources.writeFile(lockFile, `${JSON.stringify(lock, null, 2)}\n`);
+  const { removed, leftover } = await removeStale(sources, previous, outputs);
   const codes = codeCount(loaded.raw);
-  return { issues, lock, codes, written: [out, ...kept, ...Object.keys(generated), lockFile] };
+  const files = [out, ...kept, ...Object.keys(generated), lockFile];
+  return { issues, lock, codes, written: files, removed, leftover };
+}
+
+/**
+ * Delete the files the previous lock listed that are no longer generated, when they still hold
+ * what was generated (their hash in that lock); a changed one is left for its owner.
+ */
+async function removeStale(
+  sources: SourceProvider,
+  previous: ContractLock | undefined,
+  outputs: ReadonlyMap<string, string>,
+): Promise<{ readonly removed: string[]; readonly leftover: string[] }> {
+  const stale = Object.entries(previous?.generated ?? {}).filter(([file]) => !outputs.has(file));
+  const contents = await Promise.all(
+    stale.map(([file]) => readOptional(sources, file, "Generated file")),
+  );
+  const removed: string[] = [];
+  const leftover: string[] = [];
+  for (const [index, [file, hash]] of stale.entries()) {
+    const content = contents[index];
+    if (content === undefined) continue;
+    if (fileHash(content) !== hash || sources.deleteFile === undefined) {
+      leftover.push(file);
+      continue;
+    }
+    // oxlint-disable-next-line no-await-in-loop -- Few files, each checked before it goes.
+    await checkProjectOutput(sources, file);
+    // oxlint-disable-next-line no-await-in-loop -- Few files, deleted in order.
+    await sources.deleteFile(file);
+    removed.push(file);
+  }
+  return { removed, leftover };
 }
 
 /** SHA-256 of the source file, line endings normalized; `undefined` for a registry module. */
@@ -855,6 +901,7 @@ export type ContractRule =
   | "contract-generated-missing"
   | "contract-generated-stale"
   | "contract-generated-modified"
+  | "contract-generated-stray"
   | "contract-drift";
 
 /** One `typedintl contract check` finding. */
@@ -947,6 +994,35 @@ async function checkGenerated(
       message: `${lockFile} lists ${file}, which no target in it generates. Run "typedintl contract pull".`,
     });
   }
+  for (const file of await strayRuntimeFiles(sources, lock.targets, expected)) {
+    report({
+      rule: "contract-generated-stray",
+      file,
+      message: `${file} is a generated Go runtime file that no target generates any more (the package will not compile with it). Delete it, or run "typedintl contract pull".`,
+    });
+  }
+}
+
+/**
+ * Go runtime files (`problem.go`, ...) next to a Go target that does not generate them, as a
+ * switch to `runtime=none` leaves them: they still carry the generated header.
+ */
+async function strayRuntimeFiles(
+  sources: SourceProvider,
+  targets: readonly LockTarget[],
+  expected: ReadonlyMap<string, string>,
+): Promise<string[]> {
+  const candidates = targets
+    .filter((target) => target.lang === "go")
+    .flatMap((target) => {
+      const dir = target.out.slice(0, target.out.lastIndexOf("/") + 1);
+      return GO_RUNTIME_FILES.map((name) => `${dir}${name}`);
+    })
+    .filter((file, index, all) => !expected.has(file) && all.indexOf(file) === index);
+  const contents = await Promise.all(
+    candidates.map((file) => readOptional(sources, file, "Generated file")),
+  );
+  return candidates.filter((_, index) => contents[index]?.startsWith(GENERATED_HEADER) === true);
 }
 
 /**

@@ -591,6 +591,42 @@ func main() {
 }
 `;
 
+/**
+ * Allocations of RenderProblem without profile options, pinned at what the writer took before
+ * the options existed: setting none must cost nothing. testing.AllocsPerRun, so no timing.
+ */
+const GO_ALLOCS_TEST = `package apierrors
+
+import (
+	"errors"
+	"testing"
+)
+
+func TestRenderAllocations(t *testing.T) {
+	fields := NewValidationFailed().WithFields(
+		FieldValidationMinLength("name", ValidationMinLengthParams{Min: 3}),
+		FieldValidationMinLength("email", ValidationMinLengthParams{Min: 5}),
+		FieldAuthEmailTaken("email", AuthEmailTakenParams{Email: "a@example.com"}),
+	)
+	cases := []struct {
+		name string
+		err  error
+		max  float64
+	}{
+		{"3 field errors", fields, 60},
+		{"simple", NewAuthEmailTaken(AuthEmailTakenParams{Email: "a@example.com"}), 29},
+		{"unknown error", errors.New("boom"), 15},
+	}
+	for _, c := range cases {
+		allocs := testing.AllocsPerRun(200, func() { RenderProblem(c.err, "req_fixed", WriteOptions{}) })
+		t.Logf("%s: %.0f allocs", c.name, allocs)
+		if allocs > c.max {
+			t.Errorf("%s: %.0f allocs, more than %.0f", c.name, allocs, c.max)
+		}
+	}
+}
+`;
+
 const obj = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
 
 /** Member order of a document and of each errors[] entry (params keep their own order). */
@@ -1071,6 +1107,18 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
         legacyCode: 1001,
       },
     });
+  }, 180_000);
+
+  it("RenderProblem without options allocates no more than before the options", async () => {
+    const dir = await goModule(FIXTURE, "package main\n\nfunc main() {}\n");
+    writeFileSync(join(dir, "apierrors/alloc_test.go"), GO_ALLOCS_TEST);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    const out = run(
+      "go",
+      ["test", "-count=1", "-run", "TestRenderAllocations", "-v", "./apierrors"],
+      dir,
+    );
+    expect(out).toMatch(/3 field errors: \d+ allocs/u);
   }, 180_000);
 
   it("--params none compiles in a package with its own New<Code> and params types", async () => {
