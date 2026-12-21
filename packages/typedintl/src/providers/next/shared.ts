@@ -481,8 +481,13 @@ export function createErrorClients(
 ): object {
   if (binding === undefined) return {};
   return {
-    getErrorClient: async (options?: { readonly locale?: string | undefined }) =>
-      binding.create(await intlFor(options?.locale)),
+    getErrorClient: async (options?: { readonly locale?: string | undefined }) => {
+      const client = binding.create(await intlFor(options?.locale));
+      // A registry given as a loader is awaited, so the server renders its real messages.
+      const preload: unknown = isObj(client) ? Reflect.get(client, "preload") : undefined;
+      if (isFn(preload)) await Reflect.apply(preload, client, []);
+      return client;
+    },
     useErrorClient: () => useErrorClient(binding),
   };
 }

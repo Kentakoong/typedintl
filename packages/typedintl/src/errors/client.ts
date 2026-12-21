@@ -18,11 +18,14 @@ import type {
   CreateErrorClientOptions,
   ErrorBinding,
   ErrorClient,
+  ErrorClientIssue,
   ErrorClientIntl,
   ErrorNamespace,
   ErrorNamespaces,
   FormErrorPayload,
   Presentation,
+  RegistryLoader,
+  RegistrySourceOf,
   ResponseLike,
   ToFormErrorsOptions,
 } from "./client-types.js";
@@ -643,39 +646,95 @@ function namespaceNames(
   return list.map((named) => namespaceName(intl, named));
 }
 
-/**
- * Create the client-side error decoder and renderer for a registry. `parse()` turns responses and
- * thrown errors into `known | degraded | unknown` problems with params checked by their declared
- * types; `message()` / `present()` render through the catalog (checked once with `errorMessages`),
- * so call sites need no per-code switch.
- *
- * @param registry - Registry from `defineErrors`.
- * @param options - `intl` plus optional adapters, namespace(s), time zone, support ids, `onIssue`
- *   and `context` (required when the registry declares context params).
- * @returns The error client.
- * @example
- * ```ts
- * const errors = createErrorClient(apiErrors, { intl });
- * const problem = await errors.parse(response);
- * toast(errors.present(problem).message);
- * ```
- */
-export function createErrorClient<
-  TRegistry extends ErrorRegistry,
-  TIntl extends ErrorClientIntl,
-  const TNamespace extends ErrorNamespaces = "errors",
->(
-  registry: TRegistry,
-  options: CreateErrorClientOptions<TRegistry> & {
-    readonly namespace?: TNamespace | undefined;
-    // The typed catalog's `errors` section is checked; messages read from other namespaces are
-    // checked where the namespaces are bound (`defineI18n({ errors })`) and by `typedintl check`.
-    readonly intl: TIntl &
-      ([TNamespace] extends ["errors"] ? CatalogHasErrorMessages<TIntl, TRegistry> : unknown);
+/** Where a client reads its registry from: the value it was given, or what a loader resolved to. */
+interface RegistrySource {
+  /** The registry; an empty one until a loader's registry arrives (reading starts the load). */
+  readonly get: () => ErrorRegistry;
+  /** The registry as it is now, without starting a load. */
+  readonly peek: () => ErrorRegistry;
+  readonly ready: () => boolean;
+  /** Loads the registry (once); never rejects. */
+  readonly load: () => Promise<void>;
+  /** Calls `listener` once the registry is loaded. */
+  readonly subscribe: (listener: () => void) => () => void;
+}
+
+const NO_UNSUBSCRIBE = (): void => undefined;
+
+const LOADED = /* @__PURE__ */ Promise.resolve();
+
+const isRegistry = (value: unknown): value is ErrorRegistry =>
+  isObj(value) && typeof value["name"] === "string" && isObj(value["codes"]);
+
+/** Stands in for the registry of a loader that has not resolved: every code is unknown. */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The client reads only these fields.
+const EMPTY_REGISTRY = { name: "", version: "", enums: {}, codes: {} } as unknown as ErrorRegistry;
+
+const isLoader = (registry: ErrorRegistry | RegistryLoader): registry is RegistryLoader =>
+  typeof registry === "function";
+
+function registrySource(
+  registry: ErrorRegistry | RegistryLoader,
+  onIssue: ((issue: ErrorClientIssue) => void) | undefined,
+): RegistrySource {
+  const report = guarded(onIssue);
+  // A loader gives a registry, or a module with a registry export.
+  const fetchRegistry = async (loader: RegistryLoader): Promise<void> => {
+    const module = await loader();
+    loaded = [module, ...(isObj(module) ? Object.values(module) : [])].find(
+      (value): value is ErrorRegistry => isRegistry(value),
+    );
+    if (loaded === undefined) throw new TypeError("The loaded module has no error registry.");
+    for (const listener of listeners) guarded(listener)();
+    // Later subscriptions are refused (the registry is loaded): nothing more to call.
+    listeners.clear();
+  };
+  let loaded = isLoader(registry) ? undefined : registry;
+  const listeners = new Set<() => void>();
+  let pending: Promise<void> | undefined;
+  let tried = false;
+  const load = (): Promise<void> => {
+    tried = true;
+    if (isLoader(registry)) {
+      pending ??= fetchRegistry(registry).catch((error: unknown) => {
+        // The next `preload()` or `parse()` tries again; synchronous calls do not (they would
+        // retry a failing import on every render).
+        pending = undefined;
+        report({ kind: "registry-load-failed", error });
+      });
+    }
+    return pending ?? LOADED;
+  };
+  return {
+    get: () => {
+      if (!tried) void load();
+      return loaded ?? EMPTY_REGISTRY;
+    },
+    peek: () => loaded ?? EMPTY_REGISTRY,
+    ready: () => loaded !== undefined,
+    load,
+    subscribe: (listener) => {
+      if (loaded !== undefined) return NO_UNSUBSCRIBE;
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+function buildClient(
+  source: RegistrySource,
+  options: CreateErrorClientOptions<ErrorRegistry> & {
+    readonly namespace?: ErrorNamespaces | undefined;
+    readonly intl: ErrorClientIntl;
   },
-): ErrorClient<TRegistry> {
+): ErrorClient<ErrorRegistry> {
+  const report = guarded(options.onIssue);
   const env: Env = {
-    registry,
+    get registry() {
+      return source.get();
+    },
     intl: options.intl,
     namespaces: namespaceNames(options.intl, options.namespace),
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
@@ -685,18 +744,29 @@ export function createErrorClient<
     }),
     formatters: options.formatters,
     // User callbacks never break decoding (a throwing `supportId` falls back to the default).
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erase the registry generic for the untyped internals.
-    supportId: guarded(options.supportId as Env["supportId"] | undefined),
-    report: guarded(options.onIssue),
+    supportId: guarded(options.supportId),
+    // Until a loader's registry arrives every code is unknown: that is not worth a report.
+    report: (issue) => {
+      if (source.ready()) report(issue);
+    },
     readContext: guarded(() => {
-      const { context } = options;
+      const context: unknown = options.context;
       return isFn(context) ? context() : context;
     }),
   };
+  const decode = (input: unknown): Promise<AnyProblem> =>
+    isResponse(input) ? parseResponse(env, input) : Promise.resolve(fromValue(env, input));
   const client = {
-    registry,
+    get registry() {
+      return source.get();
+    },
+    get ready() {
+      return source.ready();
+    },
+    preload: source.load,
+    subscribe: source.subscribe,
     parse: (input: unknown): Promise<AnyProblem> =>
-      isResponse(input) ? parseResponse(env, input) : Promise.resolve(fromValue(env, input)),
+      source.ready() ? decode(input) : source.load().then(() => decode(input)),
     from: (input: unknown) => fromValue(env, input),
     is: (problem: unknown, code: string) =>
       isDecodedProblem(problem) && problem.kind === "known" && problem.code === code,
@@ -706,22 +776,77 @@ export function createErrorClient<
       toFormErrors(env, fromValue(env, problem), formOptions),
     async throwIfProblem<TResponse extends ResponseLike>(response: TResponse): Promise<TResponse> {
       if (response.ok) return response;
+      await source.load();
       throw new ProblemError(
         isResponse(response) ? await parseResponse(env, response) : fromValue(env, response),
       );
     },
     t: createTranslator(env),
   };
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The erased implementation has the runtime shape of ErrorClient<TRegistry>.
-  return client as unknown as ErrorClient<TRegistry>;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The erased implementation has the runtime shape of ErrorClient.
+  return client as unknown as ErrorClient<ErrorRegistry>;
+}
+
+/**
+ * Create the client-side error decoder and renderer for a registry. `parse()` turns responses and
+ * thrown errors into `known | degraded | unknown` problems with params checked by their declared
+ * types; `message()` / `present()` render through the catalog (checked once with `errorMessages`),
+ * so call sites need no per-code switch.
+ *
+ * Pass the registry as a loader (`() => import("./api-errors")`) to keep it out of the app's
+ * first load: the module is fetched on the first `parse()` (or `preload()`), `parse()` waits for
+ * it, and the types come from the module. See {@link ErrorClient.preload} for what the
+ * synchronous methods return before it arrives.
+ *
+ * @param registry - Registry from `defineErrors`, or a loader of it (or of a module with one
+ *   registry export).
+ * @param options - `intl` plus optional adapters, namespace(s), time zone, support ids, `onIssue`
+ *   and `context` (required when the registry declares context params).
+ * @returns The error client.
+ * @example
+ * ```ts
+ * const errors = createErrorClient(apiErrors, { intl });
+ * const problem = await errors.parse(response);
+ * toast(errors.present(problem).message);
+ * ```
+ * @example
+ * ```ts
+ * // The registry is fetched when the first error arrives, not at startup.
+ * const errors = createErrorClient(() => import("./api-errors"), { intl });
+ * ```
+ */
+export function createErrorClient<
+  TSource extends ErrorRegistry | RegistryLoader,
+  TIntl extends ErrorClientIntl,
+  const TNamespace extends ErrorNamespaces = "errors",
+>(
+  registry: TSource,
+  options: CreateErrorClientOptions<RegistrySourceOf<TSource>> & {
+    readonly namespace?: TNamespace | undefined;
+    // The typed catalog's `errors` section is checked; messages read from other namespaces are
+    // checked where the namespaces are bound (`defineI18n({ errors })`) and by `typedintl check`.
+    readonly intl: TIntl &
+      ([TNamespace] extends ["errors"]
+        ? CatalogHasErrorMessages<TIntl, RegistrySourceOf<TSource>>
+        : unknown);
+  },
+): ErrorClient<RegistrySourceOf<TSource>>;
+export function createErrorClient(
+  registry: ErrorRegistry | RegistryLoader,
+  options: Parameters<typeof buildClient>[1],
+): ErrorClient<ErrorRegistry> {
+  return buildClient(registrySource(registry, options.onIssue), options);
 }
 
 /**
  * Bind a registry to error-client options for `defineI18n({ errors })`, which then checks the
  * default catalog's errors section against the registry and exposes `i18n.errors` (and
- * `i18n.forLocale(locale).errors`) as clients bound to the instance.
+ * `i18n.forLocale(locale).errors`) as clients bound to the instance. A loader
+ * (`() => import("./api-errors")`) binds a registry fetched on first use, loaded once for every
+ * client of the binding.
  *
- * @param registry - Registry from `defineErrors`.
+ * @param registry - Registry from `defineErrors`, or a loader of it (or of a module with one
+ *   registry export).
  * @param options - Error-client options (adapters, namespace, time zone, support ids, `onIssue`,
  *   `context`); required when the registry declares context params.
  * @returns The binding.
@@ -732,29 +857,33 @@ export function createErrorClient<
  * ```
  */
 export function bindErrors<
-  TRegistry extends ErrorRegistry,
+  TSource extends ErrorRegistry | RegistryLoader,
   const TNamespace extends ErrorNamespaces = "errors",
 >(
-  registry: TRegistry,
-  ...[options]: HasContext<TRegistry> extends true
+  registry: TSource,
+  ...[options]: HasContext<RegistrySourceOf<TSource>> extends true
     ? [
-        options: CreateErrorClientOptions<TRegistry> & {
+        options: CreateErrorClientOptions<RegistrySourceOf<TSource>> & {
           readonly namespace?: TNamespace | undefined;
         },
       ]
     : [
-        options?: CreateErrorClientOptions<TRegistry> & {
+        options?: CreateErrorClientOptions<RegistrySourceOf<TSource>> & {
           readonly namespace?: TNamespace | undefined;
         },
       ]
-): ErrorBinding<TRegistry, TNamespace> {
+): ErrorBinding<RegistrySourceOf<TSource>, TNamespace>;
+export function bindErrors(
+  registry: ErrorRegistry | RegistryLoader,
+  options?: Omit<Parameters<typeof buildClient>[1], "intl">,
+): ErrorBinding<ErrorRegistry, ErrorNamespaces> {
+  const source = registrySource(registry, options?.onIssue);
   return {
-    registry,
+    // Reading the binding (`defineI18n` and `createReactI18n` do) never starts the load.
+    get registry() {
+      return source.peek();
+    },
     namespace: options?.namespace,
-    create: (intl) =>
-      createErrorClient<TRegistry, ErrorClientIntl, ErrorNamespaces>(registry, {
-        ...options,
-        intl,
-      }),
+    create: (intl) => buildClient(source, { ...options, intl }),
   };
 }

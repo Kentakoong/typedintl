@@ -148,7 +148,12 @@ export type ErrorClientIssue =
    * The `context` option did not give a context param of the registry (missing, of the wrong
    * type, or the function threw). A message that uses one renders its title or generic copy.
    */
-  | { readonly kind: "invalid-context"; readonly invalid: readonly string[] };
+  | { readonly kind: "invalid-context"; readonly invalid: readonly string[] }
+  /**
+   * A registry given as a loader failed to load (the import rejected, or the module has no
+   * registry export). Problems decode as `unknown` until a later call loads it.
+   */
+  | { readonly kind: "registry-load-failed"; readonly error: unknown };
 
 /** What a UI needs to render a problem. */
 export interface Presentation<TRegistry extends RegistryLike = ErrorRegistry> {
@@ -374,6 +379,32 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
   readonly onIssue?: ((issue: ErrorClientIssue) => void) | undefined;
 }
 
+/**
+ * What a registry loader resolves to: a registry, or a module with one registry export (the
+ * generated module, `() => import("./api-errors")`). A module with several exports of registries
+ * needs the one it means picked: `() => import("./api-errors").then((module) => module.apiErrors)`.
+ */
+export type RegistryModule = object;
+
+/** The registry a {@link RegistryModule} holds. */
+export type RegistryOf<TModule> = (
+  TModule extends ErrorRegistry
+    ? TModule
+    : {
+        [TName in keyof TModule]: TModule[TName] extends ErrorRegistry ? TModule[TName] : never;
+      }[keyof TModule]
+) extends infer TRegistry extends ErrorRegistry
+  ? TRegistry
+  : never;
+
+/** A registry loaded on first use: `() => import("./api-errors")`. */
+export type RegistryLoader<TModule extends RegistryModule = RegistryModule> =
+  () => PromiseLike<TModule>;
+
+/** The registry a `createErrorClient` / `bindErrors` source gives: itself, or what its loader loads. */
+export type RegistrySourceOf<TSource> =
+  TSource extends RegistryLoader<infer TModule> ? RegistryOf<TModule> : RegistryOf<TSource>;
+
 /** Options for `createErrorClient`: the base options plus `context` when the registry has context params. */
 export type CreateErrorClientOptions<TRegistry extends ErrorRegistry> =
   ErrorClientBaseOptions<TRegistry> & ErrorContextOptions<TRegistry>;
@@ -389,8 +420,32 @@ export interface ResponseLike {
 
 /** Client-side decoder and renderer bound to a registry and an intl instance. */
 export interface ErrorClient<TRegistry extends ErrorRegistry> {
-  /** The registry. */
+  /**
+   * The registry. For a registry given as a loader it is an empty registry until {@link ErrorClient.ready}
+   * (reading it starts the load).
+   */
   readonly registry: TRegistry;
+  /** `true` once the registry is loaded; always for a registry given as a value. */
+  readonly ready: boolean;
+  /**
+   * Load the registry (once, shared by every client of the same binding) when it was given as a
+   * loader. Never rejects: a failed load is reported to `onIssue` and retried by the next call.
+   *
+   * Until it resolves, `parse()` and `throwIfProblem()` wait for it, and the synchronous methods
+   * (`from`, `message`, `present`, `toFormErrors`, `is`, `t`) treat every code as unknown: the
+   * generic copy, never a throw, and they start the load.
+   *
+   * @returns A promise that resolves when the registry is loaded (or failed to load).
+   */
+  preload(): Promise<void>;
+  /**
+   * Call `listener` once the registry is loaded (never, for a registry given as a value). React
+   * hooks use it to render again; `useErrorClient` also waits for the load.
+   *
+   * @param listener - Called once, when {@link ErrorClient.ready} becomes `true`.
+   * @returns Removes the listener.
+   */
+  subscribe(listener: () => void): () => void;
   /**
    * Decode a `Response`, a thrown fetch error, a `ProblemError` or a parsed body.
    *

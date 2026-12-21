@@ -1,0 +1,5 @@
+{
+  "name": "@fixture/lazy-registry-app",
+  "private": true,
+  "type": "module"
+}

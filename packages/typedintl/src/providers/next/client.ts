@@ -9,7 +9,13 @@ import {
   type LocalizedRoutes,
   type PathnameEntry,
 } from "../../seo/index.js";
-import { IntlContext, IntlProvider, useLocale, useTranslations } from "../react/index.js";
+import {
+  IntlContext,
+  IntlProvider,
+  useLocale,
+  useReadyErrorClient,
+  useTranslations,
+} from "../react/index.js";
 import { reportRejection, retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
 import {
   createErrorClients,
@@ -326,8 +332,11 @@ function useNextErrorClient(binding: ErrorBindingLike, fallback: ErasedIntl): un
   const intl = useContext(IntlContext)?.intl ?? fallback;
   const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
-  // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
-  return useMemo(() => binding.create(intl), [binding, intl, locale]);
+  return useReadyErrorClient(
+    binding,
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
+    useMemo(() => binding.create(intl), [binding, intl, locale]),
+  );
 }
 
 /**

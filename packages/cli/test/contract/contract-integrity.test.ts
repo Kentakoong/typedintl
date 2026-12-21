@@ -706,7 +706,7 @@ describe("--gen ts keeps the code-list extensions", () => {
     await pullContract(sources, { from: UPSTREAM, gen: [{ lang: "ts", file: "src/errors.ts" }] });
     const generated = await sources.readFile("src/errors.ts");
     expect(generated).toContain('"x-code-list"');
-    expect(generated).toContain('"sessionEffect": "refused"');
+    expect(generated).toContain('"sessionEffect":"refused"');
     expect(generated).toContain('"legacyNumericCodes"');
   });
 });
