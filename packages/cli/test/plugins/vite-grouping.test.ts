@@ -54,6 +54,19 @@ const index = {
   },
 };
 
+/** One page per namespace of `bytes` each; the index lists them for the plan. */
+function planned(count: number, bytes: number, bytesOf: (name: string) => number = () => bytes) {
+  const names = Array.from({ length: count }, (_, at) => `n${at}`);
+  const modules = graph(names);
+  const listed = names.map((name) => ({
+    define: `${DEFINE_PREFIX}${catalogFile("en", name)}`,
+    bytes: bytesOf(name),
+  }));
+  const info = (id: string): Info | null => modules.get(id) ?? null;
+  const group = createWordsGrouping({ ...index, resolvedNamespaces: () => listed });
+  return { names, group, info };
+}
+
 describe("createWordsGrouping", () => {
   it("groups each namespace's catalog modules per locale by the pages that use it", () => {
     const modules = graph(["home", "cart"]);
@@ -78,5 +91,53 @@ describe("createWordsGrouping", () => {
     for (const locale of LOCALES) group(catalogFile(locale, "home"), info);
     expect(reads.get("/app/pages/home.ts")).toBe(1);
     expect(reads.get(`${USE_PREFIX}${catalogFile("en", "home")}`)).toBe(1);
+  });
+
+  describe("small groups share chunks", () => {
+    it("puts the small pages of a locale in a few chunks, the same pages in every locale", () => {
+      const { names, group, info } = planned(40, 400);
+      const of = (locale: string) => names.map((name) => group(catalogFile(locale, name), info));
+      const english = of("en");
+      const german = of("de");
+      // 40 x 400 bytes: two chunks of up to 12 KiB.
+      expect(new Set(english).size).toBe(2);
+      expect(new Set(german).size).toBe(2);
+      expect(german.map((name) => name?.slice(-6))).toEqual(english.map((name) => name?.slice(-6)));
+      expect(english[0]).toMatch(/^typedintl-en-[\da-f]{6}$/u);
+    });
+
+    it("keeps a group of 6 KiB or more in a chunk of its own", () => {
+      const { names, group, info } = planned(10, 400, (name) => (name === "n3" ? 7000 : 400));
+      const chunks = names.map((name) => group(catalogFile("en", name), info));
+      expect(chunks.filter((chunk) => chunk === chunks[3])).toHaveLength(1);
+      expect(chunks.filter((chunk) => chunk !== chunks[3])).toHaveLength(9);
+    });
+
+    it("names the groups as before when the index lists no sizes, or one group is small", () => {
+      const alone = planned(1, 400);
+      const without = createWordsGrouping(index);
+      const modules = graph(["n0"]);
+      const info = (id: string): Info | null => modules.get(id) ?? null;
+      expect(alone.group(catalogFile("en", "n0"), alone.info)).toBe(
+        without(catalogFile("en", "n0"), info),
+      );
+    });
+
+    it("keeps the words only an entry uses out of the lazy pages' chunks", () => {
+      const modules = graph(["boot", "a", "b"]);
+      // The entry itself reads `boot`: its points are the entry, which no page imports.
+      const bootUse = `${USE_PREFIX}${catalogFile("en", "boot")}`;
+      modules.set(bootUse, { isEntry: false, importers: ["/app/main.ts"], dynamicImporters: [] });
+      modules.set("/app/pages/boot.ts", { isEntry: false, importers: [], dynamicImporters: [] });
+      const listed = ["boot", "a", "b"].map((name) => ({
+        define: `${DEFINE_PREFIX}${catalogFile("en", name)}`,
+        bytes: 300,
+      }));
+      const info = (id: string): Info | null => modules.get(id) ?? null;
+      const group = createWordsGrouping({ ...index, resolvedNamespaces: () => listed });
+      const [boot, a, b] = ["boot", "a", "b"].map((name) => group(catalogFile("en", name), info));
+      expect(a).toBe(b);
+      expect(boot).not.toBe(a);
+    });
   });
 });

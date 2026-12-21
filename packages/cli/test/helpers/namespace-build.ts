@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -533,3 +534,79 @@ export async function runBuilt(run: AppBuild, entry: string, name: string): Prom
 export type Render = (locale: "en" | "de", page?: string) => Promise<string>;
 
 export const isRender = (value: unknown): value is Render => typeof value === "function";
+
+/** Pages of the many-namespace app: each a lazy module with a namespace of its own. */
+export const PAGES = 40;
+/** Namespaces only the entry uses: loaded when the app starts, never with a lazy page. */
+export const STARTUP = 3;
+
+/** The fixture with a lazy page per namespace, and `STARTUP` namespaces the entry reads itself. */
+export function manyNamespaces(options: { readonly big?: boolean } = {}): string {
+  const root = fixtureCopy("vite-ns-app");
+  const src = path.join(root, "src");
+  mkdirSync(path.join(src, "pages"), { recursive: true });
+  writeFileSync(path.join(src, "shared.ts"), 'export const shared = "shared";\n');
+  const pages = Array.from({ length: PAGES }, (_, at) => `page${at}`);
+  const startup = Array.from({ length: STARTUP }, (_, at) => `boot${at}`);
+  for (const locale of ["en", "de"]) {
+    for (const name of [...pages, ...startup]) {
+      const filler =
+        options.big === true && name === "page0" ? `, filler: "${"x".repeat(8 * 1024)}"` : "";
+      writeFileSync(
+        path.join(src, "locales", locale, `${name}.ts`),
+        [
+          'import { defineMessages } from "@typedintl/core";',
+          'import { shared } from "../../shared";',
+          `export default defineMessages({ title: "${name} ${locale}", kept: shared${filler} });`,
+        ].join("\n"),
+      );
+    }
+  }
+  for (const name of pages) {
+    writeFileSync(
+      path.join(src, "pages", `${name}.ts`),
+      [
+        `import ns from "#locales/${name}";`,
+        'import { i18n } from "../i18n";',
+        "export async function render(): Promise<string> {",
+        "  await i18n.intl.loadNamespace(ns);",
+        '  return i18n.intl.t.scope(ns)("title");',
+        "}",
+      ].join("\n"),
+    );
+  }
+  writeFileSync(
+    path.join(src, "main.ts"),
+    [
+      ...startup.map((name) => `import ${name} from "#locales/${name}";`),
+      'import { i18n } from "./i18n";',
+      `const pages = { ${pages.map((name) => `${name}: () => import("./pages/${name}")`).join(", ")} };`,
+      `const boot = [${startup.join(", ")}];`,
+      "async function render(locale: 'en' | 'de', page: string): Promise<string> {",
+      "  await i18n.intl.setLocale(locale);",
+      "  await Promise.all(boot.map((ns) => i18n.intl.loadNamespace(ns)));",
+      "  const start = boot.map((ns) => i18n.intl.t.scope(ns)('title')).join(',');",
+      "  const load = pages[page as keyof typeof pages];",
+      "  return `${start} | ${await (await load()).render()}`;",
+      "}",
+      "globalThis.renderPage = render as never;",
+    ].join("\n"),
+  );
+  return root;
+}
+
+/** The chunks a script imports, and theirs, as the browser loads them with it. */
+export function startupClosure(files: ReadonlyMap<string, string>, entry: string): Set<string> {
+  const seen = new Set([entry]);
+  const queue = [entry];
+  while (queue.length > 0) {
+    const file = queue.pop() ?? "";
+    for (const specifier of staticImportsOf(files.get(file) ?? "")) {
+      const target = path.posix.join(path.posix.dirname(file), specifier);
+      if (!files.has(target) || seen.has(target)) continue;
+      seen.add(target);
+      queue.push(target);
+    }
+  }
+  return seen;
+}

@@ -283,18 +283,86 @@ export function entryPointsOf(
   return [...out].toSorted();
 }
 
+/** A group of namespaces whose catalog files are this large (bytes of source) or more has a chunk of its own. */
+const SOLO_BYTES = 6 * 1024;
+/** The bytes of source the small groups of one kind share a chunk up to. */
+const BUCKET_BYTES = 12 * 1024;
+
+const hashOf = (text: string, length: number): string =>
+  createHash("sha256").update(text).digest("hex").slice(0, length);
+
+/** What the words grouping reads of the index: its catalog modules, and the namespaces it plans. */
+export type GroupingIndex = Pick<NamespaceIndex, "catalogOf"> &
+  Partial<Pick<NamespaceIndex, "resolvedNamespaces">>;
+
+/**
+ * The shared chunks of the small groups of one module graph: a file-routed app has a group per
+ * page, each a few hundred bytes of words, and one chunk per group and locale is more requests,
+ * files and `import()`s in the entry than words. The groups below {@link SOLO_BYTES} share
+ * chunks of up to about {@link BUCKET_BYTES} of source: those of words loaded when the app starts
+ * (only entries use them) among themselves, the lazy ones among themselves, so a lazy page's words
+ * never join the first page's. The same groups share in every locale.
+ *
+ * @returns The chunk hash of each shared group, by its entry points (joined).
+ */
+function sharedGroups(
+  index: GroupingIndex,
+  pointsOf: (define: string) => readonly string[],
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): ReadonlyMap<string, string> {
+  const bytes = new Map<string, number>();
+  for (const { define, bytes: size } of index.resolvedNamespaces?.() ?? []) {
+    if (getModuleInfo(define) === null) continue;
+    const points = pointsOf(define);
+    if (points.length === 0) continue;
+    const key = points.join("\n");
+    bytes.set(key, (bytes.get(key) ?? 0) + size);
+  }
+  const kinds = new Map<"startup" | "lazy", [key: string, bytes: number][]>();
+  for (const [key, size] of bytes) {
+    if (size >= SOLO_BYTES) continue;
+    const startup = key.split("\n").every((point) => {
+      const info = getModuleInfo(point);
+      return info !== null && info.isEntry && info.dynamicImporters.length === 0;
+    });
+    const kind = startup ? "startup" : "lazy";
+    kinds.set(kind, [...(kinds.get(kind) ?? []), [key, size]]);
+  }
+  const shared = new Map<string, string>();
+  for (const [kind, groups] of kinds) {
+    // A kind with one small group has nothing to share with.
+    if (groups.length < 2) continue;
+    const total = groups.reduce((sum, [, size]) => sum + size, 0);
+    const count = Math.max(1, Math.ceil(total / BUCKET_BYTES));
+    for (const [key] of groups) {
+      const at = Number.parseInt(hashOf(key, 8), 16) % count;
+      shared.set(key, hashOf(`${kind}\n${at}\n${count}`, 6));
+    }
+  }
+  return shared;
+}
+
 /**
  * The chunk group of a catalog module: one chunk per locale for the namespaces used by the same
  * set of entry points (`typedintl-<locale>-<hash>`), so a page's words arrive in one request per
- * locale without configuration. `null` for any other module. For one module graph (one output):
- * the entry points of each namespace definition are read once, for all of its locales. The hash
- * is short (6 hex digits): every loader in the entry names its chunk, so each digit costs the entry
- * bytes, and two sets of entry points that share one only share a chunk.
+ * locale without configuration; small sets share chunks (see {@link sharedGroups}). `null` for
+ * any other module. For one module graph (one output): the entry points of each namespace
+ * definition are read once, for all of its locales. The hash is short (6 hex digits): every
+ * loader in the entry names its chunk, so each digit costs the entry bytes, and two sets of entry
+ * points that share one only share a chunk.
  */
 export function createWordsGrouping(
-  index: Pick<NamespaceIndex, "catalogOf">,
+  index: GroupingIndex,
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
   const pointsOf = new Map<string, readonly string[]>();
+  const pointsFor =
+    (getModuleInfo: (id: string) => ChunkModuleInfo | null) =>
+    (define: string): readonly string[] => {
+      let found = pointsOf.get(define);
+      if (found === undefined) pointsOf.set(define, (found = entryPointsOf(define, getModuleInfo)));
+      return found;
+    };
+  let shared: ReadonlyMap<string, string> | undefined;
   return (id, getModuleInfo) => {
     if (id.startsWith("\0")) return null;
     const module = index.catalogOf(id);
@@ -302,20 +370,12 @@ export function createWordsGrouping(
     const defines = (getModuleInfo(id)?.dynamicImporters ?? []).filter((importer) =>
       importer.startsWith(DEFINE_PREFIX),
     );
-    const points = new Set(
-      defines.flatMap((define) => {
-        let found = pointsOf.get(define);
-        if (found === undefined)
-          pointsOf.set(define, (found = entryPointsOf(define, getModuleInfo)));
-        return found;
-      }),
-    );
-    if (points.size === 0) return null;
-    const hash = createHash("sha256")
-      .update([...points].toSorted().join("\n"))
-      .digest("hex")
-      .slice(0, 6);
-    return `typedintl-${module.locale}-${hash}`;
+    const read = pointsFor(getModuleInfo);
+    const points = [...new Set(defines.flatMap((define) => read(define)))].toSorted();
+    if (points.length === 0) return null;
+    shared ??= sharedGroups(index, read, getModuleInfo);
+    const key = points.join("\n");
+    return `typedintl-${module.locale}-${shared.get(key) ?? hashOf(key, 6)}`;
   };
 }
 

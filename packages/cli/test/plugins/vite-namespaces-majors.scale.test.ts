@@ -10,7 +10,10 @@ import {
   fixtureCopy,
   isRender,
   loadVite,
+  manyNamespaces,
+  PAGES,
   runBuilt,
+  startupClosure,
   wordsChunkRe,
   wordsFileProblems,
   wordsFileRe,
@@ -121,6 +124,26 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces on Rollup (Vite 6
       await expect(render("de", "checkout")).resolves.toBe(
         "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
       );
+    },
+    TIMEOUT,
+  );
+
+  it.each(MAJORS)(
+    "%s: words that stay code share chunks between small pages, and stay lazy",
+    async (vite) => {
+      const run = await buildApp(manyNamespaces(), { name: "many", vite, minify: true });
+      for (const locale of ["en", "de"]) {
+        const chunks = filesMatching(run, wordsChunkRe(locale));
+        expect(chunks.length).toBeGreaterThanOrEqual(2);
+        expect(chunks.length).toBeLessThanOrEqual(PAGES / 4);
+      }
+      const closure = startupClosure(run.files, "main.js");
+      expect([...closure].filter((file) => /typedintl-[a-zA-Z-]+-[\da-f]{6}-/u.test(file))).toEqual(
+        [],
+      );
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "page7")).resolves.toBe("boot0 de,boot1 de,boot2 de | page7 de");
     },
     TIMEOUT,
   );
