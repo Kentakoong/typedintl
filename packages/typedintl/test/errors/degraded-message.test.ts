@@ -124,11 +124,11 @@ describe("degraded problems render their own message", () => {
     expect(errors.message(problem)).toBe("Room full");
   });
 
-  it("falls back when the missing param picks between two cases", () => {
+  it("renders the other case when a missing enum param only picks between cases", () => {
     const { errors } = setup();
     const problem = errors.from({ code: "room.pick", status: 409 });
     expect(problem.kind).toBe("degraded");
-    expect(errors.message(problem)).toBe("Room unavailable");
+    expect(errors.message(problem)).toBe("Room.");
   });
 
   it("never shows an ill-typed value: it counts as missing", () => {

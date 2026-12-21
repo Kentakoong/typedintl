@@ -160,11 +160,13 @@ function contextFor(env: Env): ContextArgs | undefined {
  * Values for a param of type `type`, to tell whether a message depends on it: a message that does
  * not renders the same with each.
  */
-function probes(env: Env, def: ParamDef | undefined): readonly unknown[] {
+function probes(env: Env, def: ParamDef | undefined, known: boolean): readonly unknown[] {
   const type = def?.type;
   if (type === "integer" || type === "number") return [0, 1, 2];
   if (type === "boolean") return ["true", "false"];
-  const values = type === "enum" ? (env.registry.enums[def?.enum ?? ""] ?? []) : [];
+  // A param without a value lands on `other` as an unknown value does, so its enum values are not
+  // probed; a given one picks among them.
+  const values = known && type === "enum" ? (env.registry.enums[def?.enum ?? ""] ?? []) : [];
   return ["\u0001", "\u0002", ...values];
 }
 
@@ -176,7 +178,7 @@ function probeSets(
 ): Map<string, readonly unknown[]> {
   return new Map(
     [...defs].map(([name, def]) => {
-      const set = probes(env, def);
+      const set = probes(env, def, current !== undefined);
       // With the current value too, a select case only it picks is seen.
       return [name, current === undefined ? set : [own(current, name), ...set]];
     }),
