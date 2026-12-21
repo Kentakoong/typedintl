@@ -114,6 +114,13 @@ function hearLoads(): void {
   carried.get = (key: unknown): unknown => {
     const end = typeof key === "string" ? key.indexOf("\0") : -1;
     if (typeof key === "string" && end > 0) {
+      // A page that hydrated since a file failed hears of it now: its own loads come through
+      // here. Its `onLoadError` may throw, which is not this load's failure.
+      try {
+        tell();
+      } catch {
+        // Told.
+      }
       for (const start of together) start(key.slice(0, end));
     }
     return get(key);
@@ -123,13 +130,32 @@ function hearLoads(): void {
 /** What a locale's file is taken as when it could not load: its fallbacks' words are read. */
 const NO_WORDS = { default: {} };
 
+/** Failed files nothing was told of yet: no page had given an `onLoadError` when they failed. */
+const untold: (readonly [error: unknown, failure: object])[] = [];
+
+/**
+ * Tells the page's `onLoadError` (`hydrateNamespaces`) of the failed files it has not heard of,
+ * those that failed before it was there too. One at a time: what it throws is the caller's to
+ * handle, and the rest are told with the next load.
+ */
+function tell(): void {
+  const report = registry().carried?.[0];
+  if (typeof report !== "function") return;
+  for (let failure = untold.shift(); failure; failure = untold.shift()) {
+    Reflect.apply(report, undefined, failure);
+  }
+}
+
 /**
  * The loaders of a browser build's bundled namespace, as a store takes them: each other locale's
  * words load as any namespace's do, so a render in a locale whose words have not come waits for
  * them. A load that failed ends with no words of the locale: its fallbacks' show, the main
- * language's last, and nothing waits again. The failure goes to the page's `onLoadError` (`hydrateNamespaces`), once until a
- * load succeeds. The file is asked for again once the browser is back online, and each time the
- * app loads a namespace in that locale; when it came, the stores load the namespace anew.
+ * language's last, and nothing waits again. The failure goes to the page's `onLoadError`
+ * (`hydrateNamespaces`), once until a load succeeds, and waits for one where no page gave it yet.
+ * The file is asked for again once the browser is back online, each time the app loads a
+ * namespace in its locale, and as it loads one in another locale, then at most once a second,
+ * the wait doubling up to a minute while the file keeps failing; when it came, the stores load
+ * the namespace anew.
  *
  * @param id - The namespace's id.
  * @param lazy - What loads each other locale's module (see {@link defineBundled}).
@@ -144,6 +170,7 @@ function loadersOf(
   state: () => HandleState,
 ): Record<string, () => Promise<unknown>> {
   const loaders: Record<string, () => Promise<unknown>> = {};
+  const retries: (() => void)[] = [];
   for (const [locale, load] of Object.entries(lazy)) {
     // One load for every instance of the page. The words the page carried, when it did, in
     // place of a request.
@@ -151,6 +178,11 @@ function loadersOf(
     let waiting = false;
     /** A load failed, and none succeeded since: the stores hold the main language's words. */
     let failed = false;
+    /** What waits for an `onLoadError` to tell of the failure. */
+    let queued: (typeof untold)[number] | undefined;
+    /** No load of another locale asks again before `until`: 1 s, doubling up to a minute. */
+    let wait = 500;
+    let until = 0;
     const again = (): void => {
       waiting = false;
       read().catch(() => undefined);
@@ -161,13 +193,14 @@ function loadersOf(
         waiting = true;
         addEventListener("online", again, { once: true });
       }
-      // Once for each run of failures, to the page's `onLoadError` (`hydrateNamespaces`): what
-      // it throws fails the load, as it stops a page's hydration.
-      const report = failed ? undefined : registry().carried?.[0];
-      failed = true;
-      if (typeof report === "function") {
-        Reflect.apply(report, undefined, [error, { locale, namespaces: [id] }]);
+      // Once for each run of failures, to the page's `onLoadError` (`hydrateNamespaces`), now
+      // or once a page gives one: what it throws fails the load, as it stops a page's hydration.
+      if (!failed && untold.length < 64) {
+        untold.push((queued = [error, { locale, namespaces: [id] }]));
       }
+      failed = true;
+      until = Date.now() + (wait = Math.min(wait * 2, 6e4));
+      tell();
       return NO_WORDS;
     };
     const read = (): Promise<unknown> =>
@@ -177,15 +210,26 @@ function loadersOf(
           // The stores took the main language's words for these: they load the namespace anew.
           if (failed) {
             failed = false;
+            wait = 500;
+            // Nothing heard of the failure yet: there is none to tell of now.
+            const at = queued === undefined ? -1 : untold.indexOf(queued);
+            if (at >= 0) untold.splice(at, 1);
             reload(state());
           }
           return module;
         })
         .catch(lost));
     loaders[locale] = read;
+    retries.push(() => {
+      if (failed && Date.now() >= until) read().catch(() => undefined);
+    });
   }
   together.add((locale) => {
     if (Object.hasOwn(loaders, locale)) loaders[locale]?.().catch(() => undefined);
+    // With it, every file that failed, whatever its locale: one the loaded locale falls back to
+    // (the app's `fallbackLocale`) is among them, and nothing here knows which. Not at every
+    // load: a file that keeps failing is asked for less and less often (`until`).
+    for (const retry of retries) retry();
   });
   hearLoads();
   return loaders;

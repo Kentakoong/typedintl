@@ -771,6 +771,8 @@ function partialBundled(id: string, gate: { fail?: boolean } = {}) {
 /** A browser's app whose locales fall back to German before the main language. */
 function germanFirst() {
   registry().watchers.clear();
+  // No page of another test: its `onLoadError` would hear of this one's files.
+  delete registry().carried;
   const i18n = inBrowser(() =>
     defineI18n({ load: namespaces(), locales: ["en", "de", "th"], fallbackLocale: "de" }),
   );
@@ -881,7 +883,10 @@ describe("a bundled namespace of a browser build whose words failed to load whil
         expect.arrayContaining([{ locale: "th", namespaces: ["rl1:fatal"] }]),
       );
       const told = failures().length;
-      expect(onLoadError.mock.calls[0]?.[0]).toEqual(new Error("503"));
+      const first = onLoadError.mock.calls.find(([, failure]) =>
+        JSON.stringify(failure).includes("rl1:fatal"),
+      );
+      expect(first?.[0]).toEqual(new Error("503"));
       await thai.loadNamespace(other);
       await flush();
       expect(thai.t.scope(made.handle)("title")).toBe(EN.title);
@@ -916,6 +921,83 @@ describe("a bundled namespace of a browser build whose words failed to load whil
         ),
       ).rejects.toBe(stop);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a failed file of a bundled namespace, beyond its own locale and before a page hydrates", () => {
+  it("a load in the page's locale asks again for the fallback locale's failed file, less and less often", async () => {
+    // The clock alone: the loads themselves run on real timers.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const gate: { fail?: boolean; only?: string } = { fail: true };
+      const loads: string[] = [];
+      const file = (locale: string, words: object) => async () => {
+        loads.push(locale);
+        await Promise.resolve();
+        if (gate.fail === true && locale === "de") throw new Error("503");
+        return moduleOf(words);
+      };
+      const made = defineBundled(
+        "ch1:fatal",
+        ["en", "de", "th"],
+        { en: moduleOf(defineMessages(EN, { bundled: true })) },
+        { de: file("de", DE), th: file("th", { title: TH.title }) },
+      );
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As the import of its main-language module is typed
+      const handle = made as unknown as BundledNamespace<typeof EN>;
+      const modules = namespaceModules();
+      const i18n = germanFirst();
+      const thai = i18n.forLocale("th");
+      await thai.loadNamespace(handle);
+      // Thai came, German did not: the key Thai lacks is the main language's.
+      expect(thai.t.scope(handle)("title")).toBe(TH.title);
+      expect(thai.t.scope(handle)("retry", { name: "A" })).toBe("Try again, A");
+      // A load in Thai a moment later does not ask for the German file: not within a second.
+      const load = async (name: string): Promise<void> => {
+        await thai.loadNamespace(modules.namespace(name, { en: { a: "A" }, th: { a: "ก" } }));
+        await flush();
+      };
+      await load("n1");
+      expect(loads).toEqual(["th", "de"]);
+      vi.advanceTimersByTime(1000);
+      await load("n2");
+      expect(loads).toEqual(["th", "de", "de"]);
+      // It failed again: two seconds now, then four.
+      vi.advanceTimersByTime(1999);
+      await load("n3");
+      expect(loads).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      await load("n4");
+      expect(loads).toHaveLength(4);
+      vi.advanceTimersByTime(3999);
+      await load("n5");
+      expect(loads).toHaveLength(4);
+      // Never more than a minute, however long it failed.
+      for (let failures = 0; failures < 8; failures += 1) {
+        vi.advanceTimersByTime(60_000);
+        // oxlint-disable-next-line no-await-in-loop -- One load after another
+        await load(`m${failures}`);
+        expect(loads).toHaveLength(5 + failures);
+      }
+      vi.advanceTimersByTime(59_999);
+      await load("n6");
+      expect(loads).toHaveLength(12);
+      // A load in German itself asks at once, whatever the wait.
+      await i18n
+        .forLocale("de")
+        .loadNamespace(modules.namespace("n7", { en: { a: "A" }, de: { a: "Ä" } }));
+      await flush();
+      expect(loads).toHaveLength(13);
+      // The server answers again: the key Thai lacks is German's, and the wait starts over.
+      gate.fail = false;
+      vi.advanceTimersByTime(60_000);
+      await load("n8");
+      expect(thai.t.scope(handle)("retry", { name: "A" })).toBe("Nochmal, A");
+      expect(loads.filter((locale) => locale === "de")).toHaveLength(13);
+    } finally {
+      vi.useRealTimers();
       vi.unstubAllGlobals();
     }
   });

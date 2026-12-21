@@ -474,7 +474,8 @@ export interface NamespaceHydrationOptions {
    * hydrates with what loaded, and a namespace that failed loads again when a component asks for
    * it (its `useTranslations` suspends until it does). Rethrow to stop hydrating instead. Also
    * called when a file of a bundled namespace fails, then or later (a switch to another
-   * language): once per file, until it loads.
+   * language): once per file, until it loads. For a file that failed before the page hydrated
+   * it is called with the page's next load, where a rethrow is ignored.
    *
    * @default `reportError` (the browser's, which monitoring tools catch as an uncaught error),
    * else `console.error`
