@@ -60,8 +60,9 @@ const FALLBACK: LocalePluralCategories = {
 /**
  * A frozen baseline of plural categories: what Node 22.13 (ICU 76, CLDR 46) reports for each
  * language, the oldest data the published packages support. The check runs on the developer's
- * Node but the app may ship on another, whose ICU data has gained or lost categories (Node 24
- * dropped Hebrew `many`, Node 26 gave Galician `many` and Vietnamese `one`). So a catalog must
+ * Node but the app may ship on another, whose ICU data has gained or lost categories (Node 26
+ * gave Galician `many` and Vietnamese `one`, and Hebrew has lacked `many` since Node 22.13). So a
+ * catalog must
  * write only the categories both the runtime and this baseline have, and may write any either has.
  * Nothing here needs updating when a newer Node adds categories.
  *
@@ -139,6 +140,19 @@ export interface PluralRulesLike {
   resolvedOptions(): { pluralCategories: readonly string[] };
 }
 
+/**
+ * The language the baseline is keyed by, canonical so that alias tags match: `iw` is `he`, `in` is
+ * `id`, `mo` is `ro`, and three-letter codes (`vie`, `spa`, `bul`, `ara`) are their two-letter
+ * language. A tag `Intl` rejects keeps its first subtag.
+ */
+function baselineLanguage(locale: string): string {
+  try {
+    return new Intl.Locale(locale).language;
+  } catch {
+    return languageOf(locale);
+  }
+}
+
 /** Probe `rules` for `locale` and `type`: categories, the required subset and exact sets. */
 export function probePluralRules(
   rules: PluralRulesLike,
@@ -146,11 +160,13 @@ export function probePluralRules(
   type: PluralType,
 ): LocalePluralCategories {
   const categories = rules.resolvedOptions().pluralCategories;
-  const base = baselineCategories(languageOf(locale), type);
-  // A language the baseline lacks (newer than Node 22.13) has no history to compare with: it
-  // requires `one` besides `other`, as nearly every language with plural forms does.
+  const base = baselineCategories(baselineLanguage(locale), type);
+  // A language the baseline lacks (`cv`, `kok`, `tg`: no plural data on Node 22.13) requires only
+  // `other`. A newer runtime may know its forms, but an older one reports `other` alone, so
+  // demanding `one` would make the result depend on the Node version. Every runtime's categories
+  // are still accepted.
   const required = categories.filter((cat) =>
-    base === undefined ? cat === "other" || cat === "one" : base.includes(cat),
+    base === undefined ? cat === "other" : base.includes(cat),
   );
   const accepted = [...categories, ...(base ?? []).filter((cat) => !categories.includes(cat))];
   const hits = new Map<string, number[]>();
