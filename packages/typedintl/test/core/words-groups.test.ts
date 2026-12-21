@@ -8,7 +8,7 @@ import {
   namespaces,
   preloadNamespaces,
   wordsFiles,
-  wordsGroup,
+  wordsGroups,
 } from "../../src/namespace/index.js";
 import { flush, inBrowser } from "../helpers/namespaces.js";
 
@@ -33,6 +33,10 @@ const FILES: Record<string, unknown> = {
   "typedintl-th-bb.json": { w: { "wg:table": { title: "ตาราง" } } },
 };
 
+/** The build's lists of words files: a group is one of them, by its place. */
+const LISTS = ["typedintl-*-aa,bb", "typedintl-*-aa", "typedintl-*-bb", "typedintl-*-zz", ""];
+const AT = { both: "0", aa: "1", bb: "2", zz: "3", none: "4" } as const;
+
 /** A browser app of a build with words files, and the files it read. */
 function browserApp(prefix: string) {
   const reads: string[] = [];
@@ -43,19 +47,31 @@ function browserApp(prefix: string) {
       JSON.parse(JSON.stringify(data).replaceAll("wg:", `${prefix}:`)),
     ]),
   );
-  const define = wordsFiles(
-    async (file) => {
-      reads.push(file);
-      await gates.get(file);
-      if (!(file in files)) throw new Error(`no ${file}`);
-      return files[file];
-    },
-    ["en", "th"],
-    trustedCatalog,
-  );
+  // As the build's loader module reads: a file once, for the namespaces and the groups.
+  const cache = new Map<string, Promise<unknown>>();
+  const read = (file: string): Promise<unknown> => {
+    let reading = cache.get(file);
+    if (reading === undefined) {
+      reading = (async () => {
+        reads.push(file);
+        await gates.get(file);
+        if (!(file in files)) throw new Error(`no ${file}`);
+        const found: unknown = files[file];
+        return found;
+      })();
+      cache.set(file, reading);
+    }
+    return reading;
+  };
+  const define = wordsFiles(read, ["en", "th"], trustedCatalog);
+  const asked = { lists: 0 };
+  const group = wordsGroups(read, ["en", "th"], () => {
+    asked.lists++;
+    return Promise.resolve(LISTS);
+  });
   const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
   vi.stubGlobal("window", {});
-  return { define, gates, i18n, reads };
+  return { asked, define, gates, group, i18n, reads };
 }
 
 type RouteOption = (context?: Record<string, unknown>) => unknown;
@@ -67,17 +83,17 @@ interface FakeRoute {
 
 describe("a words-files group", () => {
   it("reads each of its files once, in the page's locale, without a definition", async () => {
-    const { define, i18n, reads } = browserApp("g1");
+    const { group, i18n, reads } = browserApp("g1");
     await i18n.intl.setLocale("th");
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa,bb")]);
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
+    preloadNamespaces([group(AT.both)]);
+    preloadNamespaces([group(AT.aa)]);
     await flush();
     expect(reads.toSorted()).toEqual(["typedintl-th-aa.json", "typedintl-th-bb.json"]);
   });
 
   it("waits for the page's locale, so a visitor of another locale reads no default file", async () => {
-    const { define, i18n, reads } = browserApp("g2");
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
+    const { group, i18n, reads } = browserApp("g2");
+    preloadNamespaces([group(AT.aa)]);
     await flush();
     expect(reads).toEqual([]);
     await i18n.intl.setLocale("th");
@@ -86,9 +102,9 @@ describe("a words-files group", () => {
   });
 
   it("loads a namespace as soon as its page defines it, with no second read", async () => {
-    const { define, i18n, reads } = browserApp("g3");
+    const { define, group, i18n, reads } = browserApp("g3");
     await i18n.intl.setLocale("th");
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
+    preloadNamespaces([group(AT.aa)]);
     await flush();
     // The page's chunk evaluates: its definition.
     const chart = define("g3:chart", "typedintl-*-aa");
@@ -98,49 +114,60 @@ describe("a words-files group", () => {
   });
 
   it("loads at once a namespace that was defined already, and nothing twice", async () => {
-    const { define, i18n, reads } = browserApp("g4");
+    const { define, group, i18n, reads } = browserApp("g4");
     await i18n.intl.setLocale("th");
     const chart = define("g4:chart", "typedintl-*-aa");
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
+    preloadNamespaces([group(AT.aa)]);
     await flush();
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
     const load = vi.spyOn(i18n.intl, "loadNamespace");
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
+    preloadNamespaces([group(AT.aa)]);
     await flush();
     expect(load).not.toHaveBeenCalled();
     expect(reads).toEqual(["typedintl-th-aa.json"]);
   });
 
   it("does nothing on a server", async () => {
-    const { define, i18n, reads } = browserApp("g5");
+    const { group, i18n, reads } = browserApp("g5");
     vi.unstubAllGlobals();
     await i18n.intl.setLocale("th");
-    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
+    preloadNamespaces([group(AT.aa)]);
     await flush();
     expect(reads).toEqual([]);
   });
 
-  it("an empty list names no file", async () => {
-    const { define, i18n, reads } = browserApp("g6");
+  it("asks for the build's lists once, when the first group loads", async () => {
+    const { asked, group, i18n } = browserApp("g10");
+    expect(asked.lists).toBe(0);
     await i18n.intl.setLocale("th");
-    preloadNamespaces([wordsGroup(define, "")]);
+    preloadNamespaces([group(AT.aa), group(AT.bb)]);
+    await flush();
+    expect(asked.lists).toBeGreaterThan(0);
+  });
+
+  it("an empty list names no file", async () => {
+    const { group, i18n, reads } = browserApp("g6");
+    await i18n.intl.setLocale("th");
+    preloadNamespaces([group(AT.none)]);
     await flush();
     expect(reads).toEqual([]);
   });
 
   it("loadWithWords hands the module over once the namespaces it defined loaded", async () => {
-    const { define, gates, i18n } = browserApp("g7");
+    const { define, gates, group, i18n } = browserApp("g7");
     await i18n.intl.setLocale("th");
     const gate = Promise.withResolvers<void>();
     gates.set("typedintl-th-aa.json", gate.promise);
     let chart: ReturnType<typeof define> | undefined;
     // What the plugin makes of `import("./chart")`: the files beside it, the definition in it.
     const module = loadWithWords(() => {
-      preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
-      return Promise.resolve().then(() => {
-        chart = define("g7:chart", "typedintl-*-aa");
-        return { draw: "chart" };
-      });
+      preloadNamespaces([group(AT.aa)]);
+      return Promise.resolve()
+        .then(() => {
+          chart = define("g7:chart", "typedintl-*-aa");
+          return { draw: "chart" };
+        })
+        .then(group.settled);
     });
     let done = false;
     void module.finally(() => {
@@ -156,22 +183,22 @@ describe("a words-files group", () => {
   });
 
   it("loadWithWords rejects when a words file cannot be read", async () => {
-    const { define, i18n } = browserApp("g8");
+    const { group, i18n } = browserApp("g8");
     await i18n.intl.setLocale("th");
     const module = loadWithWords(() => {
-      preloadNamespaces([wordsGroup(define, "typedintl-*-zz")]);
-      return Promise.resolve({ draw: "chart" });
+      preloadNamespaces([group(AT.zz)]);
+      return Promise.resolve({ draw: "chart" }).then(group.settled);
     });
     await expect(module).rejects.toThrow("no typedintl-th-zz.json");
   });
 
   it("a route starts its component's files in the route's locale, and its loader waits for them", async () => {
-    const { define, i18n, reads } = browserApp("g9");
+    const { define, group, i18n, reads } = browserApp("g9");
     const table = define("g9:table", "typedintl-*-bb");
     const route = routeReads<FakeRoute>(
       { id: "/$locale/table", options: { loader: () => "rows" } },
       { loader: [] },
-      [wordsGroup(define, "typedintl-*-bb")],
+      [group(AT.bb)],
     );
     const context = { matches: [{ routeId: route.id, params: { locale: "th" } }] };
     await route.options.beforeLoad?.(context);

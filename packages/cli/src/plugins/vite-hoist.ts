@@ -21,7 +21,7 @@ import {
   TANSTACK_OPTIONS,
   type TanstackOption,
 } from "./route-reads.js";
-import { FILES_LOADER_ID } from "./vite-word-files.js";
+import { GROUPS_ID } from "./vite-word-files.js";
 
 // Namespaces loaded ahead of the code that reads them: hoisted beside each `import()` (started with
 // the chunk), and a route's reads outside components (loaded before that code runs).
@@ -861,9 +861,7 @@ function createEdits(code: string, importsAt: number) {
         : [`import { ${internal.join(", ")} } from ${JSON.stringify(INTERNAL_SPECIFIER)};\n`]),
     ];
     if (grouped)
-      imports.push(
-        `import { group as __typedintl_group } from ${JSON.stringify(FILES_LOADER_ID)};\n`,
-      );
+      imports.push(`import { group as __typedintl_group } from ${JSON.stringify(GROUPS_ID)};\n`);
     const added = `${lines.join("")}${imports.join("")}`;
     if (importsAt === 0) output.prepend(added);
     else output.appendLeft(importsAt, `\n${added}`);
@@ -916,7 +914,11 @@ async function hoistImports(
     edits.runtime.add("preloadNamespaces as __typedintl_preload");
     if (waits(entry.start)) {
       edits.output.prependLeft(entry.start, `__typedintl_loadWithWords(() => ${preload}`);
-      edits.output.appendRight(entry.end, "))");
+      // The namespaces a group of words files holds load once the module defined them.
+      const settled = preload.includes("__typedintl_group(")
+        ? ".then(__typedintl_group.settled)"
+        : "";
+      edits.output.appendRight(entry.end, `)${settled})`);
       edits.runtime.add("loadWithWords as __typedintl_loadWithWords");
     } else {
       edits.output.prependLeft(entry.start, preload);

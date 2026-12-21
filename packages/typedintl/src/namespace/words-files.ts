@@ -1,5 +1,5 @@
 import { isArr, isFn, isObj, own } from "@typedintl/shared";
-import { defineNamespace, makeGroup } from "../core/namespace.js";
+import { defineNamespace } from "../core/namespace.js";
 import type { Namespace } from "../core/types.js";
 
 /**
@@ -54,7 +54,7 @@ export function wordsFiles(
     pending: Promise<Record<string, unknown>>,
     again: () => Promise<Record<string, unknown>>,
   ) => Promise<Record<string, unknown>>,
-): WordsFiles {
+): (id: string, stem: string, locales?: readonly string[], rest?: Loaders) => Namespace<never> {
   const files = new Map<string, Promise<Record<string, unknown>>>();
   const settled = new Set<string>();
   const open = (found: unknown): Record<string, unknown> => {
@@ -90,12 +90,7 @@ export function wordsFiles(
     if (known === undefined) return start(file);
     return shared === undefined || settled.has(file) ? known : shared(known, () => start(file));
   };
-  const define = (
-    id: string,
-    stem: string,
-    locales: readonly string[] = all,
-    rest?: Loaders,
-  ): Namespace<never> => {
+  return (id, stem, locales = all, rest) => {
     const loaders: Record<string, () => Promise<unknown>> = { ...rest };
     for (const locale of locales) {
       // The shape of a loaded module: its default export is the words.
@@ -104,37 +99,6 @@ export function wordsFiles(
     }
     return defineNamespace(id, loaders);
   };
-  define.load = load;
-  return define;
-}
-
-/** What {@link wordsFiles} returns: defines a namespace from its words files. */
-export interface WordsFiles {
-  (id: string, stem: string, locales?: readonly string[], rest?: Loaders): Namespace<never>;
-  /** Reads a words file once: the words of each namespace it holds, by id. */
-  load: (file: string) => Promise<Record<string, unknown>>;
-}
-
-/**
- * The words files of namespaces that have one in every locale of the app, for code that loads
- * them ahead without their definitions (the entry of a large app's build, for its lazy pages).
- * Written by the `typedintl()` plugin, not by hand; a build that names no files drops it.
- *
- * @param files - What {@link wordsFiles} returned.
- * @param list - The files' stems, separated by commas: the first whole, the others by what
- *   follows its last `-` (`"typedintl-*-3fa9c2d1,77b0c4e2"`).
- * @returns What `preloadNamespaces` and a route's reads take in place of the namespaces.
- */
-export function wordsGroup(files: Pick<WordsFiles, "load">, list: string): object {
-  const [first = "", ...hashes] = list.split(",");
-  const prefix = first.slice(0, first.lastIndexOf("-") + 1);
-  const stems = first === "" ? [] : [first, ...hashes.map((hash) => prefix + hash)];
-  return makeGroup({
-    open: (locale) =>
-      Promise.all(stems.map((stem) => files.load(`${stem.replace("*", locale)}.json`))).then(
-        (found) => found.flatMap((words) => Object.keys(words)),
-      ),
-  });
 }
 
 /** Reads a words file of the client build: its text, or the parsed JSON. */

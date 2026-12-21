@@ -14,6 +14,7 @@ import {
   filesMatching,
   filesWith,
   fixtureCopy,
+  listsOf,
   padNamespaces,
   takeFetched,
   fixtures,
@@ -762,11 +763,14 @@ describe("a large app: the entry names words files", () => {
       expect(run.warnings).toEqual([]);
       const entry = run.files.get("main.js") ?? "";
       for (const route of ["checkout", "account"] as const) {
+        // The list's place, in the entry; the list itself, in the lists' chunk.
         const call = new RegExp(
-          String.raw`preloadNamespaces\(\[[\w$]+\("typedintl-\*-(\w+)"\)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
+          String.raw`preloadNamespaces\(\[[\w$]+\("(\d+)"\)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
           "u",
         );
-        expect(call.exec(entry)?.[1]).toBe(groupOf(filesWith(run, GERMAN[route])[0] ?? "?"));
+        expect(listsOf(run)[Number(call.exec(entry)?.[1] ?? "-1")]).toBe(
+          `typedintl-*-${groupOf(filesWith(run, GERMAN[route])[0] ?? "?")}`,
+        );
         expect(entry).not.toContain(JSON.stringify(idOf(root, route)));
         const page = [...run.files].find(([name]) => name.startsWith(`assets/${route}-`))?.[1];
         expect(page).toContain(`(${JSON.stringify(idOf(root, route))}, "typedintl-*-`);

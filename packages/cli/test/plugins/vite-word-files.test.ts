@@ -11,6 +11,7 @@ import {
   filesMatching,
   filesWith,
   fixtureCopy,
+  listsOf,
   padNamespaces,
   groupOf,
   isRender,
@@ -222,11 +223,9 @@ describe("a large app: the entry names words files", () => {
       ].toSorted();
       expect(new Set(groups).size).toBe(2);
       const entry = run.files.get("main.js") ?? "";
-      expect(entry).toMatch(
-        new RegExp(
-          String.raw`[\w$]+\("typedintl-\*-${groups[0] ?? "?"},${groups[1] ?? "?"}"\)\]\),[^\n]*checkout-`,
-          "u",
-        ),
+      const at = /preloadNamespaces\(\[[\w$]+\("(\d+)"\)\]\),[^\n]*checkout-/u.exec(entry)?.[1];
+      expect(listsOf(run)[Number(at ?? "-1")]).toBe(
+        `typedintl-*-${groups[0] ?? "?"},${groups[1] ?? "?"}`,
       );
       const render = await renderer(run);
       await expect(render("de", "checkout")).resolves.toBe(
@@ -253,7 +252,7 @@ describe("a large app: the entry names words files", () => {
           entry,
         )?.[1] ?? "";
       expect(hoisted("checkout")).toMatch(/^[\w$]+$/u);
-      expect(hoisted("account")).toMatch(/^[\w$]+\("typedintl-\*-[\da-f]{8}"\)$/u);
+      expect(hoisted("account")).toMatch(/^[\w$]+\("\d+"\)$/u);
       const render = await renderer(run);
       await expect(render("de", "checkout")).resolves.toBe(
         "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",

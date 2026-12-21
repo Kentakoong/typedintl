@@ -490,6 +490,18 @@ export const filesWith = (run: AppBuild, text: string): string[] =>
 export const wordsFileRe = (locale: string): RegExp =>
   new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{8}\.json$`, "u");
 
+/**
+ * The lists of words files a large app's build names (see `padNamespaces`): the lists' own chunk
+ * holds them, and the entry a list's place (`group("0")`).
+ */
+export function listsOf(run: AppBuild): string[] {
+  for (const code of run.files.values()) {
+    const found = /["`]((?:typedintl-\*-[\da-f,]+\|?)*)["`]\.split\(["`]\|["`]\)/u.exec(code);
+    if (found !== null) return (found[1] ?? "").split("|");
+  }
+  return [];
+}
+
 /** The group of a words file: the hash in its name, the same for every locale of the group. */
 export const groupOf = (file: string): string =>
   /typedintl-[A-Za-z-]+-([\da-f]{8})\.json/u.exec(file)?.[1] ?? "";

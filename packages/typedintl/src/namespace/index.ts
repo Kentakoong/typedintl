@@ -27,11 +27,10 @@ export {
   serverWordsFile,
   sharedWordsLoad,
   type WordsAssets,
-  type WordsFiles,
   wordsFiles,
-  wordsGroup,
   wordsFromAssets,
   wordsFromDirectory,
   type WordsReader,
   type WordsResponse,
 } from "./words-files.js";
+export { type WordsGroups, wordsGroups } from "./words-group.js";

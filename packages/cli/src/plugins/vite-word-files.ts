@@ -41,6 +41,11 @@ export { chunksPlugin, type WordsEntry } from "./vite-chunks.js";
 export const FILES_LOADER_ID = "\0typedintl-words-files";
 /** Matches {@link FILES_LOADER_ID}. */
 export const FILES_LOADER_RE = /^\0typedintl-words-files$/u;
+/** The module of a build's lists of words files (see `WordFiles.list`): a chunk of its own. */
+const LISTS_ID = "\0typedintl-words-lists";
+/** The module of a build's groups of words files, which the code that names them imports. */
+export const GROUPS_ID = "\0typedintl-words-groups";
+const LISTS_RE = /^\0typedintl-words-(?:lists|groups)$/u;
 
 /** Stands for the words folder as the chunk holding the loader reaches it, until chunks render. */
 const DIR_TOKEN = "__typedintl_words_dir__";
@@ -48,6 +53,8 @@ const DIR_TOKEN = "__typedintl_words_dir__";
 const tokenOf = (define: string): string =>
   `__typedintl_words_${createHash("sha256").update(define).digest("hex").slice(0, 12)}__`;
 const TOKEN_RE = /__typedintl_words_(?:dir|[\da-f]{12})__/gu;
+/** What stands for every list of a build (see `WordFiles.list`), in the module of the lists. */
+const LISTS_TOKEN = tokenOf("lists");
 
 const TRUSTED_EXPORT = "__typedintl_trusted";
 const COMPILED_EXPORT = "__typedintl_compiled";
@@ -209,22 +216,74 @@ function fileOf(members: readonly Member[], locale: string): string | undefined 
 }
 
 /** The loader module of a client build: the browser fetches a file beside the chunks. */
-function clientLoaderCode(locales: readonly string[], registers: boolean): string {
-  return [
-    `import { wordsFiles, wordsGroup } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+function clientLoaderCode(locales: readonly string[], registers: boolean, named: boolean): string {
+  const imports = [
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(registers
       ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`]
       : []),
-    "const read = (file) =>",
+  ];
+  const fetched = [
     `  fetch(new URL(${JSON.stringify(DIR_TOKEN)} + file, import.meta.url)).then((response) =>`,
-    '    response.ok ? response.json() : Promise.reject(new Error("[typedintl] " + file + ": " + response.status)));',
-    `const files = /*#__PURE__*/ wordsFiles(read, ${JSON.stringify(locales)}, trustedCatalog${registers ? ", registerCompiled" : ""});`,
-    "export default files;",
-    // Only the entry of a build that names words files imports it: any other build drops it.
-    "export const group = (list) => wordsGroup(files, list);",
+    '    response.ok ? response.json() : Promise.reject(new Error("[typedintl] " + file + ": " + response.status)))',
+  ];
+  const files = `wordsFiles(read, ${JSON.stringify(locales)}, trustedCatalog${registers ? ", registerCompiled" : ""})`;
+  if (!named) {
+    return [
+      `import { wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+      ...imports,
+      "const read = (file) =>",
+      ...fetched.slice(0, -1),
+      `${fetched.at(-1) ?? ""};`,
+      `export default /*#__PURE__*/ ${files};`,
+    ].join("\n");
+  }
+  // A build that names words files (see `WordFiles.list`): a file is read once, for the
+  // namespaces and for the groups that name it.
+  return [
+    `import { wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    ...imports,
+    "const reads = new Map();",
+    "export const read = (file) => {",
+    "  let reading = reads.get(file);",
+    "  if (reading === undefined) {",
+    "    reading =",
+    ...fetched.slice(0, -1).map((line) => `    ${line}`),
+    `    ${fetched.at(-1) ?? ""};`,
+    "    reads.set(file, reading);",
+    "    reading.catch(() => reads.delete(file));",
+    "  }",
+    "  return reading;",
+    "};",
+    `export default /*#__PURE__*/ ${files};`,
   ].join("\n");
 }
+
+/**
+ * The module of a build's groups of words files (see `WordFiles.list`), which the code that names
+ * them imports: the entry. The lists of names are a chunk of their own, fetched when the browser
+ * is idle after the app started, or by the first group that loads before. Not part of the loader
+ * module: the name of the lists' chunk changes with the words, and the runtime's chunk keeps its
+ * own.
+ */
+const groupsCode = (locales: readonly string[]): string =>
+  [
+    `import { wordsGroups } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `import { read } from ${JSON.stringify(FILES_LOADER_ID)};`,
+    "let lists;",
+    "const listed = () =>",
+    `  (lists ??= import(${JSON.stringify(LISTS_ID)}).then(`,
+    "    (module) => module.default,",
+    "    (error) => {",
+    "      lists = undefined;",
+    "      throw error;",
+    "    },",
+    "  ));",
+    `export const group = /*#__PURE__*/ wordsGroups(read, ${JSON.stringify(locales)}, listed);`,
+    'if (typeof window !== "undefined") {',
+    "  (window.requestIdleCallback ?? setTimeout)(() => listed().catch(() => undefined));",
+    "}",
+  ].join("\n");
 
 /** The Workers runtime's module, whose `env` holds a Worker's bindings. */
 export const WORKERS_SPECIFIER = "cloudflare:workers";
@@ -270,9 +329,11 @@ export const filesLoaderCode = (options: {
   readonly locales: readonly string[];
   readonly registers: boolean;
   readonly worker?: WorkerAssets | undefined;
+  /** Whether the client build names words files (see `WordFiles.list`). */
+  readonly named?: boolean | undefined;
 }): string =>
   options.client
-    ? clientLoaderCode(options.locales, options.registers)
+    ? clientLoaderCode(options.locales, options.registers, options.named === true)
     : serverLoaderCode(options.locales, options.registers, options.worker);
 
 /** What a definition is written from. */
@@ -327,8 +388,8 @@ export class WordFiles {
    * definition of the namespaces only its lazy pages read.
    *
    * @param defines - The definition modules' ids, each loaded already.
-   * @returns The token (replaced by the files' stems, see `wordsFiles`), and the definitions it
-   *   does not stand for: those whose words are not all in files.
+   * @returns The token (replaced by the list's place in the build's lists, see `wordsGroups`),
+   *   and the definitions it does not stand for: those whose words are not all in files.
    */
   list(defines: readonly string[]): {
     readonly token: string | undefined;
@@ -486,9 +547,16 @@ export class WordFiles {
     return this.built;
   }
 
-  /** Adds to `stems` what each list's token becomes: the stems of its definitions' files. */
+  /**
+   * Adds to `stems` what each list's token becomes, its place among the lists, and what
+   * {@link LISTS_TOKEN} becomes: every list, the stems of its definitions' files.
+   */
   private nameLists(stems: Map<string, string>): void {
-    for (const [token, defines] of this.lists) {
+    const lists: string[] = [];
+    // In the tokens' order: the same build names the same lists the same.
+    for (const [token, defines] of [...this.lists].toSorted(([left], [right]) =>
+      byCodeUnit(left, right),
+    )) {
       const names = new Set<string>();
       for (const define of defines) {
         const stem = stems.get(this.members.get(define)?.token ?? "");
@@ -497,8 +565,10 @@ export class WordFiles {
       // The first stem whole, the others by their hash: `typedintl-*-3fa9c2d1,77b0c4e2`.
       const [first = "", ...rest] = [...names].toSorted(byCodeUnit);
       const shared = first.lastIndexOf("-") + 1;
-      stems.set(token, [first, ...rest.map((stem) => stem.slice(shared))].join(","));
+      stems.set(token, String(lists.length));
+      lists.push([first, ...rest.map((stem) => stem.slice(shared))].join(","));
     }
+    stems.set(LISTS_TOKEN, lists.join("|"));
   }
 }
 
@@ -674,7 +744,7 @@ function resolveLoader(
   source: string,
   importer: string | undefined,
 ): string | { id: string; external: true } | null {
-  if (FILES_LOADER_RE.test(source)) return source;
+  if (FILES_LOADER_RE.test(source) || LISTS_RE.test(source)) return source;
   return source === WORKERS_SPECIFIER && importer === FILES_LOADER_ID
     ? { id: source, external: true }
     : null;
@@ -750,13 +820,16 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
       ...serverHooks(servers),
 
       resolveId: {
-        filter: { id: [FILES_LOADER_RE, WORKERS_SPECIFIER_RE] },
+        filter: { id: [FILES_LOADER_RE, LISTS_RE, WORKERS_SPECIFIER_RE] },
         handler: resolveLoader,
       },
 
       load: {
-        filter: { id: FILES_LOADER_RE },
+        filter: { id: [FILES_LOADER_RE, LISTS_RE] },
         async handler(id) {
+          // Every list, once chunks render: `"typedintl-*-3fa9c2d1,77b0c4e2|typedintl-*-..."`.
+          if (id === LISTS_ID) return `export default ${JSON.stringify(LISTS_TOKEN)}.split("|");`;
+          if (id === GROUPS_ID) return groupsCode((await host.ready()).config.locales ?? []);
           if (!FILES_LOADER_RE.test(id)) return null;
           const client = this.environment.config.consumer === "client";
           const mode = client ? undefined : await servers.modeOf(this.environment);
@@ -765,6 +838,7 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
             locales: (await host.ready()).config.locales ?? [],
             registers: await host.registers(this.environment),
             worker: mode?.worker,
+            named: isClientApp(this.environment) && (await host.namesFiles()),
           });
         },
       },

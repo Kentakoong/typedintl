@@ -620,8 +620,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // +25 B: a language the user picks while `ready()` loads the first locale is stored once that load settles. Measured 10882 B, no margin.
     // +75 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook (also the namespace runtime's switch), only a configured pick that became the locale. Measured 10967 B, no margin.
     // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 11557 B + 1%.
-    // +190 B over the 11557 B measured before, no margin: namespaces an app's entry names by their words files (`preloadNamespaces`, `loadWithWords` and a route's reads take a files group; the store reads its files and loads each namespace they hold once its module defined it). It takes the definitions of every lazy page's namespaces out of the entry (~110 B gzip each, less the files' names). Measured 11747 B.
-    maxGzipBytes: 11747,
+    maxGzipBytes: 11680,
   },
   {
     // The request namespace set alone: the Node and Worker words readers (`wordsFromDirectory`,
@@ -650,8 +649,7 @@ const BUDGETS: readonly SizeBudget[] = [
       "bundledWords",
     ],
     // Measured 8670 B + ~1%.
-    // +136 B, no margin: words-files groups (see the budget above). Measured 8806 B.
-    maxGzipBytes: 8806,
+    maxGzipBytes: 8760,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
@@ -676,9 +674,7 @@ const BUDGETS: readonly SizeBudget[] = [
     forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["wordsFiles"],
-    // +2 B: `load`, which `wordsGroup` reads the files through (an export of its own, ~130 B,
-    // only in a build that names words files). Measured 937 B, no margin.
-    maxGzipBytes: 937,
+    maxGzipBytes: 935,
   },
   {
     // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub.
