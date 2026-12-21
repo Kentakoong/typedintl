@@ -443,6 +443,15 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 192,
   },
   {
+    // `getDisplayName`, `compactWhenAbbreviated` and `enDash`: standalone exports of `/intl`, each
+    // shaken out when unused. Measured alone with the Intl cache they read.
+    name: "@typedintl/core/intl (names, compact, enDash)",
+    entry: "packages/typedintl/dist/intl/index.js",
+    exports: ["getDisplayName", "compactWhenAbbreviated", "enDash"],
+    // Measured 1133 B + ~1%.
+    maxGzipBytes: 1145,
+  },
+  {
     name: "@typedintl/core/seo",
     entry: "packages/typedintl/dist/seo/index.js",
     // Includes the route index built at define time (~0.5 KB): constant-time resolution at any

@@ -15,8 +15,11 @@ export {
   type IntlFormattersConfig,
   type PlainDateInput,
 } from "./formatters.js";
+export { compactWhenAbbreviated } from "./compact.js";
+export { getDisplayName } from "./display-name.js";
 export { selectPlural } from "./plural.js";
 export {
+  enDash,
   formatDateRange,
   formatDuration,
   formatNumberRange,
