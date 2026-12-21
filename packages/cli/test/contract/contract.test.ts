@@ -87,6 +87,14 @@ const tempDirs: string[] = [];
 afterAll(async () => {
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
 });
+/** One target per language, for a pull that only renames their paths. */
+const caseTargets = (go: string, json: string, py: string) =>
+  [
+    { lang: "go", file: `internal/${go}/c.go`, package: "apierr" },
+    { lang: "json", file: json },
+    { lang: "py", file: `${py}/c.py` },
+  ] as const;
+
 async function tempProject(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "typedintl-contract-test-"));
   tempDirs.push(dir);
@@ -948,6 +956,28 @@ describe("contract pull --gen go: / py:", () => {
     expect(result.leftover).toEqual(
       expect.arrayContaining(["notes.txt", ".git/HEAD", "link.txt", "od/precious.txt"]),
     );
+  });
+
+  it("keeps what it writes when a target changes only case or Unicode normalization", async () => {
+    const dir = await tempProject();
+    await writeFile(path.join(dir, "r.json"), TEXT);
+    const sources = createDiskSourceProvider(dir);
+    const nfc = "caf\u00E9";
+    const pull = (go: string, json: string, py: string) =>
+      pullContract(sources, { from: "r.json", gen: caseTargets(go, json, py) });
+    expect((await pull("ApiErr", "Pub.json", nfc)).issues).toEqual([]);
+    // On macOS and Windows each new path names the file just written over the old one.
+    const result = await pull("apierr", "pub.json", nfc.normalize("NFD"));
+    expect(result.issues).toEqual([]);
+    expect(result.removed).toEqual([]);
+    const kept = ["c.go", "problem.go", "problem_strict.go", "problem_release.go"].map(
+      (name) => `internal/apierr/${name}`,
+    );
+    for (const file of [...kept, "pub.json", `${nfc.normalize("NFD")}/c.py`]) {
+      // oxlint-disable-next-line no-await-in-loop -- One file at a time.
+      await expect(sources.readFile(file)).resolves.toMatch(/\S/u);
+    }
+    expect((await checkContract(sources)).findings).toEqual([]);
   });
 
   it("never deletes the registry a pull writes, though a previous target generated it", async () => {

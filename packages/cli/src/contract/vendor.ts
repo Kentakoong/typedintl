@@ -858,6 +858,9 @@ function lockPath(file: string): string {
   return `${unix.startsWith("/") ? "/" : ""}${parts.join("/")}`;
 }
 
+/** `file` as a case-insensitive, normalization-insensitive filesystem tells names apart. */
+const sameName = (file: string): string => file.normalize("NFC").toLowerCase();
+
 /**
  * Whether a pull may delete `file`: relative, inside the project root (whatever
  * --allow-outside-root says) and not under `.git`.
@@ -871,8 +874,10 @@ function deletable(file: string): boolean {
 /**
  * Delete what the previous lock's targets generated and this pull no longer does (a target
  * dropped, moved or switched to `runtime=none`), when the file still holds what was generated
- * (its hash in that lock, and the generated header or a registry). A file this pull writes, a path outside the root or under `.git`, a
- * symlink and a changed file are never deleted: they are returned as left over, never thrown.
+ * (its hash in that lock, and the generated header or a registry). A path outside the root or
+ * under `.git`, a symlink and a changed file are never deleted: they are returned as left over,
+ * never thrown. Nor is a file this pull writes, compared case-folded and NFC-normalized, as macOS
+ * and Windows name files: there a target that only changed case is the same file.
  */
 async function removeStale(
   sources: SourceProvider,
@@ -882,9 +887,9 @@ async function removeStale(
   const hashes = new Map(
     Object.entries(previous?.generated ?? {}).map(([file, hash]) => [lockPath(file), hash]),
   );
-  const written = new Set(writes.map((file) => lockPath(file)));
+  const written = new Set(writes.map((file) => sameName(lockPath(file))));
   const stale = [...targetFiles(previous?.targets ?? [])].filter(
-    ([file]) => !written.has(file) && hashes.has(file),
+    ([file]) => !written.has(sameName(file)) && hashes.has(file),
   );
   const removed: string[] = [];
   const leftover: string[] = [];
