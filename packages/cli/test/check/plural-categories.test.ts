@@ -72,16 +72,48 @@ describe("probePluralRules against the frozen baseline", () => {
     expect(en.accepted).toEqual(["one", "other", "two", "few"]);
   });
 
-  it("requires `one` besides `other` for a language the baseline lacks", () => {
-    const unknown = probePluralRules(rules(["one", "many", "other"], one), "zzz", "cardinal");
-    expect(unknown.required).toEqual(["one", "other"]);
+  it("requires only `other` for a language the baseline lacks, and accepts the runtime's", () => {
+    // Newer data may know `cv` or `tg`; Node 22 does not. The result must not depend on that.
+    const unknown = probePluralRules(rules(["one", "many", "other"], one), "tg", "cardinal");
+    expect(unknown.required).toEqual(["other"]);
     expect(unknown.accepted).toEqual(["one", "many", "other"]);
     const other = probePluralRules(
       rules(["other"], () => "other"),
-      "zzz",
+      "tg",
       "cardinal",
     );
     expect(other.required).toEqual(["other"]);
+  });
+
+  it.each([
+    ["vie", "cardinal", ["one", "other"], ["other"]],
+    ["spa", "ordinal", ["one", "other"], ["other"]],
+    ["bul", "ordinal", ["one", "two", "few", "other"], ["other"]],
+    [
+      "ara",
+      "cardinal",
+      ["zero", "one", "two", "few", "many", "other"],
+      ["zero", "one", "two", "few", "many", "other"],
+    ],
+    ["iw", "cardinal", ["one", "two", "other"], ["one", "two", "other"]],
+    ["in", "cardinal", ["other"], ["other"]],
+    ["sh", "cardinal", ["one", "few", "other"], ["one", "few", "other"]],
+    ["mo", "cardinal", ["one", "few", "other"], ["one", "few", "other"]],
+  ] as const)(
+    "reads the baseline of the language behind the alias tag %s (%s)",
+    (alias, type, runtime, required) => {
+      const info = probePluralRules(
+        rules([...runtime], () => "other"),
+        alias,
+        type,
+      );
+      expect(info.required).toEqual(required);
+    },
+  );
+
+  it("falls back to the first subtag for a tag Intl rejects", () => {
+    const info = probePluralRules(rules(["one", "other"], one), "en-", "cardinal");
+    expect(info.required).toEqual(["one", "other"]);
   });
 
   it("keeps a language with only `other` in the baseline requiring `other`", () => {
@@ -119,6 +151,6 @@ describe("the frozen baseline", () => {
     ]);
     expect(baselineCategories("gl", "cardinal")).toEqual(["one", "other"]);
     expect(baselineCategories("ja", "ordinal")).toEqual(["other"]);
-    expect(baselineCategories("zzz", "cardinal")).toBeUndefined();
+    expect(baselineCategories("tg", "cardinal")).toBeUndefined();
   });
 });

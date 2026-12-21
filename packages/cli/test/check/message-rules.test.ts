@@ -168,7 +168,7 @@ describe("plural-invalid-category", () => {
   });
 
   it("is a warning, so a branch the runtime's plural data has dropped does not fail check", async () => {
-    // Hebrew `many`: CLDR dropped it, and Node 24's ICU no longer picks it.
+    // Hebrew `many`: CLDR dropped it, and the ICU of Node 22.13 and later no longer picks it.
     const result = await run(
       {
         en: { k: "{count, plural, one {# file} other {# files}}" },

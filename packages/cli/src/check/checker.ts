@@ -794,7 +794,7 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
     : [];
   if (invalid.length > 0) {
     // A dead branch never shows, but the text is no wrong output either, and the categories come
-    // from the runtime's ICU data, which changes (Node 24 dropped Hebrew `many`): a warning.
+    // from the runtime's ICU data, which changes (Hebrew `many` is gone since Node 22.13): a warning.
     ctx.emit("plural-invalid-category", "warning", {
       locale: site.locale,
       key: site.key,
