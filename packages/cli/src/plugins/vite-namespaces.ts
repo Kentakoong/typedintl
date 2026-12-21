@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { parseSync } from "oxc-parser";
-import type { Environment, Plugin, ViteDevServer } from "vite";
+import type { Environment, Plugin, Rolldown, ViteDevServer } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
 import {
@@ -435,6 +435,44 @@ export function createWordsGrouping(
   };
 }
 
+/**
+ * The chunk of the namespace descriptors an entry reaches (each a few hundred bytes: the
+ * namespace's id and where its words are). The entry hoists a namespace beside each `import()`
+ * that needs it, so the entry reaches the descriptors of every lazy page, and each is shared with
+ * the lazy chunks that read it. Rolldown stops merging modules shared with an entry into the
+ * entry as soon as any group matches a module (the words group does, for words that stay code),
+ * and then each descriptor becomes a chunk of its own in the entry's static imports: hundreds of
+ * requests for a few bytes each. Named, they share one. A descriptor only lazy pages reach stays
+ * with its pages.
+ */
+export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
+
+/**
+ * The fewest descriptors an entry reaches for them to share a chunk: fewer stay with the entry,
+ * where a chunk of their own costs a request for a few hundred bytes.
+ */
+const MIN_DESCRIPTORS = 24;
+
+/**
+ * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), for one
+ * module graph of a client build, when the entry reaches at least {@link MIN_DESCRIPTORS}; `null`
+ * for any other module.
+ */
+export function createDescriptorsGrouping(
+  index: Pick<GroupingIndex, "resolvedNamespaces">,
+  client = true,
+): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
+  let enough: boolean | undefined;
+  return (id, getModuleInfo) => {
+    if (!client || !id.startsWith(DEFINE_PREFIX) || !reachesEntry(id, getModuleInfo)) return null;
+    enough ??=
+      (index.resolvedNamespaces?.() ?? []).filter(
+        ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
+      ).length >= MIN_DESCRIPTORS;
+    return enough ? DESCRIPTORS_CHUNK : null;
+  };
+}
+
 /** Whether a module is in the static-import closure of an entry. */
 function reachesEntry(id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null): boolean {
   const seen = new Set([id]);
@@ -498,6 +536,34 @@ type ManualChunks = (
   meta: { getModuleInfo: (id: string) => ChunkModuleInfo | null },
 ) => string | null | undefined | void;
 
+/** A Rolldown `codeSplitting` group. */
+type CodeSplittingGroup = NonNullable<
+  Exclude<Rolldown.OutputOptions["codeSplitting"], boolean | undefined>["groups"]
+>[number];
+
+/** The Rolldown groups of the words and of the descriptors (see {@link groupingPlugin}). */
+function typedintlGroups(
+  group: ReturnType<typeof createWordsGrouping>,
+  descriptors: ReturnType<typeof createDescriptorsGrouping>,
+): CodeSplittingGroup[] {
+  return [
+    {
+      debugName: "typedintl descriptors",
+      // With what they import (the words loader), or the chunk would import it back from the
+      // entry that imports the chunk, and run before it.
+      name: (id, context) => descriptors(id, (module) => context.getModuleInfo(module)),
+      priority: Number.MAX_SAFE_INTEGER,
+    },
+    {
+      debugName: "typedintl words",
+      // Only the catalog modules: what they import (typedintl) stays with the code.
+      includeDependenciesRecursively: false,
+      name: (id, context) => group(id, (module) => context.getModuleInfo(module)),
+      priority: Number.MAX_SAFE_INTEGER,
+    },
+  ];
+}
+
 /**
  * Puts each catalog module in its words chunk (see {@link createWordsGrouping}), in builds: a
  * Rolldown `codeSplitting` group (Vite 8), else `manualChunks` (Rollup, Vite 6 and 7). An app's
@@ -525,10 +591,15 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
 
     outputOptions(options) {
       if (strict) return null;
+      const rolldown = this.meta.rolldownVersion !== undefined;
       // One per output: its memo is of this build's module graph.
       const group = createWordsGrouping(index);
+      // A server's code is not fetched: no startup to keep few requests in.
+      const descriptors = createDescriptorsGrouping(
+        index,
+        this.environment?.config.consumer === "client",
+      );
       const theirs: unknown = Reflect.get(options, "manualChunks");
-      const rolldown = this.meta.rolldownVersion !== undefined;
       if (theirs !== undefined || !rolldown) {
         if (theirs !== undefined && typeof theirs !== "function") {
           ungrouped = true;
@@ -558,16 +629,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
         ...options,
         codeSplitting: {
           ...(typeof current === "object" ? current : {}),
-          groups: [
-            {
-              debugName: "typedintl words",
-              // Only the catalog modules: what they import (typedintl) stays with the code.
-              includeDependenciesRecursively: false,
-              name: (id, context) => group(id, (module) => context.getModuleInfo(module)),
-              priority: Number.MAX_SAFE_INTEGER,
-            },
-            ...groups,
-          ],
+          groups: [...typedintlGroups(group, descriptors), ...groups],
         },
       };
     },
