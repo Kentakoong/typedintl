@@ -699,8 +699,11 @@ function registrySource(
   const report = guarded(onIssue);
   // A loader gives a registry, or a module with a registry export.
   const fetchRegistry = async (loader: RegistryLoader): Promise<void> => {
-    loaded = registryOf(await loader());
-    checkDefined(loaded);
+    const fetched = registryOf(await loader());
+    // Checked before it is kept: an invalid registry never becomes the client's, and the next
+    // `preload()` loads again.
+    checkDefined(fetched);
+    loaded = fetched;
     for (const listener of listeners) guarded(listener)();
     // Later subscriptions are refused (the registry is loaded): nothing more to call.
     listeners.clear();

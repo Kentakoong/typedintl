@@ -235,4 +235,43 @@ describe("validation of a defined registry", () => {
     await client.preload();
     expect(issues.map((issue) => issue.kind)).toEqual(["registry-load-failed"]);
   });
+
+  it("keeps an invalid loaded registry out of the client, and a later load with a valid one works", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    const intl = { getLocale: () => "en", has: () => false, t: (key: string) => key };
+    const good = defineErrors({
+      name: "x",
+      version: "1.0.0",
+      domains: ["auth"],
+      codes: { "auth.denied": { status: 403 } },
+    });
+    const wrong = defineErrors({
+      name: "x",
+      version: "1.0.0",
+      domains: ["auth"],
+      // @ts-expect-error -- "other" is not a declared domain; the check runs at the first use
+      codes: { "other.x": { status: 400 } },
+    });
+    const registries = [wrong, good];
+    const issues: ErrorClientIssue[] = [];
+    let heard = 0;
+    const client = createErrorClient(() => Promise.resolve(registries.shift() ?? good), {
+      intl,
+      onIssue: (issue) => {
+        issues.push(issue);
+      },
+    });
+    client.subscribe(() => {
+      heard += 1;
+    });
+    await client.preload();
+    expect(issues.map((issue) => issue.kind)).toEqual(["registry-load-failed"]);
+    expect(client.ready).toBe(false);
+    expect(Object.keys(client.registry.codes)).toEqual([]);
+    expect(heard).toBe(0);
+    await client.preload();
+    expect(client.ready).toBe(true);
+    expect(Object.keys(client.registry.codes)).toContain("auth.denied");
+    expect(heard).toBe(1);
+  });
 });
