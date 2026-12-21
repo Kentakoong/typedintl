@@ -994,10 +994,59 @@ type UnionToIntersection<U> = (U extends unknown ? (k: U) => void : never) exten
   ? I
   : never;
 
+/** The case names of a `select`'s value type (`"a" | "other" | AnyString`: `"a" | "other"`). */
+type CaseNamesOf<V> = V extends string ? (string extends V ? never : V) : never;
+
+/**
+ * `true` for the `string` of a placeholder only printed plain; a `select` has case names. The
+ * names are read in an alias of their own: written here they would not distribute over `V`.
+ */
+type IsPlainValue<V> = [string] extends [V]
+  ? [V] extends [string]
+    ? [CaseNamesOf<V>] extends [never]
+      ? true
+      : false
+    : false
+  : false;
+
+/**
+ * What the messages `U` (a union of params) that format param `K` take for it, each as a function
+ * of its value. A message that only prints it plain is left out.
+ */
+type FormattedParamUses<U, K> = U extends unknown
+  ? K extends keyof U
+    ? IsPlainValue<U[K]> extends true
+      ? never
+      : (value: U[K]) => void
+    : never
+  : never;
+
+/**
+ * `I` (the intersection of `U`), with each param some message formats taking what its formats
+ * take, whatever the messages that only print it plain would add.
+ */
+type RepairParams<U, I> = {
+  [K in keyof I]: [FormattedParamUses<U, K>] extends [never]
+    ? I[K]
+    : [FormattedParamUses<U, K>] extends [(value: infer R) => void]
+      ? R
+      : never;
+};
+
+/**
+ * The params of several messages that one call fills (`t.list`, `t.map`, `t.match` over a union,
+ * a union of keys): `U` is the union of each message's params, and the call takes their
+ * intersection. A param one message prints plain (a `string`) and another formats would take
+ * nothing (`string & number`), so it takes what its formats take, as within one message (`"{a}"`
+ * and `"{a, number}"`: a `number`). Formats that share no value still take nothing. One message
+ * (most calls), or messages with the same params, come back as the intersection itself.
+ */
+type MergeParams<U, I = UnionToIntersection<U>> = [U] extends [I] ? I : RepairParams<U, I>;
+
 type MapEntryParams<
   TMap extends Record<string | number, string>,
   TSyntaxId extends string,
-> = UnionToIntersection<
+> = MergeParams<
   {
     [K in keyof TMap]: InferSyntaxParams<TSyntaxId, TMap[K]>;
   }[keyof TMap]
@@ -1011,10 +1060,7 @@ type RichMap<TMap extends Record<string | number, string>, TSyntaxId extends str
   readonly [K in keyof TMap]?: RichResult<InferSyntaxParams<TSyntaxId, TMap[K]>, P>;
 };
 
-type ListEntryParams<
-  TList extends readonly string[],
-  TSyntaxId extends string,
-> = UnionToIntersection<
+type ListEntryParams<TList extends readonly string[], TSyntaxId extends string> = MergeParams<
   {
     [K in keyof TList & number]: InferSyntaxParams<TSyntaxId, TList[K]>;
   }[keyof TList & number]
@@ -1028,7 +1074,7 @@ type MatchKey<TMap> = string extends TMap ? string | number : keyof TMap & (stri
 
 type SafeStringAt<T, K> = K extends keyof T ? (T[K] extends string ? T[K] : string) : string;
 
-type MatchParams<TMap, TVal, TSyntaxId extends string> = UnionToIntersection<
+type MatchParams<TMap, TVal, TSyntaxId extends string> = MergeParams<
   TVal extends unknown ? InferSyntaxParams<TSyntaxId, SafeStringAt<TMap, TVal>> : never
 >;
 
@@ -1038,7 +1084,7 @@ type ArrayFieldParams<
   TArr extends readonly object[],
   K extends ArrayItemKeys<TArr>,
   TSyntaxId extends string,
-> = UnionToIntersection<
+> = MergeParams<
   TArr[number] extends infer Elem
     ? K extends keyof Elem
       ? InferSyntaxParams<TSyntaxId, Elem[K] & string>
@@ -1089,7 +1135,7 @@ type EveryKeyParams = { readonly [key: string]: unknown };
  * Params of a key, or of a union of keys (typed as a union, or narrowed by `t.has`): the params of
  * every member, intersected, since any of them may be the one looked up.
  */
-type KeyUnionParams<TCatalog, TSyntaxId extends string, TPath extends string> = UnionToIntersection<
+type KeyUnionParams<TCatalog, TSyntaxId extends string, TPath extends string> = MergeParams<
   TPath extends unknown ? KeyParams<TCatalog, TSyntaxId, TPath> : never
 >;
 
