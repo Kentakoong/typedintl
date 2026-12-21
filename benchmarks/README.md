@@ -31,17 +31,17 @@ Run `pnpm --filter @typedintl/benchmarks report` to regenerate both READMEs and 
 
 <!-- bench:results:start -->
 
-Last run: 2026-12-20 · typedintl `5cfd083` · 5 rounds. The stages ran on 3 machines, every library of a stage on the same one: compare rows within a table, not numbers across tables.
+Last run: 2026-12-21 · typedintl `d14e335` · 5 rounds. The stages ran on 3 machines, every library of a stage on the same one: compare rows within a table, not numbers across tables.
 
-- runtime: INTEL(R) XEON(R) PLATINUM 8573C (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.39,0.4,0.14] → [1.63,1.44,0.81] · 511 s
-- size: AMD EPYC 9V45 96-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.37,0.35,0.12] → [1.34,0.37,0.12] · 2 s
-- memory: AMD EPYC 9V45 96-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.34,0.37,0.12] → [1.63,0.44,0.15] · 8 s
-- typecheck: AMD EPYC 9V45 96-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.63,0.44,0.15] → [1.84,0.58,0.2] · 17 s
-- typecost: Intel(R) Xeon(R) 6975P-C (4 cores, 15 GiB) · linux 7.0.0-1021-aws (x64) · Node v24.24.0 · load average [1.35,0.39,0.14] → [1.83,0.87,0.34] · 94 s
-- firstload: Intel(R) Xeon(R) 6975P-C (4 cores, 15 GiB) · linux 7.0.0-1021-aws (x64) · Node v24.24.0 · load average [1.83,0.87,0.34] → [1.83,0.87,0.34] · 1 s
-- hydration: Intel(R) Xeon(R) 6975P-C (4 cores, 15 GiB) · linux 7.0.0-1021-aws (x64) · Node v24.24.0 · load average [1.83,0.87,0.34] → [1.83,0.87,0.34] · 1 s
+- runtime: Intel(R) Xeon(R) 6973P-C (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.72,0.47,0.16] → [1.33,1.22,0.68] · 464 s
+- size: AMD EPYC 9V74 80-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.51,0.5,0.18] → [1.51,0.5,0.18] · 3 s
+- memory: AMD EPYC 9V74 80-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.51,0.5,0.18] → [1.62,0.57,0.21] · 12 s
+- typecheck: AMD EPYC 9V74 80-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.62,0.57,0.21] → [1.63,0.65,0.24] · 24 s
+- typecost: AMD EPYC 9V74 80-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [1.43,0.48,0.19] → [2.89,1.34,0.54] · 110 s
+- firstload: AMD EPYC 9V74 80-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [2.89,1.34,0.54] → [2.89,1.34,0.54] · 1 s
+- hydration: AMD EPYC 9V74 80-Core Processor (4 cores, 16 GiB) · linux 7.0.0-1024-azure (x64) · Node v24.24.0 · load average [2.89,1.34,0.54] → [2.73,1.33,0.54] · 1 s
 
-Versions: `@typedintl/core@0.6.0`, `@typedintl/cli@0.6.0`, `i18next@27.2.11`, `i18next-icu@2.7.1`, `intl-messageformat@12.2.1`, `@formatjs/intl@6.2.1`, `@formatjs/cli@6.23.3`, `use-intl@4.15.2`, `@lingui/core@6.12.0`, `@lingui/cli@6.12.0`, `@inlang/paraglide-js@3.5.0`, `@inlang/plugin-message-format@4.6.3`, `typesafe-i18n@5.27.1`, `rosetta@1.1.0`, `esbuild@0.28.2`, `mitata@1.0.34`, `typescript@7.0.2`, `typescript-5.9@5.9.3`, `vite@8.4.1`.
+Versions: `@typedintl/core@0.7.0`, `@typedintl/cli@0.7.0`, `i18next@27.2.11`, `i18next-icu@2.7.1`, `intl-messageformat@12.2.1`, `@formatjs/intl@6.2.1`, `@formatjs/cli@6.23.3`, `use-intl@4.15.2`, `@lingui/core@6.12.0`, `@lingui/cli@6.12.0`, `@inlang/paraglide-js@3.5.0`, `@inlang/plugin-message-format@4.6.3`, `typesafe-i18n@5.27.1`, `rosetta@1.1.0`, `esbuild@0.28.2`, `mitata@1.0.34`, `typescript@7.0.2`, `typescript-5.9@5.9.3`, `vite@8.4.1`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="charts/runtime-dark.svg">
@@ -72,59 +72,59 @@ Versions: `@typedintl/core@0.6.0`, `@typedintl/cli@0.6.0`, `i18next@27.2.11`, `i
 
 Best per-round median of each cell, as calls per second. **Bold** is the fastest in the column; `n/a` means the library has no such feature (reasons below); `✗` would mean the output check failed and the cell was excluded.
 
-| Library                                   |    simple |    nested |   interp. |    plural |    select | num+date |      rich |   fallback |    switch | cold start |
-| ----------------------------------------- | --------: | --------: | --------: | --------: | --------: | -------: | --------: | ---------: | --------: | ---------: |
-| typedintl (namespace modules)             | **94.8M** | **94.3M** |     9.59M |     8.32M |     15.7M | **709K** |     12.5M |      91.8M |     9.45M |        n/a |
-| typedintl (simple syntax)                 |     91.8M |     91.8M |     8.55M | **11.0M** | **49.8M** |     368K |     1.94M |      89.7M | **9.99M** |       381K |
-| typedintl (ICU, runtime parser)           |     92.0M |     92.0M |     9.55M |     8.30M |     15.5M |     706K | **12.6M** |      89.6M |     9.88M |       204K |
-| typedintl (ICU, precompiled)              |     91.8M |     91.8M |     8.97M |     7.83M |     14.0M |     703K |     11.3M |      89.6M |     9.86M |       252K |
-| i18next                                   |      638K |      602K |      383K |      252K |      574K |    85.9K |       n/a |       532K |      173K |      43.3K |
-| i18next + i18next-icu                     |      796K |      735K |      581K |      184K |      709K |     175K |       n/a |       636K |      191K |      30.7K |
-| @formatjs/intl (runtime parse)            |      117K |      116K |      110K |     85.2K |      112K |    75.7K |      110K |      73.0K |     42.5K |      43.7K |
-| @formatjs/intl (`formatjs compile --ast`) |     54.2M |     51.0M |      104K |     77.0K |      102K |    70.7K |      104K |      71.1K |      194K |      49.4K |
-| use-intl (next-intl core)                 |     31.2M |     5.29M |     1.31M |      449K |     1.59M |     272K |     1.30M |      31.2M |      458K |      63.8K |
-| Lingui (compiled catalogs)                |     7.86M |     7.72M |     3.11M |      268K |     1.75M |     315K |       n/a |      7.59M |     1.31M |       820K |
-| Paraglide JS (compiled functions)         |     37.3M |     37.0M | **17.5M** |      962K |     37.6M |    22.1K |     11.7M | **691.9M** |     4.91M |  **8.30M** |
-| typesafe-i18n                             |     9.18M |     1.01M |     3.91M |     1.84M |      620K |     524K |       n/a |      9.04M |     84.7K |      17.7K |
-| rosetta (baseline)                        |     8.62M |     6.48M |     1.22M |     3.29M |     25.4M |     691K |       n/a |        n/a |     3.53M |      1.18M |
+| Library                                   |     simple |     nested |   interp. |    plural |    select |  num+date |      rich |    fallback |    switch | cold start |
+| ----------------------------------------- | ---------: | ---------: | --------: | --------: | --------: | --------: | --------: | ----------: | --------: | ---------: |
+| typedintl (namespace modules)             | **136.4M** | **136.8M** |     14.2M |     11.7M |     23.7M |     1.05M | **18.4M** |      133.4M |     14.6M |        n/a |
+| typedintl (simple syntax)                 |     130.3M |     126.7M |     13.3M | **16.8M** | **71.2M** |      542K |     2.81M |      126.9M |     13.9M |       614K |
+| typedintl (ICU, runtime parser)           |     130.9M |     130.8M |     14.2M |     11.9M |     23.2M |     1.04M |     18.1M |      127.9M |     14.7M |       298K |
+| typedintl (ICU, precompiled)              |     130.7M |     130.7M |     13.2M |     11.6M |     21.0M | **1.05M** |     16.6M |      127.8M | **14.9M** |       377K |
+| i18next                                   |      1.05M |       974K |      614K |      389K |      901K |      120K |       n/a |        835K |      265K |      55.1K |
+| i18next + i18next-icu                     |      1.30M |      1.18M |      954K |      273K |     1.11M |      253K |       n/a |       1.03M |      305K |      40.6K |
+| @formatjs/intl (runtime parse)            |       171K |       171K |      156K |      121K |      155K |      110K |      158K |        104K |     62.4K |      61.8K |
+| @formatjs/intl (`formatjs compile --ast`) |      75.2M |      71.6M |      148K |      110K |      144K |      102K |      149K |        102K |      305K |      69.3K |
+| use-intl (next-intl core)                 |      44.0M |      8.01M |     1.92M |      685K |     2.21M |      394K |     1.92M |       43.8M |      511K |      84.7K |
+| Lingui (compiled catalogs)                |      12.9M |      12.5M |     4.75M |      387K |     2.65M |      490K |       n/a |       12.2M |     1.86M |      1.21M |
+| Paraglide JS (compiled functions)         |      54.6M |      52.8M | **25.5M** |     1.44M |     52.9M |     30.0K |     15.3M | **1072.0M** |     7.34M |  **12.1M** |
+| typesafe-i18n                             |      13.2M |      1.55M |     5.78M |     2.65M |      958K |      809K |       n/a |       12.9M |      126K |      20.6K |
+| rosetta (baseline)                        |      13.0M |      9.69M |     1.72M |     4.92M |     37.1M |     1.04M |       n/a |         n/a |     5.18M |      1.73M |
 
 <details><summary>Simple key</summary>
 
-| Library                                   | ops/s |  median |     p75 | ±RME | round spread | vs fastest |
-| ----------------------------------------- | ----: | ------: | ------: | ---: | -----------: | ---------: |
-| typedintl (namespace modules)             | 94.8M | 10.5 ns | 10.7 ns | 0.6% |         6.2% |      1.00× |
-| typedintl (ICU, runtime parser)           | 92.0M | 10.9 ns | 11.0 ns | 0.5% |         6.0% |      1.03× |
-| typedintl (simple syntax)                 | 91.8M | 10.9 ns | 11.3 ns | 0.7% |         5.9% |      1.03× |
-| typedintl (ICU, precompiled)              | 91.8M | 10.9 ns | 11.3 ns | 0.7% |         0.5% |      1.03× |
-| @formatjs/intl (`formatjs compile --ast`) | 54.2M | 18.5 ns | 18.9 ns | 0.9% |         2.2% |      1.75× |
-| Paraglide JS (compiled functions)         | 37.3M | 26.8 ns | 28.9 ns | 1.4% |        12.3% |      2.54× |
-| use-intl (next-intl core)                 | 31.2M | 32.0 ns | 40.2 ns | 2.2% |        16.1% |      3.04× |
-| typesafe-i18n                             | 9.18M |  109 ns |  119 ns | 2.1% |         4.7% |     10.33× |
-| rosetta (baseline)                        | 8.62M |  116 ns |  128 ns | 2.0% |         1.6% |     11.00× |
-| Lingui (compiled catalogs)                | 7.86M |  127 ns |  132 ns | 2.7% |         3.8% |     12.06× |
-| i18next + i18next-icu                     |  796K | 1.26 µs | 1.29 µs | 6.8% |         9.8% |    119.18× |
-| i18next                                   |  638K | 1.57 µs | 1.75 µs | 7.2% |        12.1% |    148.65× |
-| @formatjs/intl (runtime parse)            |  117K | 8.52 µs | 8.61 µs | 1.1% |         2.4% |    807.67× |
+| Library                                   |  ops/s |  median |     p75 | ±RME | round spread | vs fastest |
+| ----------------------------------------- | -----: | ------: | ------: | ---: | -----------: | ---------: |
+| typedintl (namespace modules)             | 136.4M |  7.3 ns |  7.4 ns | 0.4% |         2.6% |      1.00× |
+| typedintl (ICU, runtime parser)           | 130.9M |  7.6 ns |  7.8 ns | 0.5% |        16.9% |      1.04× |
+| typedintl (ICU, precompiled)              | 130.7M |  7.7 ns |  7.9 ns | 0.5% |        16.5% |      1.04× |
+| typedintl (simple syntax)                 | 130.3M |  7.7 ns |  7.9 ns | 0.3% |        14.4% |      1.05× |
+| @formatjs/intl (`formatjs compile --ast`) |  75.2M | 13.3 ns | 14.7 ns | 0.7% |         3.0% |      1.81× |
+| Paraglide JS (compiled functions)         |  54.6M | 18.3 ns | 19.0 ns | 1.0% |        26.0% |      2.50× |
+| use-intl (next-intl core)                 |  44.0M | 22.7 ns | 25.9 ns | 1.4% |        16.9% |      3.10× |
+| typesafe-i18n                             |  13.2M | 76.0 ns | 84.4 ns | 1.9% |        21.3% |     10.36× |
+| rosetta (baseline)                        |  13.0M | 76.9 ns | 80.3 ns | 1.3% |        16.9% |     10.48× |
+| Lingui (compiled catalogs)                |  12.9M | 77.8 ns | 81.3 ns | 1.9% |        14.7% |     10.61× |
+| i18next + i18next-icu                     |  1.30M |  772 ns |  790 ns | 5.6% |         9.0% |    105.29× |
+| i18next                                   |  1.05M |  953 ns |  968 ns | 3.1% |         4.0% |    129.96× |
+| @formatjs/intl (runtime parse)            |   171K | 5.85 µs | 5.90 µs | 1.4% |        21.0% |    798.48× |
 
 </details>
 
 <details><summary>Nested key</summary>
 
-| Library                                   | ops/s |  median |     p75 | ±RME | round spread | vs fastest |
-| ----------------------------------------- | ----: | ------: | ------: | ---: | -----------: | ---------: |
-| typedintl (namespace modules)             | 94.3M | 10.6 ns | 11.1 ns | 0.7% |         0.3% |      1.00× |
-| typedintl (ICU, runtime parser)           | 92.0M | 10.9 ns | 10.9 ns | 0.5% |         0.3% |      1.02× |
-| typedintl (simple syntax)                 | 91.8M | 10.9 ns | 11.0 ns | 0.5% |         0.9% |      1.03× |
-| typedintl (ICU, precompiled)              | 91.8M | 10.9 ns | 11.2 ns | 0.5% |         3.6% |      1.03× |
-| @formatjs/intl (`formatjs compile --ast`) | 51.0M | 19.6 ns | 20.1 ns | 0.7% |         0.4% |      1.85× |
-| Paraglide JS (compiled functions)         | 37.0M | 27.0 ns | 28.9 ns | 1.5% |        10.1% |      2.55× |
-| Lingui (compiled catalogs)                | 7.72M |  130 ns |  133 ns | 2.8% |         2.1% |     12.21× |
-| rosetta (baseline)                        | 6.48M |  154 ns |  168 ns | 2.7% |         3.8% |     14.53× |
-| use-intl (next-intl core)                 | 5.29M |  189 ns |  226 ns | 2.7% |         6.5% |     17.83× |
-| typesafe-i18n                             | 1.01M |  988 ns | 1.03 µs | 5.6% |        11.1% |     93.13× |
-| i18next + i18next-icu                     |  735K | 1.36 µs | 1.44 µs | 7.8% |         7.0% |    128.16× |
-| i18next                                   |  602K | 1.66 µs | 1.74 µs | 7.2% |         4.9% |    156.58× |
-| @formatjs/intl (runtime parse)            |  116K | 8.61 µs | 8.66 µs | 0.3% |         1.6% |    811.09× |
+| Library                                   |  ops/s |  median |     p75 | ±RME | round spread | vs fastest |
+| ----------------------------------------- | -----: | ------: | ------: | ---: | -----------: | ---------: |
+| typedintl (namespace modules)             | 136.8M |  7.3 ns |  7.5 ns | 0.4% |        17.3% |      1.00× |
+| typedintl (ICU, runtime parser)           | 130.8M |  7.6 ns |  7.8 ns | 0.4% |        16.8% |      1.05× |
+| typedintl (ICU, precompiled)              | 130.7M |  7.7 ns |  7.8 ns | 0.4% |        16.9% |      1.05× |
+| typedintl (simple syntax)                 | 126.7M |  7.9 ns |  8.1 ns | 0.6% |        13.1% |      1.08× |
+| @formatjs/intl (`formatjs compile --ast`) |  71.6M | 14.0 ns | 14.3 ns | 0.7% |        17.1% |      1.91× |
+| Paraglide JS (compiled functions)         |  52.8M | 18.9 ns | 20.0 ns | 1.0% |        22.2% |      2.59× |
+| Lingui (compiled catalogs)                |  12.5M | 80.0 ns | 83.2 ns | 2.1% |        15.9% |     10.95× |
+| rosetta (baseline)                        |  9.69M |  103 ns |  111 ns | 1.4% |        17.1% |     14.13× |
+| use-intl (next-intl core)                 |  8.01M |  125 ns |  130 ns | 1.7% |        13.4% |     17.08× |
+| typesafe-i18n                             |  1.55M |  647 ns |  664 ns | 2.8% |        23.2% |     88.57× |
+| i18next + i18next-icu                     |  1.18M |  851 ns |  866 ns | 4.2% |        15.0% |    116.45× |
+| i18next                                   |   974K | 1.03 µs | 1.05 µs | 4.4% |        18.1% |    140.50× |
+| @formatjs/intl (runtime parse)            |   171K | 5.84 µs | 5.94 µs | 1.5% |        19.4% |    799.07× |
 
 </details>
 
@@ -132,39 +132,39 @@ Best per-round median of each cell, as calls per second. **Bold** is the fastest
 
 | Library                                   | ops/s |  median |     p75 | ±RME | round spread | vs fastest |
 | ----------------------------------------- | ----: | ------: | ------: | ---: | -----------: | ---------: |
-| Paraglide JS (compiled functions)         | 17.5M | 57.0 ns | 62.5 ns | 2.2% |        11.4% |      1.00× |
-| typedintl (namespace modules)             | 9.59M |  104 ns |  109 ns | 2.3% |        11.8% |      1.83× |
-| typedintl (ICU, runtime parser)           | 9.55M |  105 ns |  114 ns | 1.9% |        11.1% |      1.84× |
-| typedintl (ICU, precompiled)              | 8.97M |  111 ns |  124 ns | 2.4% |         9.2% |      1.95× |
-| typedintl (simple syntax)                 | 8.55M |  117 ns |  138 ns | 1.9% |         8.6% |      2.05× |
-| typesafe-i18n                             | 3.91M |  256 ns |  275 ns | 3.1% |         7.0% |      4.49× |
-| Lingui (compiled catalogs)                | 3.11M |  321 ns |  330 ns | 4.9% |         2.5% |      5.63× |
-| use-intl (next-intl core)                 | 1.31M |  761 ns |  784 ns | 5.8% |         4.2% |     13.34× |
-| rosetta (baseline)                        | 1.22M |  819 ns |  834 ns | 4.2% |         1.9% |     14.35× |
-| i18next + i18next-icu                     |  581K | 1.72 µs | 1.78 µs | 8.5% |         6.3% |     30.18× |
-| i18next                                   |  383K | 2.61 µs | 2.85 µs | 7.4% |         8.7% |     45.73× |
-| @formatjs/intl (runtime parse)            |  110K | 9.05 µs | 9.13 µs | 0.6% |         1.4% |    158.68× |
-| @formatjs/intl (`formatjs compile --ast`) |  104K | 9.57 µs | 9.64 µs | 0.5% |         1.8% |    167.81× |
+| Paraglide JS (compiled functions)         | 25.5M | 39.2 ns | 42.3 ns | 1.3% |        16.9% |      1.00× |
+| typedintl (ICU, runtime parser)           | 14.2M | 70.3 ns | 74.3 ns | 1.6% |        19.0% |      1.79× |
+| typedintl (namespace modules)             | 14.2M | 70.5 ns | 73.8 ns | 2.1% |        21.8% |      1.80× |
+| typedintl (simple syntax)                 | 13.3M | 75.2 ns | 78.1 ns | 2.0% |        22.6% |      1.92× |
+| typedintl (ICU, precompiled)              | 13.2M | 76.0 ns | 80.2 ns | 1.2% |        15.7% |      1.94× |
+| typesafe-i18n                             | 5.78M |  173 ns |  189 ns | 2.4% |         8.0% |      4.41× |
+| Lingui (compiled catalogs)                | 4.75M |  210 ns |  214 ns | 2.5% |        14.7% |      5.36× |
+| use-intl (next-intl core)                 | 1.92M |  522 ns |  541 ns | 3.0% |        17.1% |     13.30× |
+| rosetta (baseline)                        | 1.72M |  580 ns |  588 ns | 3.5% |        14.1% |     14.78× |
+| i18next + i18next-icu                     |  954K | 1.05 µs | 1.09 µs | 4.3% |        15.7% |     26.72× |
+| i18next                                   |  614K | 1.63 µs | 1.70 µs | 4.2% |        17.5% |     41.50× |
+| @formatjs/intl (runtime parse)            |  156K | 6.41 µs | 6.46 µs | 0.9% |        18.5% |    163.24× |
+| @formatjs/intl (`formatjs compile --ast`) |  148K | 6.76 µs | 6.89 µs | 1.6% |        18.9% |    172.11× |
 
 </details>
 
 <details><summary>Plural</summary>
 
-| Library                                   | ops/s |   median |      p75 | ±RME | round spread | vs fastest |
-| ----------------------------------------- | ----: | -------: | -------: | ---: | -----------: | ---------: |
-| typedintl (simple syntax)                 | 11.0M |  90.8 ns |  93.6 ns | 1.3% |         6.8% |      1.00× |
-| typedintl (namespace modules)             | 8.32M |   120 ns |   133 ns | 2.3% |         4.1% |      1.32× |
-| typedintl (ICU, runtime parser)           | 8.30M |   121 ns |   127 ns | 2.8% |         6.1% |      1.33× |
-| typedintl (ICU, precompiled)              | 7.83M |   128 ns |   136 ns | 2.1% |         4.4% |      1.41× |
-| rosetta (baseline)                        | 3.29M |   304 ns |   319 ns | 3.2% |         0.6% |      3.34× |
-| typesafe-i18n                             | 1.84M |   542 ns |   564 ns | 3.7% |         2.6% |      5.97× |
-| Paraglide JS (compiled functions)         |  962K |  1.04 µs |  1.10 µs | 6.2% |         4.3% |     11.45× |
-| use-intl (next-intl core)                 |  449K |  2.23 µs |  2.30 µs | 4.0% |         7.3% |     24.56× |
-| Lingui (compiled catalogs)                |  268K |  3.73 µs |  3.94 µs | 4.9% |         7.3% |     41.11× |
-| i18next                                   |  252K |  3.96 µs |  4.15 µs | 5.0% |         3.6% |     43.63× |
-| i18next + i18next-icu                     |  184K |  5.42 µs |  5.55 µs | 2.8% |         3.8% |     59.70× |
-| @formatjs/intl (runtime parse)            | 85.2K | 11.74 µs | 11.80 µs | 0.3% |         1.2% |    129.33× |
-| @formatjs/intl (`formatjs compile --ast`) | 77.0K | 12.98 µs | 13.02 µs | 0.7% |         1.9% |    142.97× |
+| Library                                   | ops/s |  median |     p75 | ±RME | round spread | vs fastest |
+| ----------------------------------------- | ----: | ------: | ------: | ---: | -----------: | ---------: |
+| typedintl (simple syntax)                 | 16.8M | 59.5 ns | 61.4 ns | 1.7% |        14.7% |      1.00× |
+| typedintl (ICU, runtime parser)           | 11.9M | 84.4 ns | 87.9 ns | 1.9% |        17.3% |      1.42× |
+| typedintl (namespace modules)             | 11.7M | 85.6 ns | 88.4 ns | 1.6% |        11.6% |      1.44× |
+| typedintl (ICU, precompiled)              | 11.6M | 85.9 ns | 89.5 ns | 1.4% |        19.8% |      1.44× |
+| rosetta (baseline)                        | 4.92M |  203 ns |  209 ns | 1.7% |        15.0% |      3.42× |
+| typesafe-i18n                             | 2.65M |  377 ns |  396 ns | 3.1% |        15.7% |      6.33× |
+| Paraglide JS (compiled functions)         | 1.44M |  694 ns |  706 ns | 4.2% |        17.7% |     11.67× |
+| use-intl (next-intl core)                 |  685K | 1.46 µs | 1.62 µs | 3.6% |        23.1% |     24.55× |
+| i18next                                   |  389K | 2.57 µs | 2.78 µs | 7.6% |         4.4% |     43.26× |
+| Lingui (compiled catalogs)                |  387K | 2.59 µs | 2.61 µs | 6.4% |        14.4% |     43.50× |
+| i18next + i18next-icu                     |  273K | 3.67 µs | 3.87 µs | 6.6% |        15.4% |     61.64× |
+| @formatjs/intl (runtime parse)            |  121K | 8.27 µs | 8.32 µs | 1.0% |        14.2% |    139.02× |
+| @formatjs/intl (`formatjs compile --ast`) |  110K | 9.13 µs | 9.15 µs | 0.2% |        14.4% |    153.49× |
 
 </details>
 
@@ -172,19 +172,19 @@ Best per-round median of each cell, as calls per second. **Bold** is the fastest
 
 | Library                                   | ops/s |  median |     p75 | ±RME | round spread | vs fastest |
 | ----------------------------------------- | ----: | ------: | ------: | ---: | -----------: | ---------: |
-| typedintl (simple syntax)                 | 49.8M | 20.1 ns | 21.1 ns | 0.6% |         2.7% |      1.00× |
-| Paraglide JS (compiled functions)         | 37.6M | 26.6 ns | 28.6 ns | 1.7% |        15.8% |      1.32× |
-| rosetta (baseline)                        | 25.4M | 39.4 ns | 41.9 ns | 1.2% |         3.7% |      1.96× |
-| typedintl (namespace modules)             | 15.7M | 63.6 ns | 67.5 ns | 2.2% |         6.4% |      3.17× |
-| typedintl (ICU, runtime parser)           | 15.5M | 64.5 ns | 71.2 ns | 2.3% |         3.0% |      3.21× |
-| typedintl (ICU, precompiled)              | 14.0M | 71.5 ns | 78.8 ns | 1.9% |         1.0% |      3.56× |
-| Lingui (compiled catalogs)                | 1.75M |  570 ns |  592 ns | 7.4% |         3.5% |     28.38× |
-| use-intl (next-intl core)                 | 1.59M |  627 ns |  656 ns | 3.6% |         1.5% |     31.21× |
-| i18next + i18next-icu                     |  709K | 1.41 µs | 1.55 µs | 5.8% |         9.9% |     70.24× |
-| typesafe-i18n                             |  620K | 1.61 µs | 1.69 µs | 3.8% |        11.2% |     80.21× |
-| i18next                                   |  574K | 1.74 µs | 1.80 µs | 9.1% |         7.7% |     86.73× |
-| @formatjs/intl (runtime parse)            |  112K | 8.95 µs | 8.98 µs | 0.3% |         0.6% |    445.36× |
-| @formatjs/intl (`formatjs compile --ast`) |  102K | 9.81 µs | 9.85 µs | 1.0% |         0.8% |    488.12× |
+| typedintl (simple syntax)                 | 71.2M | 14.0 ns | 14.1 ns | 0.5% |        16.3% |      1.00× |
+| Paraglide JS (compiled functions)         | 52.9M | 18.9 ns | 19.8 ns | 1.3% |        32.2% |      1.35× |
+| rosetta (baseline)                        | 37.1M | 27.0 ns | 29.0 ns | 1.4% |        14.4% |      1.92× |
+| typedintl (namespace modules)             | 23.7M | 42.2 ns | 45.4 ns | 1.3% |         4.5% |      3.01× |
+| typedintl (ICU, runtime parser)           | 23.2M | 43.1 ns | 46.1 ns | 1.8% |        19.8% |      3.07× |
+| typedintl (ICU, precompiled)              | 21.0M | 47.6 ns | 52.3 ns | 1.6% |        23.6% |      3.39× |
+| Lingui (compiled catalogs)                | 2.65M |  377 ns |  383 ns | 3.5% |        14.8% |     26.87× |
+| use-intl (next-intl core)                 | 2.21M |  453 ns |  463 ns | 3.5% |         4.0% |     32.24× |
+| i18next + i18next-icu                     | 1.11M |  901 ns |  917 ns | 5.5% |        18.9% |     64.17× |
+| typesafe-i18n                             |  958K | 1.04 µs | 1.08 µs | 2.4% |         2.6% |     74.30× |
+| i18next                                   |  901K | 1.11 µs | 1.14 µs | 6.1% |        14.4% |     79.03× |
+| @formatjs/intl (runtime parse)            |  155K | 6.43 µs | 6.57 µs | 1.5% |        16.5% |    457.89× |
+| @formatjs/intl (`formatjs compile --ast`) |  144K | 6.97 µs | 7.18 µs | 1.3% |        16.3% |    496.04× |
 
 </details>
 
@@ -192,19 +192,19 @@ Best per-round median of each cell, as calls per second. **Bold** is the fastest
 
 | Library                                   | ops/s |   median |      p75 | ±RME | round spread | vs fastest |
 | ----------------------------------------- | ----: | -------: | -------: | ---: | -----------: | ---------: |
-| typedintl (namespace modules)             |  709K |  1.41 µs |  1.58 µs | 4.3% |         1.5% |      1.00× |
-| typedintl (ICU, runtime parser)           |  706K |  1.42 µs |  1.54 µs | 4.8% |         1.5% |      1.00× |
-| typedintl (ICU, precompiled)              |  703K |  1.42 µs |  1.63 µs | 7.6% |         6.3% |      1.01× |
-| rosetta (baseline)                        |  691K |  1.45 µs |  1.56 µs | 6.3% |         6.5% |      1.03× |
-| typesafe-i18n                             |  524K |  1.91 µs |  2.00 µs | 4.5% |         6.3% |      1.35× |
-| typedintl (simple syntax)                 |  368K |  2.72 µs |  2.75 µs | 3.5% |         2.7% |      1.93× |
-| Lingui (compiled catalogs)                |  315K |  3.17 µs |  3.44 µs | 4.0% |         5.7% |      2.25× |
-| use-intl (next-intl core)                 |  272K |  3.68 µs |  3.86 µs | 5.3% |         4.3% |      2.61× |
-| i18next + i18next-icu                     |  175K |  5.72 µs |  5.77 µs | 4.1% |         1.5% |      4.06× |
-| i18next                                   | 85.9K | 11.64 µs | 11.75 µs | 2.2% |         1.2% |      8.26× |
-| @formatjs/intl (runtime parse)            | 75.7K | 13.20 µs | 13.24 µs | 0.6% |         2.6% |      9.37× |
-| @formatjs/intl (`formatjs compile --ast`) | 70.7K | 14.14 µs | 14.17 µs | 0.8% |         1.4% |     10.03× |
-| Paraglide JS (compiled functions)         | 22.1K | 45.18 µs | 45.35 µs | 0.4% |         0.9% |     32.05× |
+| typedintl (ICU, precompiled)              | 1.05M |   950 ns |   999 ns | 3.2% |        19.4% |      1.00× |
+| typedintl (namespace modules)             | 1.05M |   951 ns |  1.01 µs | 2.8% |        15.6% |      1.00× |
+| rosetta (baseline)                        | 1.04M |   960 ns |   973 ns | 2.4% |        17.6% |      1.01× |
+| typedintl (ICU, runtime parser)           | 1.04M |   964 ns |  1.06 µs | 2.2% |         6.9% |      1.01× |
+| typesafe-i18n                             |  809K |  1.24 µs |  1.26 µs | 2.3% |        16.3% |      1.30× |
+| typedintl (simple syntax)                 |  542K |  1.85 µs |  1.99 µs | 3.3% |        14.6% |      1.94× |
+| Lingui (compiled catalogs)                |  490K |  2.04 µs |  2.10 µs | 7.4% |        21.9% |      2.15× |
+| use-intl (next-intl core)                 |  394K |  2.54 µs |  2.63 µs | 8.3% |        15.0% |      2.67× |
+| i18next + i18next-icu                     |  253K |  3.96 µs |  4.03 µs | 3.6% |         3.4% |      4.16× |
+| i18next                                   |  120K |  8.34 µs |  8.42 µs | 2.3% |        15.1% |      8.78× |
+| @formatjs/intl (runtime parse)            |  110K |  9.10 µs |  9.13 µs | 0.3% |         2.9% |      9.57× |
+| @formatjs/intl (`formatjs compile --ast`) |  102K |  9.77 µs |  9.84 µs | 0.3% |        17.2% |     10.28× |
+| Paraglide JS (compiled functions)         | 30.0K | 33.33 µs | 33.74 µs | 0.7% |        14.2% |     35.08× |
 
 </details>
 
@@ -212,33 +212,33 @@ Best per-round median of each cell, as calls per second. **Bold** is the fastest
 
 | Library                                   | ops/s |  median |     p75 | ±RME | round spread | vs fastest |
 | ----------------------------------------- | ----: | ------: | ------: | ---: | -----------: | ---------: |
-| typedintl (ICU, runtime parser)           | 12.6M | 79.4 ns | 89.3 ns | 2.2% |         7.7% |      1.00× |
-| typedintl (namespace modules)             | 12.5M | 80.2 ns | 90.9 ns | 2.1% |         3.7% |      1.01× |
-| Paraglide JS (compiled functions)         | 11.7M | 85.4 ns |  102 ns | 2.9% |         5.9% |      1.08× |
-| typedintl (ICU, precompiled)              | 11.3M | 88.7 ns |  103 ns | 2.2% |        15.9% |      1.12× |
-| typedintl (simple syntax)                 | 1.94M |  514 ns |  542 ns | 6.4% |         8.8% |      6.48× |
-| use-intl (next-intl core)                 | 1.30M |  767 ns |  784 ns | 3.7% |         7.0% |      9.66× |
-| @formatjs/intl (runtime parse)            |  110K | 9.11 µs | 9.15 µs | 0.6% |         2.8% |    114.71× |
-| @formatjs/intl (`formatjs compile --ast`) |  104K | 9.64 µs | 9.68 µs | 0.8% |         2.2% |    121.39× |
+| typedintl (namespace modules)             | 18.4M | 54.4 ns | 57.8 ns | 1.2% |        17.0% |      1.00× |
+| typedintl (ICU, runtime parser)           | 18.1M | 55.4 ns | 59.4 ns | 1.1% |         2.6% |      1.02× |
+| typedintl (ICU, precompiled)              | 16.6M | 60.3 ns | 63.7 ns | 1.7% |        16.7% |      1.11× |
+| Paraglide JS (compiled functions)         | 15.3M | 65.5 ns | 77.2 ns | 2.5% |        48.3% |      1.20× |
+| typedintl (simple syntax)                 | 2.81M |  356 ns |  362 ns | 2.6% |         3.1% |      6.54× |
+| use-intl (next-intl core)                 | 1.92M |  521 ns |  528 ns | 1.9% |        15.5% |      9.58× |
+| @formatjs/intl (runtime parse)            |  158K | 6.33 µs | 6.57 µs | 3.4% |        14.7% |    116.23× |
+| @formatjs/intl (`formatjs compile --ast`) |  149K | 6.69 µs | 6.81 µs | 1.2% |        14.9% |    123.02× |
 
 </details>
 
 <details><summary>Missing key → fallback locale</summary>
 
-| Library                                   |  ops/s |   median |      p75 | ±RME | round spread | vs fastest |
-| ----------------------------------------- | -----: | -------: | -------: | ---: | -----------: | ---------: |
-| Paraglide JS (compiled functions)         | 691.9M |   1.4 ns |   1.5 ns | 1.1% |         4.8% |      1.00× |
-| typedintl (namespace modules)             |  91.8M |  10.9 ns |  11.4 ns | 0.5% |         4.5% |      7.54× |
-| typedintl (simple syntax)                 |  89.7M |  11.2 ns |  11.2 ns | 0.5% |         1.8% |      7.72× |
-| typedintl (ICU, runtime parser)           |  89.6M |  11.2 ns |  11.2 ns | 0.6% |        14.5% |      7.72× |
-| typedintl (ICU, precompiled)              |  89.6M |  11.2 ns |  11.2 ns | 0.5% |         0.3% |      7.72× |
-| use-intl (next-intl core)                 |  31.2M |  32.1 ns |  45.9 ns | 1.9% |         4.5% |     22.19× |
-| typesafe-i18n                             |  9.04M |   111 ns |   124 ns | 2.4% |        10.1% |     76.56× |
-| Lingui (compiled catalogs)                |  7.59M |   132 ns |   136 ns | 2.3% |         2.9% |     91.16× |
-| i18next + i18next-icu                     |   636K |  1.57 µs |  1.68 µs | 6.6% |        10.5% |   1087.42× |
-| i18next                                   |   532K |  1.88 µs |  2.03 µs | 6.7% |         6.8% |   1301.36× |
-| @formatjs/intl (runtime parse)            |  73.0K | 13.70 µs | 13.82 µs | 0.8% |         2.0% |   9479.54× |
-| @formatjs/intl (`formatjs compile --ast`) |  71.1K | 14.07 µs | 14.18 µs | 0.6% |         0.9% |   9734.93× |
+| Library                                   |   ops/s |  median |     p75 | ±RME | round spread | vs fastest |
+| ----------------------------------------- | ------: | ------: | ------: | ---: | -----------: | ---------: |
+| Paraglide JS (compiled functions)         | 1072.0M |  0.9 ns |  0.9 ns | 0.8% |         2.5% |      1.00× |
+| typedintl (namespace modules)             |  133.4M |  7.5 ns |  7.6 ns | 0.4% |         4.4% |      8.04× |
+| typedintl (ICU, runtime parser)           |  127.9M |  7.8 ns |  8.0 ns | 0.4% |         3.2% |      8.38× |
+| typedintl (ICU, precompiled)              |  127.8M |  7.8 ns |  8.0 ns | 0.4% |         3.2% |      8.39× |
+| typedintl (simple syntax)                 |  126.9M |  7.9 ns |  8.1 ns | 0.3% |         6.4% |      8.45× |
+| use-intl (next-intl core)                 |   43.8M | 22.9 ns | 24.4 ns | 1.4% |        11.5% |     24.50× |
+| typesafe-i18n                             |   12.9M | 77.6 ns | 87.8 ns | 1.5% |         4.7% |     83.23× |
+| Lingui (compiled catalogs)                |   12.2M | 81.8 ns | 86.8 ns | 2.4% |         3.9% |     87.66× |
+| i18next + i18next-icu                     |   1.03M |  972 ns |  986 ns | 4.3% |         7.9% |   1041.60× |
+| i18next                                   |    835K | 1.20 µs | 1.23 µs | 4.2% |         3.6% |   1284.39× |
+| @formatjs/intl (runtime parse)            |    104K | 9.58 µs | 9.65 µs | 0.4% |         3.2% |  10269.37× |
+| @formatjs/intl (`formatjs compile --ast`) |    102K | 9.77 µs | 9.86 µs | 1.1% |         8.1% |  10477.27× |
 
 </details>
 
@@ -246,19 +246,19 @@ Best per-round median of each cell, as calls per second. **Bold** is the fastest
 
 | Library                                   | ops/s |   median |      p75 | ±RME | round spread | vs fastest |
 | ----------------------------------------- | ----: | -------: | -------: | ---: | -----------: | ---------: |
-| typedintl (simple syntax)                 | 9.99M |   100 ns |   109 ns | 2.5% |         8.4% |      1.00× |
-| typedintl (ICU, runtime parser)           | 9.88M |   101 ns |   110 ns | 2.4% |         7.1% |      1.01× |
-| typedintl (ICU, precompiled)              | 9.86M |   101 ns |   117 ns | 2.6% |        15.1% |      1.01× |
-| typedintl (namespace modules)             | 9.45M |   106 ns |   120 ns | 2.1% |        14.0% |      1.06× |
-| Paraglide JS (compiled functions)         | 4.91M |   204 ns |   218 ns | 3.4% |         7.1% |      2.03× |
-| rosetta (baseline)                        | 3.53M |   283 ns |   301 ns | 3.7% |         2.4% |      2.83× |
-| Lingui (compiled catalogs)                | 1.31M |   762 ns |   783 ns | 3.9% |        11.7% |      7.61× |
-| use-intl (next-intl core)                 |  458K |  2.18 µs |  2.34 µs | 3.2% |       143.9% |     21.80× |
-| @formatjs/intl (`formatjs compile --ast`) |  194K |  5.15 µs |  5.28 µs | 1.4% |        11.0% |     51.43× |
-| i18next + i18next-icu                     |  191K |  5.23 µs |  5.25 µs | 4.8% |         5.3% |     52.26× |
-| i18next                                   |  173K |  5.80 µs |  5.86 µs | 4.0% |         7.9% |     57.91× |
-| typesafe-i18n                             | 84.7K | 11.80 µs | 12.27 µs | 1.3% |         4.0% |    117.96× |
-| @formatjs/intl (runtime parse)            | 42.5K | 23.51 µs | 23.63 µs | 0.5% |         1.7% |    234.95× |
+| typedintl (ICU, precompiled)              | 14.9M |  67.3 ns |  72.3 ns | 2.2% |         8.0% |      1.00× |
+| typedintl (ICU, runtime parser)           | 14.7M |  68.1 ns |  72.3 ns | 1.5% |        12.4% |      1.01× |
+| typedintl (namespace modules)             | 14.6M |  68.5 ns |  73.1 ns | 1.2% |        13.6% |      1.02× |
+| typedintl (simple syntax)                 | 13.9M |  72.0 ns |  82.3 ns | 2.4% |         5.7% |      1.07× |
+| Paraglide JS (compiled functions)         | 7.34M |   136 ns |   149 ns | 2.0% |         4.1% |      2.02× |
+| rosetta (baseline)                        | 5.18M |   193 ns |   206 ns | 1.8% |         4.3% |      2.87× |
+| Lingui (compiled catalogs)                | 1.86M |   538 ns |   552 ns | 2.6% |        13.4% |      8.00× |
+| use-intl (next-intl core)                 |  511K |  1.96 µs |  2.05 µs | 4.1% |       134.6% |     29.09× |
+| i18next + i18next-icu                     |  305K |  3.28 µs |  3.28 µs | 5.1% |         5.9% |     48.65× |
+| @formatjs/intl (`formatjs compile --ast`) |  305K |  3.28 µs |  3.30 µs | 3.2% |         4.0% |     48.70× |
+| i18next                                   |  265K |  3.77 µs |  3.78 µs | 5.5% |         4.5% |     56.00× |
+| typesafe-i18n                             |  126K |  7.94 µs |  8.22 µs | 1.4% |        18.5% |    117.94× |
+| @formatjs/intl (runtime parse)            | 62.4K | 16.02 µs | 16.11 µs | 0.4% |        13.4% |    237.94× |
 
 </details>
 
@@ -266,18 +266,18 @@ Best per-round median of each cell, as calls per second. **Bold** is the fastest
 
 | Library                                   | ops/s |   median |      p75 | ±RME | round spread | vs fastest |
 | ----------------------------------------- | ----: | -------: | -------: | ---: | -----------: | ---------: |
-| Paraglide JS (compiled functions)         | 8.30M |   120 ns |   137 ns | 2.1% |         5.6% |      1.00× |
-| rosetta (baseline)                        | 1.18M |   848 ns |   893 ns | 5.6% |         1.9% |      7.04× |
-| Lingui (compiled catalogs)                |  820K |  1.22 µs |  1.31 µs | 4.3% |        11.0% |     10.13× |
-| typedintl (simple syntax)                 |  381K |  2.62 µs |  2.65 µs | 2.8% |        11.0% |     21.79× |
-| typedintl (ICU, precompiled)              |  252K |  3.98 µs |  4.09 µs | 2.5% |         7.5% |     33.01× |
-| typedintl (ICU, runtime parser)           |  204K |  4.91 µs |  4.96 µs | 2.8% |         2.0% |     40.79× |
-| use-intl (next-intl core)                 | 63.8K | 15.67 µs | 18.38 µs | 4.9% |         4.7% |    130.15× |
-| @formatjs/intl (`formatjs compile --ast`) | 49.4K | 20.23 µs | 20.38 µs | 1.9% |        20.0% |    167.96× |
-| @formatjs/intl (runtime parse)            | 43.7K | 22.87 µs | 27.07 µs | 4.6% |        20.6% |    189.92× |
-| i18next                                   | 43.3K | 23.07 µs | 23.42 µs | 8.4% |        48.1% |    191.56× |
-| i18next + i18next-icu                     | 30.7K | 32.58 µs | 34.14 µs | 7.6% |        74.8% |    270.53× |
-| typesafe-i18n                             | 17.7K | 56.45 µs | 65.02 µs | 5.5% |        11.7% |    468.76× |
+| Paraglide JS (compiled functions)         | 12.1M |  82.3 ns |  94.3 ns | 1.9% |        11.4% |      1.00× |
+| rosetta (baseline)                        | 1.73M |   579 ns |   588 ns | 2.8% |        18.6% |      7.03× |
+| Lingui (compiled catalogs)                | 1.21M |   828 ns |   837 ns | 3.5% |         2.5% |     10.05× |
+| typedintl (simple syntax)                 |  614K |  1.63 µs |  1.71 µs | 6.6% |        16.4% |     19.79× |
+| typedintl (ICU, precompiled)              |  377K |  2.65 µs |  2.74 µs | 6.4% |        30.0% |     32.23× |
+| typedintl (ICU, runtime parser)           |  298K |  3.36 µs |  3.39 µs | 3.6% |        17.2% |     40.82× |
+| use-intl (next-intl core)                 | 84.7K | 11.80 µs | 14.17 µs | 5.1% |        10.8% |    143.38× |
+| @formatjs/intl (`formatjs compile --ast`) | 69.3K | 14.44 µs | 14.73 µs | 1.7% |        26.4% |    175.35× |
+| @formatjs/intl (runtime parse)            | 61.8K | 16.17 µs | 16.28 µs | 0.6% |        14.9% |    196.41× |
+| i18next                                   | 55.1K | 18.14 µs | 18.60 µs | 9.4% |        49.5% |    220.38× |
+| i18next + i18next-icu                     | 40.6K | 24.66 µs | 26.30 µs | 9.7% |        11.7% |    299.51× |
+| typesafe-i18n                             | 20.6K | 48.48 µs | 49.91 µs | 1.4% |        10.2% |    588.88× |
 
 </details>
 
@@ -333,24 +333,24 @@ Retained heap (`--expose-gc`, median of 3 processes) after importing the catalog
 | use-intl (next-intl core)                 |    2.2 MiB |             17.6 MiB |
 | Lingui (compiled catalogs)                |    4.0 MiB |              4.0 MiB |
 | Paraglide JS (compiled functions)         |   33.4 MiB |             33.4 MiB |
-| typesafe-i18n                             |    2.5 MiB |              4.2 MiB |
+| typesafe-i18n                             |    2.5 MiB |              4.1 MiB |
 | rosetta (baseline)                        |    2.4 MiB |              2.9 MiB |
 
 ### Type-checking (`tsc --noEmit`, TypeScript 7; lower is better)
 
 Wall-clock median of 3 runs for a 2,000-key catalog with one typed call per key; the 10-key project is the fixed cost (process start, library declarations).
 
-| Library                                 | 10 keys | 2,000 keys |      Δ | typed approach                                                                                                                                               |
-| --------------------------------------- | ------: | ---------: | -----: | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| typedintl (namespace modules)           |   86 ms |     379 ms | 293 ms | one namespace module per 50 keys (`defineMessages` + `#locales/*` imports); `t` from `loadNamespace(namespace)`, ICU params and types inferred               |
-| typedintl (simple syntax)               |   80 ms |     256 ms | 177 ms | `as const` catalog; keys and `{param}` names inferred                                                                                                        |
-| typedintl (simple syntax, `messagesOf`) |   83 ms |     289 ms | 206 ms | same catalog through `messagesOf(t)`: `m.section.key(params)`                                                                                                |
-| typedintl (ICU, runtime parser)         |   81 ms |     383 ms | 302 ms | `as const` catalog + `icuSyntax`; ICU params and types inferred                                                                                              |
-| i18next                                 |   89 ms |     971 ms | 883 ms | `CustomTypeOptions.resources`; keys, `{{params}}` and plural `count`                                                                                         |
-| use-intl (next-intl core)               |   83 ms |     707 ms | 623 ms | `createTranslator` with typed `messages`; ICU args inferred                                                                                                  |
-| @formatjs/intl (runtime parse)          |   76 ms |     380 ms | 305 ms | `FormatjsIntl.Message` ids augmentation; ids only, values untyped                                                                                            |
-| typesafe-i18n                           |   78 ms |     183 ms | 106 ms | `typesafeI18nObject` on a flat catalog (it types params of top-level keys only; its generator needs the TypeScript JS API, which TypeScript 7 does not ship) |
-| Paraglide JS (compiled functions)       |   77 ms |     267 ms | 190 ms | generated JS with JSDoc types (`allowJs`), the compiler's default output                                                                                     |
+| Library                                 | 10 keys | 2,000 keys |       Δ | typed approach                                                                                                                                               |
+| --------------------------------------- | ------: | ---------: | ------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| typedintl (namespace modules)           |  115 ms |     580 ms |  465 ms | one namespace module per 50 keys (`defineMessages` + `#locales/*` imports); `t` from `loadNamespace(namespace)`, ICU params and types inferred               |
+| typedintl (simple syntax)               |  104 ms |     384 ms |  280 ms | `as const` catalog; keys and `{param}` names inferred                                                                                                        |
+| typedintl (simple syntax, `messagesOf`) |  109 ms |     427 ms |  317 ms | same catalog through `messagesOf(t)`: `m.section.key(params)`                                                                                                |
+| typedintl (ICU, runtime parser)         |  110 ms |     589 ms |  479 ms | `as const` catalog + `icuSyntax`; ICU params and types inferred                                                                                              |
+| i18next                                 |  116 ms |    1454 ms | 1338 ms | `CustomTypeOptions.resources`; keys, `{{params}}` and plural `count`                                                                                         |
+| use-intl (next-intl core)               |  112 ms |    1032 ms |  920 ms | `createTranslator` with typed `messages`; ICU args inferred                                                                                                  |
+| @formatjs/intl (runtime parse)          |  100 ms |     584 ms |  485 ms | `FormatjsIntl.Message` ids augmentation; ids only, values untyped                                                                                            |
+| typesafe-i18n                           |  101 ms |     259 ms |  158 ms | `typesafeI18nObject` on a flat catalog (it types params of top-level keys only; its generator needs the TypeScript JS API, which TypeScript 7 does not ship) |
+| Paraglide JS (compiled functions)       |   98 ms |     403 ms |  305 ms | generated JS with JSDoc types (`allowJs`), the compiler's default output                                                                                     |
 
 Not typed: Lingui (compiled catalogs) (message ids are not typed (macros extract them)), rosetta (baseline) (keys are plain strings).
 
@@ -360,10 +360,10 @@ Not typed: Lingui (compiled catalogs) (message ids are not typed (macros extract
 
 | Form                                                            | TypeScript |  check |   total |   memory | instantiations | check vs catalog |
 | --------------------------------------------------------------- | ---------- | -----: | ------: | -------: | -------------: | ---------------: |
-| namespace modules (`defineMessages` + `TranslationOf`)          | 7          | 2.70 s |  3.48 s | 1653 MiB |      4,134,976 |             +19% |
-| one typed catalog (`as const` + `LocaleShape`, `t.scope("ns")`) | 7          | 2.26 s |  3.06 s | 1640 MiB |      4,463,036 |                — |
-| namespace modules (`defineMessages` + `TranslationOf`)          | 5.9        | 8.47 s | 10.88 s | 2069 MiB |      3,012,109 |             +11% |
-| one typed catalog (`as const` + `LocaleShape`, `t.scope("ns")`) | 5.9        | 7.62 s | 10.06 s | 1974 MiB |      3,200,297 |                — |
+| namespace modules (`defineMessages` + `TranslationOf`)          | 7          | 3.17 s |  3.96 s | 1653 MiB |      4,134,976 |             +25% |
+| one typed catalog (`as const` + `LocaleShape`, `t.scope("ns")`) | 7          | 2.53 s |  3.44 s | 1641 MiB |      4,463,036 |                — |
+| namespace modules (`defineMessages` + `TranslationOf`)          | 5.9        | 9.65 s | 12.64 s | 2043 MiB |      3,012,109 |             +12% |
+| one typed catalog (`as const` + `LocaleShape`, `t.scope("ns")`) | 5.9        | 8.65 s | 11.62 s | 1973 MiB |      3,200,297 |                — |
 
 ### App bundle and first load (Vite 8; lower is better)
 
@@ -375,12 +375,12 @@ A production client build, with the `typedintl()` plugin, of an app of 20 namesp
 
 ### Namespace hydration (lower is better)
 
-`hydrateNamespaces(i18n, { en: ids })` with every namespace module already in memory: the runtime's own cost of loading that many namespaces. Fastest and median of 5 fresh processes. 4,000 against 1,000 namespaces: 3.9× the time for 4× the namespaces.
+`hydrateNamespaces(i18n, { en: ids })` with every namespace module already in memory: the runtime's own cost of loading that many namespaces. Fastest and median of 5 fresh processes. 4,000 against 1,000 namespaces: 3.8× the time for 4× the namespaces.
 
 | Namespaces | fastest |  median | per namespace |
 | ---------: | ------: | ------: | ------------: |
-|      1,000 | 10.8 ms | 11.0 ms |       10.8 µs |
-|      4,000 | 41.7 ms | 45.0 ms |       10.4 µs |
+|      1,000 | 12.9 ms | 14.8 ms |       12.9 µs |
+|      4,000 | 48.7 ms | 49.7 ms |       12.2 µs |
 
 <!-- bench:results:end -->
 
