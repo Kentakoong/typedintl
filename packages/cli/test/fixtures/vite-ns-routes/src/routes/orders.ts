@@ -5,7 +5,7 @@ import { i18n, type Locale } from "../i18n";
 // A React Router route module: its loader and its meta read outside components.
 export function loader({ params }: { params: { lang: Locale } }) {
   return Promise.resolve({
-    count: i18n.forLocale(params.lang).t.scope(orders)("count", { count: 3 }),
+    count: i18n.forLocale(params.lang).t.scope(orders)("count", { count: "3" }),
   });
 }
 
