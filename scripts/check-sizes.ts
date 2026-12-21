@@ -650,7 +650,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~305 B: a registry given as a loader, `preload()` and `ready` (see core/errors). Measured 8211 B.
     // +~60 B: `subscribe` on the client (readiness listeners). Measured 8273 B.
     // +~10 B: the first-use registry check (a development-only call that production leaves empty). Measured 8365 B.
-    maxGzipBytes: 8450,
+    // +~100 B: the client keeps the registry's `codes` and `enums` instead of reading them through the registry for every problem (a client from a loader follows its registry), which brings `from()` back to its speed before the lazy registry. Measured 8470 B + 1%.
+    maxGzipBytes: 8480,
   },
   {
     name: "typedintl/errors (contract)",
@@ -859,7 +860,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // by every client of a binding). Measured 8253 B.
     // +~60 B: `subscribe` on the client (readiness listeners). Measured 8323 B.
     // +~10 B: the first-use registry check (see the client budget). Measured 8411 B.
-    maxGzipBytes: 8495,
+    // +~100 B: the client keeps the registry's `codes` and `enums` (see the client budget). Measured 8513 B + 1%.
+    maxGzipBytes: 8525,
   },
 ];
 

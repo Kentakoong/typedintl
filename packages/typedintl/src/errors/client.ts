@@ -164,7 +164,7 @@ function probes(env: Env, def: ParamDef | undefined): readonly unknown[] {
   const type = def?.type;
   if (type === "integer" || type === "number") return [0, 1, 2];
   if (type === "boolean") return ["true", "false"];
-  const values = type === "enum" ? (env.registry.enums[def?.enum ?? ""] ?? []) : [];
+  const values = type === "enum" ? (env.enums[def?.enum ?? ""] ?? []) : [];
   return ["\u0001", "\u0002", ...values];
 }
 
@@ -340,7 +340,7 @@ function enumLabel(env: Env, enumName: string, value: string): string | undefine
   if (named !== undefined) return translate(env, named.key);
   const other = find(env, `${base}_other`);
   if (other !== undefined) return translate(env, other.key, { value });
-  return env.registry.enums[enumName]?.includes(value) === true ? value : undefined;
+  return env.enums[enumName]?.includes(value) === true ? value : undefined;
 }
 
 /** Message arguments of a code's params. */
@@ -658,6 +658,8 @@ interface RegistrySource {
   readonly ready: () => boolean;
   /** Loads the registry (once); never rejects. */
   readonly load: () => Promise<void>;
+  /** The registry itself when the client was given one (not a loader). */
+  readonly fixed: ErrorRegistry | undefined;
   /** Calls `listener` once the registry is loaded. */
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -726,6 +728,7 @@ function registrySource(
     return pending ?? LOADED;
   };
   return {
+    fixed: loaded,
     get: () => {
       if (!tried) void load();
       return loaded ?? EMPTY_REGISTRY;
@@ -743,6 +746,19 @@ function registrySource(
   };
 }
 
+/**
+ * A loader's registry changes once, from the empty stand-in to the loaded one: the client's
+ * `registry`, `codes` and `enums` follow it.
+ */
+function followLoader(env: Env, source: RegistrySource): void {
+  if (source.fixed !== undefined) return;
+  Object.defineProperties(env, {
+    registry: { get: source.get },
+    codes: { get: () => source.get().codes },
+    enums: { get: () => source.get().enums },
+  });
+}
+
 function buildClient(
   source: RegistrySource,
   options: CreateErrorClientOptions<ErrorRegistry> & {
@@ -751,10 +767,13 @@ function buildClient(
   },
 ): ErrorClient<ErrorRegistry> {
   const report = guarded(options.onIssue);
+  const first = source.fixed ?? EMPTY_REGISTRY;
   const env: Env = {
-    get registry() {
-      return source.get();
-    },
+    // A registry given as a value is the same object for the client's life, so the client keeps
+    // its `codes` and `enums` and decoding never goes back through the registry.
+    registry: first,
+    codes: first.codes,
+    enums: first.enums,
     intl: options.intl,
     namespaces: namespaceNames(options.intl, options.namespace),
     adapters: options.adapters ?? DEFAULT_ADAPTERS,
@@ -774,6 +793,7 @@ function buildClient(
       return isFn(context) ? context() : context;
     }),
   };
+  followLoader(env, source);
   const decode = (input: unknown): Promise<AnyProblem> =>
     isResponse(input) ? parseResponse(env, input) : Promise.resolve(fromValue(env, input));
   const client = {

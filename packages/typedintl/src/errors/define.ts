@@ -128,28 +128,29 @@ export function defineErrors<const TRegistry extends RegistryInput>(
     name: input.name,
     version: input.version,
     ...(input.typeBase === undefined ? {} : { typeBase: input.typeBase }),
-    surfaces: undefined,
-    domains: undefined,
-    enums: undefined,
-    codes: undefined,
-    // Only a registry with context params has the key: the canonical JSON (and its hash) of every
-    // other registry stays as it was.
-    ...(Object.keys(context).length > 0 ? { context } : {}),
-    retired: undefined,
-    ...(isObj(extensions) ? { extensions } : {}),
   };
+  // Each field is built on first read and kept in the closure behind a getter that never changes,
+  // so a frozen, sealed or deep-frozen registry reads like any other. Fields are added in key
+  // order, never redefined, which keeps the object in V8's fast mode.
   const lazy = (key: string, build: () => unknown): void => {
+    let built = false;
+    let value: unknown;
     Object.defineProperty(defined, key, {
       enumerable: true,
       configurable: true,
       get() {
-        const value = build();
-        Object.defineProperty(defined, key, {
-          value,
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+        if (!built) {
+          value = build();
+          built = true;
+          // A plain data property reads fastest; a frozen or sealed registry refuses it (false,
+          // no throw) and keeps reading through the getter.
+          Reflect.defineProperty(defined, key, {
+            value,
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        }
         return value;
       },
     });
@@ -165,10 +166,14 @@ export function defineErrors<const TRegistry extends RegistryInput>(
   );
   lazy("enums", () => mergeField(input, "enums", {}));
   lazy("codes", () => mergeField(input, "codes", { ...TRANSPORT_CODES }));
+  // Only a registry with context params has the key: the canonical JSON (and its hash) of every
+  // other registry stays as it was.
+  if (Object.keys(context).length > 0) defined["context"] = context;
   // An entry inherited through several parents (a shared base) is the same object: listed once.
   lazy("retired", () =>
     unique<RetiredCode>([...(input.retired ?? []), ...parents.flatMap((parent) => parent.retired)]),
   );
+  if (isObj(extensions)) defined["extensions"] = extensions;
   Object.defineProperty(defined, REGISTRY_BRAND, { value: true });
   definitions.set(defined, { input, validate: options.validate !== false });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The object is exactly what DefinedRegistry<TRegistry> computes at the type level.

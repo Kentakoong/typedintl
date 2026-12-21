@@ -18,6 +18,7 @@ import type {
   TranslationFn,
 } from "../core/types.js";
 
+export { createErrorClientMock } from "./error-client.js";
 export { createEchoI18n, echoNamespaces, type EchoI18nOptions } from "./echo.js";
 export { createTestIntl, type TestIntlOptions } from "./intl.js";
 export {

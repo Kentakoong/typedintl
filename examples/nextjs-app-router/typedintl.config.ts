@@ -7,5 +7,7 @@ export default defineConfig({
   catalogs: "src/i18n/locales/{locale}/{namespace}.ts",
   include: ["src/**/*.{ts,tsx}"],
   // The shop's name reads the same in every locale: `untranslated` skips it.
+  // Error messages are looked up by code: `check` matches them against the registry instead.
+  errors: { registry: "src/i18n/api-errors.ts", namespace: "errors" },
   rules: { untranslated: ["warning", { allow: ["Typed Shop"] }] },
 });

@@ -24,3 +24,12 @@ describe("errorMessages from the registry type alone", () => {
     });
   });
 });
+
+describe("errorMessages without its registry type", () => {
+  it("is an error to leave the registry type out of the type-only form", () => {
+    // @ts-expect-error the registry type is missing, so nothing would be checked
+    errorMessages({ part: true })({ auth: { denied: { message: "{nope}" } } });
+    // @ts-expect-error the registry type is missing, so nothing would be checked
+    errorMessages()({ auth: { denied: { message: "{nope}" } } });
+  });
+});

@@ -310,6 +310,8 @@ function isSchemaIssue(value: unknown): value is SchemaIssueLike {
 
 interface Env {
   readonly registry: ErrorRegistry;
+  /** `registry.codes`, read once. */
+  readonly codes: ErrorRegistry["codes"];
   /** Declared values of each enum: a param value outside them is invalid. */
   readonly enums: EnumSets;
   readonly options: CreateProblemsOptions<ErrorRegistry>;
@@ -320,7 +322,7 @@ interface Env {
 }
 
 function codeDef(env: Env, code: string): CodeDef | undefined {
-  return Object.hasOwn(env.registry.codes, code) ? env.registry.codes[code] : undefined;
+  return Object.hasOwn(env.codes, code) ? env.codes[code] : undefined;
 }
 
 /** Calls `onInternal`; a throwing logger never breaks the response. */
@@ -562,7 +564,7 @@ function render(env: Env, error: unknown, context?: ProblemContext): Rendered {
 }
 
 function fromIssues(env: Env, issues: readonly SchemaIssueLike[]): ServerFieldProblem[] {
-  const isCode = (code: string): boolean => Object.hasOwn(env.registry.codes, code);
+  const isCode = (code: string): boolean => Object.hasOwn(env.codes, code);
   return issues.map((issue) => {
     const { code, params } = mapIssueToCode(issue, isCode);
     return { field: toDotPath(parseFieldPath(issue.path)), code, params };
@@ -621,6 +623,7 @@ export function createProblems<TRegistry extends ErrorRegistry>(
   checkDefined(registry);
   const env: Env = {
     registry,
+    codes: registry.codes,
     enums: enumSets(registry),
     options,
     typeBase: options.typeBase ?? registry.typeBase ?? "urn:typedintl:",

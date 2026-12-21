@@ -43,6 +43,10 @@ export type AnyField = FieldProblem;
 /** What decoding needs. */
 export interface DecodeEnv {
   readonly registry: ErrorRegistry;
+  /** `registry.codes` of the registry in use (read once per registry, not once per problem). */
+  readonly codes: ErrorRegistry["codes"];
+  /** `registry.enums` of the registry in use. */
+  readonly enums: ErrorRegistry["enums"];
   readonly adapters: readonly ErrorWireAdapter[];
   /** Never throws (a throwing user callback counts as `undefined`). */
   readonly supportId: (problem: AnyProblem) => string | undefined;
@@ -77,9 +81,9 @@ type Meta = Omit<ProblemMeta, "retryable" | "supportId"> & {
  * @returns The definition, or `undefined` for unknown codes.
  */
 export function codeDef(env: DecodeEnv, code: string | undefined): CodeDef | undefined {
-  return code !== undefined && Object.hasOwn(env.registry.codes, code)
-    ? env.registry.codes[code]
-    : undefined;
+  if (code === undefined) return undefined;
+  const { codes } = env;
+  return Object.hasOwn(codes, code) ? codes[code] : undefined;
 }
 
 /**
@@ -97,13 +101,14 @@ export function decodeCode(
   raw: unknown,
   field?: string,
 ): Decoded {
-  const def = codeDef(env, code);
+  const { codes } = env;
+  const def = code !== undefined && Object.hasOwn(codes, code) ? codes[code] : undefined;
   const fieldInfo = field === undefined ? {} : { field };
   if (!def || code === undefined) {
     env.report({ kind: "unknown-code", code, ...fieldInfo });
     return { kind: "unknown", params: copyParams(raw), invalid: [] };
   }
-  const decoded = decodeParams(def, raw, env.registry.enums);
+  const decoded = decodeParams(def, raw, env.enums);
   for (const entry of decoded.unknownEnums) {
     env.report({ kind: "unknown-enum-value", code, ...entry });
   }
@@ -222,7 +227,7 @@ function decodeNormalized(
   hint: DecodeHint,
 ): AnyProblem {
   const status = normalized.status ?? hint.status;
-  const code = domainCode(env.registry.codes, normalized.code, normalized.domain);
+  const code = domainCode(env.codes, normalized.code, normalized.domain);
   const fields = (normalized.fields ?? []).map((field) => decodeField(env, field));
   const decoded = decodeCode(env, code, normalized.params);
   const meta = {
