@@ -19,6 +19,8 @@ import {
   serveApp,
 } from "../helpers/namespace-build.js";
 import {
+  expectAdvancedChunks,
+  expectOwnHelper,
   expectPages,
   expectPreloadedApp,
   expectRoutedBuild,
@@ -515,7 +517,17 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
   );
 
   it("words the entry imports go with an app's own chunk of the entry's modules: no import cycle", async () => {
-    expect(await expectStartupWords("vite")).toEqual([]);
+    expect((await expectStartupWords("vite")).cycles).toEqual([]);
+  }, 120_000);
+
+  it("a module only one namespace's words import is in their chunk, with no chunking of the app's own", async () => {
+    const holders = await expectOwnHelper("vite");
+    expect(holders).toHaveLength(2);
+    for (const file of holders) expect(file).toMatch(/^assets\/typedintl-(?:en|de)-/u);
+  }, 120_000);
+
+  it("carries an app's advancedChunks groups into the build: they make their chunks, with no import cycle", async () => {
+    expect((await expectAdvancedChunks("vite")).length).toBeGreaterThan(0);
   }, 120_000);
 
   it("serves every page in both languages", async () => {

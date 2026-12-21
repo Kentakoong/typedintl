@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { coreDist, type ViteName } from "../helpers/namespace-build.js";
 import {
+  expectAdvancedChunks,
+  expectOwnHelper,
   expectPreloadedApp,
   expectRoutedBuild,
   expectSmallApp,
@@ -103,10 +105,28 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
   it.each(MAJORS)(
     "%s: words the entry imports go with an app's own chunk of the entry's modules: no import cycle",
     async (vite) => {
-      expect(await expectStartupWords(vite)).toEqual([]);
+      expect((await expectStartupWords(vite)).cycles).toEqual([]);
     },
     120_000,
   );
+
+  // On Rollup such a module is in the chunk of what the words import (`typedintl-runtime`); on
+  // Rolldown, in the words' own.
+  it.each(MAJORS)(
+    "%s: a module only one namespace's words import is in their chunk, with no import cycle",
+    async (vite) => {
+      const holders = await expectOwnHelper(vite);
+      // One chunk per language's words, or the one chunk of what the words import.
+      expect(holders).toHaveLength(vite === "vite83" ? 2 : 1);
+      const chunk = vite === "vite83" ? /^assets\/typedintl-(?:en|de)-/u : /^assets\/typedintl-/u;
+      for (const file of holders) expect(file).toMatch(chunk);
+    },
+    120_000,
+  );
+
+  it("vite83: carries an app's advancedChunks groups into the build: they make their chunks, with no import cycle", async () => {
+    expect((await expectAdvancedChunks("vite83")).length).toBeGreaterThan(0);
+  }, 120_000);
 
   // Three catalogs in a chain: a bundled namespace's words import another namespace's catalog,
   // and a third catalog imports the bundled one.

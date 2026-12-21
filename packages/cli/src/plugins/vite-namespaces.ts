@@ -476,7 +476,11 @@ export function withOwnImports(
   ): string | null => {
     const known = named.get(id);
     if (known !== undefined) return known;
-    // While its importers are read: an import cycle leads back here, and decides nothing.
+    // While its importers are read, the module has no chunk: modules that import each other lead
+    // back here. One of them then sees an importer without a chunk and stays with the code, and
+    // which one depends on the module asked for first. Either way it errs towards leaving a
+    // module out: all of a ring is taken only when nothing outside it but the words imports it,
+    // and a ring left out is in one chunk of the bundler's, as it was before.
     named.set(id, null);
     let name = group(id, getModuleInfo);
     const info = name === null ? getModuleInfo(id) : null;
@@ -809,6 +813,45 @@ function typedintlGroups(
   ];
 }
 
+/** Rolldown's chunking options: `output.codeSplitting`, and the older `output.advancedChunks`. */
+type ChunksOption = Exclude<Rolldown.OutputOptions["codeSplitting"], boolean | undefined>;
+
+const isChunksOption = (value: unknown): value is ChunksOption =>
+  typeof value === "object" && value !== null;
+
+/**
+ * The output options of a Rolldown build with typedintl's groups ahead of the app's own; `null`
+ * for a build with code splitting off. Beside an app's own groups, only the words that are
+ * loaded are grouped (see {@link onlyLoadedWords}).
+ */
+function rolldownOutput(
+  options: Rolldown.OutputOptions,
+  every: ReturnType<typeof createWordsGrouping>,
+  descriptors: ReturnType<typeof createDescriptorsGrouping>,
+): Rolldown.OutputOptions | null {
+  const current = options.codeSplitting;
+  if (current === false) return null;
+  // Rolldown reads the older `advancedChunks` only while `codeSplitting` is no object, and this
+  // sets one: an app's `advancedChunks` is carried into it, or its groups would be dropped. Each
+  // group keeps its priority, and its place after typedintl's.
+  const legacy: unknown = Reflect.get(options, "advancedChunks");
+  const carried = typeof current !== "object" && isChunksOption(legacy) ? legacy : undefined;
+  const own = typeof current === "object" ? current : (carried ?? {});
+  const groups = own.groups ?? [];
+  const group = groups.length > 0 ? onlyLoadedWords(every) : every;
+  const rest = { ...options };
+  // Carried, the older option is left out: Rolldown would warn that it ignores it.
+  if (carried !== undefined) Reflect.deleteProperty(rest, "advancedChunks");
+  return {
+    ...rest,
+    codeSplitting: { ...own, groups: [...typedintlGroups(group, descriptors), ...groups] },
+  };
+}
+
+/** The bundler's warning that a module is imported both ways, with what imports it dynamically. */
+const INEFFECTIVE_IMPORT_RE =
+  / is dynamically imported by (?<by>.+?) but also statically imported by /su;
+
 /**
  * Puts each catalog module in its words chunk (see {@link createWordsGrouping}), in builds: a
  * Rolldown `codeSplitting` group (Vite 8), else `manualChunks` (Rollup, Vite 6 and 7). An app's
@@ -872,17 +915,18 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
         // Rollup's option (Vite 6 and 7), and an app's own on Rolldown, where it is deprecated.
         return { ...options, ["manualChunks" as string]: manualChunks };
       }
-      const current = options.codeSplitting;
-      if (current === false) return null;
-      const groups = typeof current === "object" ? (current.groups ?? []) : [];
-      const group = groups.length > 0 ? onlyLoadedWords(every) : every;
-      return {
-        ...options,
-        codeSplitting: {
-          ...(typeof current === "object" ? current : {}),
-          groups: [...typedintlGroups(group, descriptors), ...groups],
-        },
-      };
+      return rolldownOutput(options, every, descriptors);
+    },
+
+    // Words an app's own chunking holds with their importer (see onlyLoadedWords) are in the
+    // chunk of the definition that loads them, and the bundler says of each that the `import()`
+    // moves nothing. True, and by design: the definition's import is typedintl's, not the app's.
+    onLog(_level, log) {
+      const by = INEFFECTIVE_IMPORT_RE.exec(log.message)?.groups?.["by"];
+      if (by?.split(", ").every((importer) => importer.includes(DEFINE_PREFIX.slice(1))) === true) {
+        return false;
+      }
+      return null;
     },
 
     // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).

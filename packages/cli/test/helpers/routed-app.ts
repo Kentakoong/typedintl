@@ -416,24 +416,83 @@ export async function expectPreloadedApp(
 
 /**
  * Builds the app whose entry reads the source-language words of some pages itself (words that
- * stay code, statically imported), as an app that keeps every module its entry reaches in one
- * chunk, and a page rendered from it.
+ * stay code, statically imported), with the app's own chunking: by default every module its
+ * entry reaches in one chunk. A page is rendered from the build when no script is in a cycle.
  *
- * @returns The scripts that import a script that imports them back: none.
+ * @returns The scripts that import a script that imports them back (none), and the build.
  */
-export async function expectStartupWords(vite: ViteName): Promise<string[]> {
+export async function expectStartupWords(
+  vite: ViteName,
+  output?: Record<string, unknown>,
+): Promise<{ cycles: string[]; run: AppBuild }> {
   const rolldown = (await loadVite(vite)).version.startsWith("8.");
   const run = await buildApp(manyNamespaces({ routes: true }), {
     name: `startup-words-${vite}`,
     vite,
     minify: true,
-    output: initialChunk(rolldown),
+    output: output ?? initialChunk(rolldown),
   });
   const cycles = staticCycles(run.files);
   // In a cycle with the entry, the words run before the runtime they call: nothing renders.
-  if (cycles.length > 0) return cycles;
+  if (cycles.length > 0) return { cycles, run };
+  // The words that stay code say so, and the bundler says nothing of the definitions' imports.
+  expect(run.warnings.filter((warning) => !warning.includes("cannot be precompiled"))).toEqual([]);
   const render = await runBuilt(run, "main.js", "renderPage");
   if (!isRender(render)) throw new TypeError("no renderer");
   await expect(render("de", "page7")).resolves.toBe("boot0 de,boot1 de,boot2 de | page7 de");
-  return cycles;
+  return { cycles, run };
+}
+
+/**
+ * The same app with its chunking under Rolldown's older `output.advancedChunks`: a group of one
+ * of its modules, then one of every module its entry reaches. Both groups make their chunks (the
+ * plugin carries the option into the `codeSplitting` it sets), nothing warns, and no chunk
+ * imports a chunk that imports it back.
+ */
+export async function expectAdvancedChunks(vite: ViteName): Promise<string[]> {
+  const { cycles, run } = await expectStartupWords(vite, {
+    advancedChunks: {
+      groups: [
+        { name: "own-i18n", test: /[\\/]src[\\/]i18n\.ts$/u },
+        { name: "app", tags: ["$initial"] },
+      ],
+    },
+  });
+  expect(cycles).toEqual([]);
+  // The app's first group: its module is in a chunk of that name.
+  expect(filesMatching(run, /^assets\/own-i18n-[\w-]+\.js$/u)).toHaveLength(1);
+  // Its second: the entry and what it reaches are one chunk, with the first group's and
+  // typedintl's own as the only other scripts the page starts with.
+  const startup = startupOf(run).files.filter((file) => file !== "main.js");
+  expect(startup.filter((file) => !/^assets\/(?:own-i18n|typedintl)-/u.test(file))).toEqual([]);
+  return startup;
+}
+
+/**
+ * A small app with no chunking of its own, where the words of one lazy page import a module
+ * nothing else does (one per language): the module is in the words' chunk, no chunk imports a
+ * chunk that imports it back, and the page renders.
+ *
+ * @returns The scripts that hold the module, one per language.
+ */
+export async function expectOwnHelper(vite: ViteName): Promise<string[]> {
+  const root = smallApp(3, 10);
+  for (const locale of ["en", "de"]) {
+    const folder = path.join(root, "src/locales", locale);
+    writeFileSync(path.join(folder, "p0-extra.ts"), `export const extra = "own ${locale}";\n`);
+    writeFileSync(
+      path.join(folder, "p0.ts"),
+      [
+        'import { defineMessages } from "@typedintl/core";',
+        'import { extra } from "./p0-extra";',
+        `export default defineMessages({ title: "p0 ${locale}", extra });`,
+      ].join("\n"),
+    );
+  }
+  const run = await buildApp(root, { name: `own-helper-${vite}`, vite, minify: true });
+  expect(staticCycles(run.files)).toEqual([]);
+  const render = await runBuilt(run, "main.js", "renderPage");
+  if (!isRender(render)) throw new TypeError("no renderer");
+  await expect(render("de")).resolves.toContain("p0 de");
+  return [...run.files].filter(([, code]) => /own (?:en|de)/u.test(code)).map(([file]) => file);
 }
