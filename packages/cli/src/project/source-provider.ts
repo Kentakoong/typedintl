@@ -636,7 +636,8 @@ export function createDiskSourceProvider(
       }
     },
     async deleteFile(filePath) {
-      await deleteProjectFile(root, filePath, { allowOutsideRoot: options.allowOutsideRoot });
+      // Deletes stay inside the root, whatever allowOutsideRoot lets writes do.
+      await deleteProjectFile(root, filePath);
       clear();
     },
   };

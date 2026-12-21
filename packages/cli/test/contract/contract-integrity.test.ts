@@ -469,6 +469,46 @@ describe("contract versions of code lists without contractVersion", () => {
     expect(await pull()).toBe("2.0.0");
   });
 
+  it("keeps the version when only vendor fields change, as the upgrade re-pull does", async () => {
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    const pull = async () => (await pullContract(sources, { from: UPSTREAM })).lock?.version;
+    expect(await pull()).toBe("1.0.0");
+    // The layout an older pull vendored: the leftover fields under extensions, by code.
+    const vendored = obj(JSON.parse(await sources.readFile("errors.registry.json")));
+    const fields: Record<string, unknown> = {};
+    for (const [code, value] of Object.entries(obj(vendored["codes"]))) {
+      const def = obj(value);
+      fields[code] = def["x-code-list"];
+      delete def["x-code-list"];
+    }
+    const extensions = obj(vendored["extensions"]);
+    extensions["x-code-list"] = { ...obj(extensions["x-code-list"]), fields };
+    await sources.writeFile("errors.registry.json", `${JSON.stringify(vendored, null, 2)}\n`);
+    expect(await pull()).toBe("1.0.0");
+    // An upstream change to a field typedintl keeps as vendor data: no bump either.
+    await sources.writeFile(
+      UPSTREAM,
+      text(
+        codeList((list) => {
+          const [denied] = list;
+          if (denied !== undefined) denied["sessionEffect"] = "ended";
+        }),
+      ),
+    );
+    expect(await pull()).toBe("1.0.0");
+    // A title is on the wire: a patch.
+    await sources.writeFile(
+      UPSTREAM,
+      text(
+        codeList((list) => {
+          const [denied] = list;
+          if (denied !== undefined) denied["title"] = "Refused";
+        }),
+      ),
+    );
+    expect(await pull()).toBe("1.0.1");
+  });
+
   it("keeps a derived version out of sha256 and falls back to the lock's version", async () => {
     const changed = text(
       codeList((codes) => {

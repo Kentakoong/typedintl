@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -870,7 +870,9 @@ describe("contract pull --gen go: / py:", () => {
     stdout.length = 0;
     expect(await run(...from, "--gen", `go:${go},package=apierr,runtime=none`)).toBe(0);
     expect(stdout.at(-1)).toBe(`Removed ${runtime[0]}, ${runtime[1]} (no longer generated)`);
-    expect(stderr.join("\n")).toContain(`No longer generated, but changed since: ${runtime[2]}`);
+    expect(stderr.join("\n")).toContain(
+      `left in place (changed since, or not a file a pull deletes): ${runtime[2]}`,
+    );
     await expect(sources.readFile(runtime[0] ?? "")).rejects.toThrow(/not found/u);
     expect(await read(sources, runtime[2] ?? "")).toContain("// kept");
     // The package would not compile with it: check says so.
@@ -882,6 +884,84 @@ describe("contract pull --gen go: / py:", () => {
     // A file of the service's own next to it is not the contract's business.
     await sources.writeFile(runtime[0] ?? "", "package apierr\n");
     expect(await run("contract", "check")).toBe(0);
+  });
+
+  it("deletes only what the previous lock's targets generated, inside the root", async () => {
+    const dir = await tempProject();
+    const outside = await tempProject();
+    const precious = "precious\n";
+    await writeFile(path.join(dir, "r.json"), TEXT);
+    await mkdir(path.join(dir, ".git"));
+    await mkdir(path.join(dir, "real"));
+    await writeFile(path.join(outside, "precious.txt"), precious);
+    for (const file of ["notes.txt", "own.txt", ".git/HEAD", "real/precious.txt"]) {
+      // oxlint-disable-next-line no-await-in-loop -- Setup, in order.
+      await writeFile(path.join(dir, file), precious);
+    }
+    await symlink(path.join(dir, "own.txt"), path.join(dir, "link.txt"));
+    await symlink(path.join(dir, "real"), path.join(dir, "od"));
+    const trusted = createDiskSourceProvider(dir, { allowOutsideRoot: true });
+    const gen = [
+      { lang: "go", file: "internal/apierr/c.go", package: "apierr", runtime: "none" },
+    ] as const;
+    const options = { from: "r.json", gen };
+    expect((await pullContract(trusted, options)).issues).toEqual([]);
+    // A hand-made lock: targets and generated entries that name files a pull must never delete,
+    // each with the file's right hash.
+    const lockFile = path.join(dir, "errors.registry.lock.json");
+    const lock: unknown = JSON.parse(await readFile(lockFile, "utf8"));
+    if (!isLockJson(lock)) throw new TypeError("not a lock");
+    const traps = [
+      "notes.txt",
+      ".git/HEAD",
+      "../" + path.basename(outside) + "/precious.txt",
+      path.join(outside, "precious.txt"),
+      "link.txt",
+      "od/precious.txt",
+      "errors.registry.json",
+      "errors.registry.lock.json",
+    ];
+    const hash = fileHash(precious);
+    const crafted = {
+      ...lock,
+      targets: [
+        ...(Array.isArray(lock.targets) ? (lock.targets as unknown[]) : []),
+        ...traps.map((out) => ({ lang: "json", out })),
+      ],
+      generated: {
+        ...lock.generated,
+        ...Object.fromEntries([...traps, "own.txt"].map((file) => [file, hash])),
+      },
+    };
+    await writeFile(lockFile, `${JSON.stringify(crafted, null, 2)}\n`);
+    const result = await pullContract(trusted, options);
+    expect(result.issues).toEqual([]);
+    expect(result.removed).toEqual([]);
+    for (const file of ["notes.txt", "own.txt", ".git/HEAD", "real/precious.txt"]) {
+      // oxlint-disable-next-line no-await-in-loop -- One file at a time.
+      expect(await readFile(path.join(dir, file), "utf8")).toBe(precious);
+    }
+    expect(await readFile(path.join(outside, "precious.txt"), "utf8")).toBe(precious);
+    expect(await readFile(path.join(dir, "errors.registry.json"), "utf8")).toBe(TEXT);
+    // A free-form generated entry is never a candidate; the others are left over, not thrown.
+    expect(result.leftover).not.toContain("own.txt");
+    expect(result.leftover).toEqual(
+      expect.arrayContaining(["notes.txt", ".git/HEAD", "link.txt", "od/precious.txt"]),
+    );
+  });
+
+  it("never deletes the registry a pull writes, though a previous target generated it", async () => {
+    const sources = createMemorySourceProvider({ "upstream/errors.registry.json": TEXT });
+    const from = "upstream/errors.registry.json";
+    const json = [{ lang: "json", file: "errors.registry.json" }] as const;
+    expect(
+      (await pullContract(sources, { from, out: "vendor/old.json", gen: json })).issues,
+    ).toEqual([]);
+    const go = [{ lang: "go", file: "internal/apierr/c.go", package: "apierr" }] as const;
+    const result = await pullContract(sources, { from, gen: go });
+    expect(result.removed).toEqual([]);
+    expect(await sources.readFile("errors.registry.json")).toBe(TEXT);
+    expect((await checkContract(sources)).findings).toEqual([]);
   });
 
   it("records params=none and go-type in the lock, and regenerates the same way", async () => {

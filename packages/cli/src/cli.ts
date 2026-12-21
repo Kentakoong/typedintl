@@ -1790,7 +1790,7 @@ async function runContractPull(
   }
   if (result.leftover !== undefined && result.leftover.length > 0) {
     ctx.io.stderr(
-      `${ERROR_PREFIX} No longer generated, but changed since: ${result.leftover.map((file) => shown(file)).join(", ")}. Delete them if nothing else needs them.`,
+      `${ERROR_PREFIX} No longer generated, but left in place (changed since, or not a file a pull deletes): ${result.leftover.map((file) => shown(file)).join(", ")}. Delete them if nothing else needs them.`,
     );
   }
   return 0;
