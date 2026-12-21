@@ -185,6 +185,28 @@ Files are told by extension: images, fonts, audio and video, archives, documents
 
 See [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-Node-Servers) and [TanStack Start](https://github.com/Kentakoong/typedintl/wiki/Integrating-with-TanStack-Start).
 
+## Localizing a stored link
+
+A link stored without a locale (`/explore`) in an app whose page routes start with the locale reads as a page in the locale "explore". `localizeSiteHref` from `@typedintl/core/seo` gives the address the locale redirect would send it to, so the link goes there in one step. It answers as `resolveLocaleRoute` does for the same `basePath`, `ignoredPaths` and `trailingSlash`, and needs routes with `prefixMode: "always"` (the redirect has no other mode; any other throws).
+
+```ts
+import { defineLocalizedRoutes, localizeSiteHref } from "@typedintl/core/seo";
+
+const routes = defineLocalizedRoutes({
+  locales: ["en", "th"],
+  defaultLocale: "en",
+  prefixMode: "always",
+});
+const options = { basePath: "/app", ignoredPaths: ["/api"] };
+
+localizeSiteHref(routes, "/app/explore?tab=new#top", "th", options); // "/app/th/explore?tab=new#top"
+localizeSiteHref(routes, "/app/en/explore", "th", options); // "/app/en/explore": a named locale stays
+localizeSiteHref(routes, "/app/api/health", "th", options); // "/app/api/health": ignored paths and files stay
+localizeSiteHref(routes, "https://docs.example.com", "th", options); // not a path of this site: as given
+```
+
+A path that names a locale in its plain spelling comes back exactly as given; one in another case or with escapes gets the redirect's spelling (`/TH/x` is `/th/x`). It does not translate `pathnames` (use `withLocale` for a typed route) and it does not sanitize: what is not a path of this site (`//host`, `/\host`, `javascript:`, a value with a leading space or control character) is returned unchanged, so validate untrusted hrefs before you render them.
+
 ## Matching a stored locale in the browser
 
 `matchLocale` and `canonicalizeLocale` come from `@typedintl/core` as well as `@typedintl/core/server`, so browser code can normalize a stored or typed locale without importing a server entry. Both are the same functions with the same results; the entry reads no cookie, header or `node:` module.
@@ -481,6 +503,7 @@ apiErrors.enums.plan; // ["free", "pro"]
 - `createUseTranslationsMock` and `createUseLocaleMock` stand in for the hooks. `createUseLocaleMock(() => state.locale)` takes a function for a test that changes locale.
 - `createTestIntl` is a real instance that records misses, and throws on a bad param (`strictParams: "throw"` by default; pass `"warn"` or `false` for a test that passes bad params on purpose). `createTestIntl({ strict: true })` makes `intl.verify()` throw a `MissError` for a read before its namespace loaded; pass a list (`strict: ["missing", "not-loaded"]`) for other kinds.
 - `createMissRecorder({ strict })` records typed miss events for any instance: pass its `onMissing` to `createIntl` or `defineI18n`. `expectNoMisses(source, match?)` and `expectMiss(source, match)` assert on them by `kind`, `key`, `keyPrefix`, `locale` and `namespace`, so a test never matches warning text. `misses.verify()` throws a `MissError` when a miss of a `strict` kind was recorded: call it where the test ends, since `t()` contains whatever `onMissing` throws.
+- `failOnMisses(afterEach)` in a test set-up file is the whole gate in one call: a strict recorder hears every instance built with `onMissing: relayMisses`, and each test fails with a `MissError` when it read a message before its namespace loaded. It takes the runner's `afterEach` (so `/testing` imports no framework) and returns the recorder with a `stop()` that takes the set-up away.
 - `preloadAll(i18n, import.meta.glob("./locales/en/*.ts"))` loads every namespace of a glob in every locale. It takes lazy or eager globs, whole modules or (with `{ import: "default" }`) the namespaces themselves, and throws when the glob holds none.
 - `echoNamespaces()` is a `namespaces()` source whose messages are their own keys.
 
@@ -511,7 +534,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/intl`                     | Locale-bound formatters (numbers, dates, relative time, lists, collation, graphemes) and `selectPlural`                                                                                                                                                                                                                                                | 2.5 KB                         |
 | `@typedintl/core/server`                   | `detectLocale`, `resolveLocaleRoute`, `createLocaleMiddleware`, `runWithLocale`, `Vary` helpers                                                                                                                                                                                                                                                        | 5.0 KB                         |
 | `@typedintl/core/server/hono`              | Hono `i18nMiddleware` and `problemHandler` (0.8 KB alone) for `createProblems` errors                                                                                                                                                                                                                                                                  | 4.7 KB                         |
-| `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`, `pathLocale` (the locale of a pathname, browser-safe: 0.4 KB alone)                                                                                                                                                                                  | 4.6 KB                         |
+| `@typedintl/core/seo`                      | `defineLocalizedRoutes`, `getSeoMetadata`, `getSitemapEntries`, `getLocaleInfo`, `getLocaleName`, `pathLocale` (the locale of a pathname, browser-safe: 0.4 KB alone), `localizeSiteHref` (a stored link as the locale redirect sends it: 1.2 KB alone)                                                                                                | 5.3 KB                         |
 | `@typedintl/core/tabs`                     | `syncTabs`: a locale the user picks in one tab applies to the site's other tabs                                                                                                                                                                                                                                                                        | 0.6 KB                         |
 | `@typedintl/core/syntax/icu`               | `icuSyntax`, `createICUSyntax`, `parseICU`, `formatMessage` (one message, outside an instance); `createIntl` and `defineI18n` defaulting to `icuSyntax`, without the simple syntax (`createIntl` precompiled: 7.8 KB, vs 8.6 KB from `@typedintl/core`)                                                                                                | 11.8 KB                        |
 | `@typedintl/core/syntax/icu/runtime`       | `registerCompiled`, the registry the Vite and Next.js plugins' catalog modules fill (no ICU parser)                                                                                                                                                                                                                                                    | 0.8 KB                         |
@@ -527,7 +550,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.5 KB), `createProblems` (5.6 KB with the contract), `createErrorClient` (8.4 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.5 to 8.4 KB                  |
 | `@typedintl/core/errors/registry`          | `defineErrors`, `p`, `validationCodes`, `errorFacts`, `isKnownCode` and the code-list readers, without the error client or problem factory (1.4 KB for `defineErrors` with the facts API): what a generated registry module imports                                                                                                                    | 2.0 KB                         |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                                                                        | 2.2 KB                         |
-| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.9 KB), an instance that records misses                                                                                                                                 | 2.1 KB                         |
+| `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.9 KB), an instance that records misses; `failOnMisses`, a test set-up that fails on a read before its namespace loaded                                                 | 2.1 KB                         |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                                                           | –                              |
 
 <!-- sizes:end -->

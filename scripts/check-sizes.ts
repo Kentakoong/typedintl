@@ -461,7 +461,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +76 B: `pathLocale` reads alias tags as routing does, `withLocale.unsafe` leaves outside links as they are, `og:locale` adds no territory to `und`, and only Chinese is named by its script. Measured 4520 B + ~1%.
     // +65 B: `getLocaleName` names `id` and `ms` as users read them (`Bahasa Indonesia`). Measured 4599 B + ~1%.
     // +49 B: a region-qualified tag in its own language keeps its region (`Bahasa Indonesia (Indonesia)`). Measured 4648 B + ~1%.
-    maxGzipBytes: 4695,
+    // +785 B: `localizeSiteHref` (~1200 B alone: it reads the router's own path rules, with the ignored-path and file rules it shares with routing). Measured 5455 B + ~1%.
+    maxGzipBytes: 5510,
   },
   {
     // The locale of a pathname without the route table: no `defineLocalizedRoutes`. Tags compare
@@ -479,6 +480,14 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineLocalizedRoutes"],
     // Measured 2761 B + ~1%.
     maxGzipBytes: 2790,
+  },
+  {
+    // The stored-link localizer beside the routes it takes: its own code and the ignored-path and
+    // file rules routing shares. Shaken out of an app that omits it. Measured 1202 B + ~1%.
+    name: "@typedintl/core/seo (localizeSiteHref)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["localizeSiteHref"],
+    maxGzipBytes: 1215,
   },
   {
     name: "@typedintl/core/seo (pathLocale + defineLocalizedRoutes)",
@@ -1012,7 +1021,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/seo",
     what: (size) =>
-      `\`defineLocalizedRoutes\`, \`getSeoMetadata\`, \`getSitemapEntries\`, \`getLocaleInfo\`, \`getLocaleName\`, \`pathLocale\` (the locale of a pathname, browser-safe: ${size("@typedintl/core/seo (pathLocale)")} alone)`,
+      `\`defineLocalizedRoutes\`, \`getSeoMetadata\`, \`getSitemapEntries\`, \`getLocaleInfo\`, \`getLocaleName\`, \`pathLocale\` (the locale of a pathname, browser-safe: ${size("@typedintl/core/seo (pathLocale)")} alone), \`localizeSiteHref\` (a stored link as the locale redirect sends it: ${size("@typedintl/core/seo (localizeSiteHref)")} alone)`,
     gzip: (size) => size("@typedintl/core/seo"),
   },
   {
@@ -1106,7 +1115,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core/testing",
     what: (size) =>
-      `\`createTranslationMock\` / \`createTypedTranslationMock\` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; \`createTestIntl\` (${size("typedintl/testing (createTestIntl)")}), an instance that records misses`,
+      `\`createTranslationMock\` / \`createTypedTranslationMock\` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; \`createTestIntl\` (${size("typedintl/testing (createTestIntl)")}), an instance that records misses; \`failOnMisses\`, a test set-up that fails on a read before its namespace loaded`,
     gzip: (size) => size("@typedintl/core/testing"),
   },
   {
