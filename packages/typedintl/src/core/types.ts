@@ -1041,8 +1041,7 @@ type RepairParams<U, I> = {
  * and `"{a, number}"`: a `number`). Formats that share no value still take nothing. One message
  * (most calls), or messages with the same params, come back as the intersection itself.
  */
-type MergeParams<U> =
-  UnionToIntersection<U> extends infer I ? ([U] extends [I] ? I : RepairParams<U, I>) : never;
+type MergeParams<U, I = UnionToIntersection<U>> = [U] extends [I] ? I : RepairParams<U, I>;
 
 type MapEntryParams<
   TMap extends Record<string | number, string>,
