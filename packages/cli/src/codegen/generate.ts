@@ -10,8 +10,10 @@ import type { SourceProvider } from "../types.js";
 import {
   isGoIdentifier,
   isGoPackageName,
+  parseGoTypes,
   renderGo,
   type GeneratedFile,
+  type ParamsMode,
   type RuntimeMode,
 } from "./go/generate.js";
 import { registryModel } from "./model.js";
@@ -21,7 +23,8 @@ import { compactRegistry } from "./ts-compact.js";
 /** Output language of `typedintl gen errors`. */
 export type GenErrorsLang = "ts" | "json" | "go" | "py";
 
-export type { GeneratedFile, RuntimeMode } from "./go/generate.js";
+export type { GeneratedFile, ParamsMode, RuntimeMode } from "./go/generate.js";
+export { parseGoTypes } from "./go/generate.js";
 
 /** Options for {@link generateErrors}. */
 export interface GenErrorsOptions {
@@ -63,6 +66,16 @@ export interface GenErrorsOptions {
    * code constants and `Registry` keys with, instead of a generated `type Code string`.
    */
   readonly codeType?: string | undefined;
+  /**
+   * `--lang go` with `runtime: "none"`: `"none"` leaves out the params structs and the param wire
+   * types, for a service with params types of its own. @default "full"
+   */
+  readonly params?: ParamsMode | undefined;
+  /**
+   * `--lang go` with `runtime: "none"`: the Go type of params struct fields by registry param type
+   * (`{ datetime: "time.Time", money: "example.com/acme/types.MoneyMinor" }`).
+   */
+  readonly goTypes?: Readonly<Record<string, string>> | undefined;
 }
 
 /** Result of {@link generateErrors}. */
@@ -229,6 +242,7 @@ function checkRuntimeOptions(options: GenErrorsOptions): void {
   if (runtime !== undefined && lang !== "go" && lang !== "py") {
     throw new Error("--runtime applies to --lang go and py only.");
   }
+  checkParamsOptions(options);
   if (codeType === undefined) return;
   if (lang !== "go" || runtime !== "none") {
     throw new Error("--code-type applies to --lang go with --runtime none only.");
@@ -236,6 +250,29 @@ function checkRuntimeOptions(options: GenErrorsOptions): void {
   if (!isGoIdentifier(codeType)) {
     throw new Error(`--code-type "${codeType}" is not a usable Go type name.`);
   }
+}
+
+/** Throws on a `params` / `goTypes` combination the language or runtime does not take. */
+function checkParamsOptions(options: GenErrorsOptions): void {
+  const { lang, runtime, params, goTypes } = options;
+  if (params !== undefined && params !== "full" && params !== "none") {
+    throw new Error(`--params "${String(params)}" is not one of: full, none.`);
+  }
+  if (params === "none" && (lang !== "go" || runtime !== "none")) {
+    throw new Error("--params none applies to --lang go with --runtime none only.");
+  }
+  if (goTypes === undefined) return;
+  // The generated problem writer encodes the params with typedintl's wire types, so a mapping
+  // needs a service's own writer.
+  if (lang !== "go" || runtime !== "none") {
+    throw new Error(
+      "--go-type applies to --lang go with --runtime none only: the generated problem writer sends typedintl's own param types.",
+    );
+  }
+  if (params === "none")
+    throw new Error("--go-type maps params struct fields: drop --params none.");
+  const parsed = parseGoTypes(Object.entries(goTypes).map(([key, type]) => `${key}=${type}`));
+  if ("error" in parsed) throw new Error(parsed.error);
 }
 
 /** `--lang go`: the registry file plus the runtime files, placed next to `out`. */
@@ -256,6 +293,8 @@ function renderGoPackage(
     source: options.registry,
     runtime: options.runtime,
     codeType: options.codeType,
+    params: options.params,
+    goTypes: options.goTypes,
   });
   const dir = out.slice(0, Math.max(out.lastIndexOf("/"), out.lastIndexOf("\\")) + 1);
   const files = go.runtime.map((file) => ({ name: `${dir}${file.name}`, content: file.content }));

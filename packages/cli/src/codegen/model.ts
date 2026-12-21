@@ -293,8 +293,8 @@ export function nameWords(name: string): string[] {
 
 /**
  * Go initialisms kept upper case (`id` gives `ID`, `otp` gives `OTP`): the lists of the Go code
- * review comments and staticcheck (ST1003), plus common API words (AI, CSV, MFA, OS, OTP, PDF,
- * SMS, TOTP).
+ * review comments and staticcheck (ST1003), plus common API words (AI, CSV, CVC, FX, MFA, OS, OTP,
+ * PDF, QR, SMS, TOTP, VAT).
  */
 const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "ACL",
@@ -305,9 +305,11 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "CPU",
   "CSS",
   "CSV",
+  "CVC",
   "DB",
   "DNS",
   "EOF",
+  "FX",
   "GID",
   "GUID",
   "HTML",
@@ -322,6 +324,7 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "OTP",
   "PDF",
   "QPS",
+  "QR",
   "RAM",
   "RHS",
   "RPC",
@@ -345,6 +348,7 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "URL",
   "UTF8",
   "UUID",
+  "VAT",
   "VM",
   "XML",
   "XMPP",
@@ -354,20 +358,33 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
 
 const capitalize = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
 
+/**
+ * A word of a Go name: an initialism in upper case (`id` gives `ID`), the plural of one as the
+ * initialism and a lower-case `s` (`ids` gives `IDs`, `Urls` gives `URLs`; a word that is an
+ * initialism itself, such as `os` or `ts`, stays one), else capitalized.
+ */
+function goWord(word: string): string {
+  const upper = word.toUpperCase();
+  if (GO_INITIALISMS.has(upper)) return upper;
+  const single = upper.slice(0, -1);
+  return word.endsWith("s") && GO_INITIALISMS.has(single) ? `${single}s` : capitalize(word);
+}
+
 /** Prefix for names that would otherwise be empty or start with a digit. */
 function guardStart(name: string, prefix: string): string {
   return name.length === 0 || DIGIT_START_RE.test(name) ? `${prefix}${name}` : name;
 }
 
 /**
- * Exported Go name: `auth.email_taken` gives `AuthEmailTaken`, `userId` gives `UserID`.
+ * Exported Go name: `auth.email_taken` gives `AuthEmailTaken`, `userId` gives `UserID`,
+ * `user_ids` gives `UserIDs`.
  *
  * @param name - Registry name.
  * @returns A Go identifier starting with an upper-case letter.
  */
 export function goName(name: string): string {
   const pascal = nameWords(name)
-    .map((word) => (GO_INITIALISMS.has(word.toUpperCase()) ? word.toUpperCase() : capitalize(word)))
+    .map((word) => goWord(word))
     .join("");
   return guardStart(pascal, "P");
 }

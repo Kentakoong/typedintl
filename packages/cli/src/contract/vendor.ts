@@ -1,7 +1,7 @@
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
-import { isGoIdentifier, isGoPackageName } from "../codegen/go/generate.js";
+import { isGoIdentifier, isGoPackageName, parseGoTypes } from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
 import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
@@ -87,6 +87,10 @@ export interface LockTarget {
   readonly runtime?: "none" | undefined;
   /** Existing type of the code constants (`go` with `runtime: "none"` only). */
   readonly codeType?: string | undefined;
+  /** `"none"`: no params structs (`go` with `runtime: "none"` only). Absent: params structs. */
+  readonly params?: "none" | undefined;
+  /** Go types of params struct fields by registry param type (`go` with `runtime: "none"`). */
+  readonly goTypes?: Readonly<Record<string, string>> | undefined;
 }
 
 /** Default vendored registry path. */
@@ -146,8 +150,29 @@ function validOptions(lang: unknown, raw: Readonly<Record<string, unknown>>): bo
   return (
     validPackage &&
     validRuntimeOptions(lang, runtime, codeType) &&
+    validParamsOptions(lang, raw) &&
     (titles === undefined || (lang === "ts" && typeof titles === "boolean"))
   );
+}
+
+/** Whether a lock target's `params` and `goTypes` fit its language and runtime. */
+function validParamsOptions(lang: unknown, raw: Readonly<Record<string, unknown>>): boolean {
+  const { runtime, params, goTypes } = raw;
+  if (params === undefined && goTypes === undefined) return true;
+  if (lang !== "go" || runtime !== "none") return false;
+  if (goTypes === undefined) return params === "none";
+  return params === undefined && goTypesOf(goTypes) !== undefined;
+}
+
+/** A recorded `goTypes` object, or undefined when it is not a valid mapping. */
+function goTypesOf(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (!isObj(raw)) return undefined;
+  const entries = Object.entries(raw);
+  if (entries.length === 0 || entries.some(([, type]) => typeof type !== "string")) {
+    return undefined;
+  }
+  const parsed = parseGoTypes(entries.map(([key, type]) => `${key}=${String(type)}`));
+  return "error" in parsed ? undefined : parsed.goTypes;
 }
 
 /** Whether a lock target's `runtime` and `codeType` fit its language. */
@@ -162,7 +187,7 @@ function validRuntimeOptions(lang: unknown, runtime: unknown, codeType: unknown)
 
 function parseLockTarget(raw: unknown, file: string): LockTarget {
   const entry = isObj(raw) ? raw : {};
-  const { lang, out, package: packageName, titles, runtime, codeType } = entry;
+  const { lang, out, package: packageName, titles, runtime, codeType, params } = entry;
   if (
     typeof lang !== "string" ||
     !isGenLang(lang) ||
@@ -178,6 +203,8 @@ function parseLockTarget(raw: unknown, file: string): LockTarget {
     ...(titles === false ? { titles } : {}),
     ...(runtime === "none" ? { runtime } : {}),
     ...(typeof codeType === "string" ? { codeType } : {}),
+    ...(params === "none" ? { params } : {}),
+    ...(entry["goTypes"] === undefined ? {} : { goTypes: goTypesOf(entry["goTypes"]) }),
   };
 }
 
@@ -208,11 +235,15 @@ export interface GenTarget {
   readonly runtime?: "none" | undefined;
   /** Existing code type (`go:<file>,runtime=none,code-type=<Name>`). */
   readonly codeType?: string | undefined;
+  /** `"none"`: no params structs (`go:<file>,runtime=none,params=none`). */
+  readonly params?: "none" | undefined;
+  /** Go types by param type (`go:<file>,runtime=none,go-type=datetime=time.Time;money=int64`). */
+  readonly goTypes?: Readonly<Record<string, string>> | undefined;
 }
 
 const GEN_LANGS: ReadonlySet<string> = new Set<GenErrorsLang>(["ts", "json", "go", "py"]);
 const GEN_USAGE =
-  "Expected ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>][,runtime=none[,code-type=<Name>]] or py:<file>[,runtime=none].";
+  "Expected ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>][,runtime=none[,code-type=<Name>][,params=none|,go-type=<type>=<Go type>[;...]]] or py:<file>[,runtime=none].";
 
 function isGenLang(lang: string): lang is GenErrorsLang {
   return GEN_LANGS.has(lang);
@@ -221,8 +252,9 @@ function isGenLang(lang: string): lang is GenErrorsLang {
 /**
  * Parse `--gen ts:src/errors.registry.ts` (or `json:<file>`, `go:<file>[,package=<name>]`,
  * `py:<file>`; `ts:<file>,no-titles` leaves the code titles out; `runtime=none` on `go` and `py`
- * generates the contract data only, and `code-type=<Name>` on `go` with it types the code
- * constants with an existing type).
+ * generates the contract data only, and on `go` with it `code-type=<Name>` types the code
+ * constants with an existing type, `params=none` leaves the params structs out and
+ * `go-type=datetime=time.Time;money=int64` (`;`-separated, or repeated) maps param types).
  *
  * @param spec - The flag value.
  * @returns The target.
@@ -235,11 +267,19 @@ export function parseGenTarget(spec: string): GenTarget {
   if (colon < 0 || !isGenLang(lang) || file.length === 0) {
     throw new Error(`Invalid --gen "${spec}". ${GEN_USAGE}`);
   }
-  const set = genOptions(spec, lang, options);
+  const goTypeSpecs = options.filter((option) => option.startsWith("go-type="));
+  const set = genOptions(
+    spec,
+    lang,
+    options.filter((option) => !goTypeSpecs.includes(option)),
+  );
   const packageName = set.get("package");
   const codeType = set.get("code-type");
-  if (codeType !== undefined && !set.has("runtime"))
-    throw genOptionError(spec, `code-type=${codeType}`);
+  // Each needs the runtime-less data file; the generator checks the rest.
+  for (const key of ["code-type", "params"]) {
+    if (set.has(key) && !set.has("runtime")) throw genOptionError(spec, `${key}=${set.get(key)}`);
+  }
+  const goTypes = genGoTypes(spec, lang, goTypeSpecs, set.has("runtime") && !set.has("params"));
   return {
     lang,
     file,
@@ -247,7 +287,26 @@ export function parseGenTarget(spec: string): GenTarget {
     ...(set.has("no-titles") ? { titles: false as const } : {}),
     ...(set.has("runtime") ? { runtime: "none" as const } : {}),
     ...(codeType === undefined ? {} : { codeType }),
+    ...(set.has("params") ? { params: "none" as const } : {}),
+    ...(goTypes === undefined ? {} : { goTypes }),
   };
+}
+
+/** The `go-type=` options of a `--gen` target (`;`-separated mappings, or repeated). */
+function genGoTypes(
+  spec: string,
+  lang: GenErrorsLang,
+  options: readonly string[],
+  allowed: boolean,
+): Readonly<Record<string, string>> | undefined {
+  if (options.length === 0) return undefined;
+  const [first = ""] = options;
+  if (lang !== "go" || !allowed) throw genOptionError(spec, first);
+  const parsed = parseGoTypes(
+    options.flatMap((option) => option.slice("go-type=".length).split(";")),
+  );
+  if ("error" in parsed) throw new Error(`Invalid --gen "${spec}": ${parsed.error}`);
+  return parsed.goTypes;
 }
 
 const genOptionError = (spec: string, option: string): Error =>
@@ -279,6 +338,7 @@ const GEN_OPTIONS: Readonly<
   package: (lang, value) => lang === "go" && value !== undefined && isGoPackageName(value),
   runtime: (lang, value) => (lang === "go" || lang === "py") && value === "none",
   "code-type": (lang, value) => lang === "go" && value !== undefined && isGoIdentifier(value),
+  params: (lang, value) => lang === "go" && value === "none",
 };
 
 /**
@@ -307,6 +367,8 @@ async function generate(
     titles: target.titles,
     runtime: target.runtime,
     codeType: target.codeType,
+    params: target.params,
+    goTypes: target.goTypes,
   });
   if (result.issues.length > 0)
     throw new Error(`Cannot generate ${target.out}: the registry is invalid.`);
@@ -614,11 +676,15 @@ function lockTargets(
       titles: target.titles,
       runtime: target.runtime,
       codeType: target.codeType,
+      params: target.params,
+      goTypes: target.goTypes,
     }));
   return targets.map((target): LockTarget => {
     const data = {
       ...(target.runtime === "none" ? { runtime: "none" as const } : {}),
       ...(target.codeType === undefined ? {} : { codeType: target.codeType }),
+      ...(target.params === "none" ? { params: "none" as const } : {}),
+      ...(target.goTypes === undefined ? {} : { goTypes: target.goTypes }),
     };
     if (target.lang === "go") {
       const base = { lang: target.lang, out: target.file, package: target.package ?? "apierrors" };

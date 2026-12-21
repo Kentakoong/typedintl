@@ -541,6 +541,56 @@ func main() {
 }
 `;
 
+/** The service's own params types, next to OWN_GO, for a registry file without params structs. */
+const OWN_GO_PARAMS = `package apierr
+
+// AuthEmailTakenParams is the service's own params type.
+type AuthEmailTakenParams struct {
+	Email string \`json:"email"\`
+}
+
+// Money and DateTime are the service's own types of the same names as typedintl's.
+type Money struct{ Minor int64 }
+
+// DateTime is an instant, as the service sends it.
+type DateTime string
+`;
+
+/** A service package of its own types, imported by the mapped registry file. */
+const ACME_TYPES_GO = `package types
+
+// MoneyMinor is an amount in minor units.
+type MoneyMinor struct {
+	Amount   int64  \`json:"amount"\`
+	Currency string \`json:"currency"\`
+}
+`;
+
+const MAPPED_GO_MAIN = `package main
+
+import (
+	"encoding/json"
+	"os"
+	"time"
+
+	e "example.com/acme/apierr"
+	"example.com/acme/types"
+)
+
+func main() {
+	changed := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	price := e.BillingPriceChangedParams{
+		Currency:  "EUR",
+		Tier:      e.PlanTierPro,
+		Total:     types.MoneyMinor{Amount: 1999, Currency: "EUR"},
+		ChangedAt: &changed,
+	}
+	quota := e.BillingQuotaExceededParams{Limit: 10, RetryIn: 90 * time.Second, Used: 10.5}
+	upload := e.UploadTooLargeParams{Size: 2048}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"price": price, "quota": quota, "upload": upload})
+}
+`;
+
 const obj = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
 
 /** Member order of a document and of each errors[] entry (params keep their own order). */
@@ -1020,6 +1070,78 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
         code: "auth.email_taken",
         legacyCode: 1001,
       },
+    });
+  }, 180_000);
+
+  it("--params none compiles in a package with its own New<Code> and params types", async () => {
+    const dir = tempDir();
+    const sources = createMemorySourceProvider({ "r.json": FIXTURE });
+    const result = await generateErrors(sources, {
+      lang: "go",
+      registry: "r.json",
+      out: "apierr/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      codeType: "Code",
+      params: "none",
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.content).not.toMatch(/Params struct|^type (DateTime|Money) /mu);
+    mkdirSync(join(dir, "apierr"));
+    writeFileSync(join(dir, "apierr/contract_gen.go"), result.content);
+    writeFileSync(join(dir, "apierr/own.go"), OWN_GO);
+    writeFileSync(join(dir, "apierr/own_params.go"), OWN_GO_PARAMS);
+    writeFileSync(join(dir, "go.mod"), "module owntest\n\ngo 1.24\n");
+    writeFileSync(join(dir, "main.go"), OWN_GO_MAIN);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    run("go", ["vet", "./..."], dir);
+    const out: unknown = JSON.parse(run("go", ["run", "."], dir));
+    expect(out).toMatchObject({
+      header: "codegen-api@2.1.0",
+      // The registry metadata still describes every param.
+      items: { Name: "items", Type: "list", Of: { Type: "object" } },
+      params: { email: "taken@example.com" },
+      written: { code: "auth.email_taken", legacyCode: 1001, status: 409 },
+    });
+  }, 180_000);
+
+  it("--go-type compiles with time.Time, time.Duration and a type of the service", async () => {
+    const dir = tempDir();
+    const sources = createMemorySourceProvider({ "r.json": FIXTURE });
+    const result = await generateErrors(sources, {
+      lang: "go",
+      registry: "r.json",
+      out: "apierr/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      goTypes: {
+        datetime: "time.Time",
+        duration_seconds: "time.Duration",
+        money: "example.com/acme/types.MoneyMinor",
+        bytes: "int64",
+        currency: "string",
+      },
+    });
+    expect(result.issues).toEqual([]);
+    for (const sub of ["apierr", "types"]) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, "apierr/contract_gen.go"), result.content);
+    writeFileSync(join(dir, "types/types.go"), ACME_TYPES_GO);
+    writeFileSync(join(dir, "go.mod"), "module example.com/acme\n\ngo 1.24\n");
+    writeFileSync(join(dir, "main.go"), MAPPED_GO_MAIN);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    run("go", ["vet", "./..."], dir);
+    const out: unknown = JSON.parse(run("go", ["run", "."], dir));
+    // The service's types encode themselves (time.Duration in nanoseconds: a service converts it
+    // to the seconds of the wire when it writes the problem); the generated file only names them.
+    expect(out).toEqual({
+      price: {
+        currency: "EUR",
+        tier: "pro",
+        total: { amount: 1999, currency: "EUR" },
+        changedAt: "2026-09-30T12:00:00Z",
+      },
+      quota: { limit: 10, overLimit: false, retryIn: 90_000_000_000, used: 10.5 },
+      upload: { size: 2048 },
     });
   }, 180_000);
 

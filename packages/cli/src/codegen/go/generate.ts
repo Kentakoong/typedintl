@@ -55,7 +55,21 @@ export interface GoOptions {
    * `Registry` keys (no `type Code string` is generated). @default a generated `Code` type
    */
   readonly codeType?: string | undefined;
+  /**
+   * With `runtime: "none"`: `"none"` leaves out the params structs and the param wire types
+   * (`DateTime`, `Money`, ...), for a service with params types of its own. @default "full"
+   */
+  readonly params?: ParamsMode | undefined;
+  /**
+   * With `runtime: "none"`: the Go type of the params struct fields of a registry param type, by
+   * type name (`datetime`, `duration_seconds`, `money`, ...), from {@link parseGoTypes}. A mapped
+   * type's wire type (`DateTime`, ...) is not generated.
+   */
+  readonly goTypes?: Readonly<Record<string, string>> | undefined;
 }
+
+/** `full`: one params struct per code with params. `none`: no params structs. */
+export type ParamsMode = "full" | "none";
 
 const GO_KEYWORDS: ReadonlySet<string> = new Set([
   "break",
@@ -137,6 +151,28 @@ const SCALAR_TYPES: Readonly<Record<string, string>> = {
   currency: "Currency",
 };
 
+/** The declarations of `types.go` each param wire type brings, by registry param type. */
+const WIRE_DECLS: Readonly<Record<string, readonly string[]>> = {
+  datetime: ["DateTime"],
+  date: ["Date", "DateOf"],
+  duration_seconds: ["DurationSeconds"],
+  money: ["Money"],
+  bytes: ["Bytes"],
+  currency: ["Currency", "isCurrency"],
+};
+
+/** A Go type a registry param type maps to, and the import it needs. */
+interface MappedType {
+  /** The type as written in the file (`time.Time`, `acmetypes.MoneyMinor`, `*int64`). */
+  readonly ref: string;
+}
+
+/** An import of a mapped type, with the name it is referred to by (none: its own). */
+interface MappedImport {
+  readonly path: string;
+  readonly name?: string | undefined;
+}
+
 /** Identifiers of one code. */
 interface CodeNames {
   readonly constant: string;
@@ -165,13 +201,27 @@ class GoEmitter {
   readonly #code: string;
   /** Whether the package declares the code type itself (`codeType`). */
   readonly #ownCode: boolean;
+  /** Whether the params structs are generated. */
+  readonly #params: boolean;
+  /** Mapped param types (`goTypes`), by registry type. */
+  readonly #mapped = new Map<string, MappedType>();
+  /** Imports of the mapped types. */
+  readonly #imports: MappedImport[] = [];
 
   constructor(model: RegistryModel, options: GoOptions) {
     this.#model = model;
     this.#full = options.runtime !== "none";
     this.#code = options.codeType ?? "Code";
     this.#ownCode = options.codeType !== undefined;
-    this.#names = new NameAllocator([...GO_RUNTIME_NAMES, this.#code]);
+    this.#params = options.params !== "none";
+    const goTypes = Object.entries(options.goTypes ?? {});
+    // A mapped type declared in the package itself is never a generated name.
+    const local = goTypes.map(([, type]) => splitGoType(type)).filter((type) => type.path === "");
+    this.#names = new NameAllocator([
+      ...GO_RUNTIME_NAMES,
+      this.#code,
+      ...local.map((type) => type.name),
+    ]);
     // Allocation order decides who keeps the plain name on a collision: codes first.
     // A unique base per code first, so every name of a code shares the same suffix.
     const unique = new NameAllocator([]);
@@ -207,10 +257,7 @@ class GoEmitter {
   render(options: GoOptions): string {
     const model = this.#model;
     // The data types and their imports come along when there is no problem.go to hold them.
-    const types = this.#full ? undefined : goSource(runtimeTemplate(GO_TYPES, options.packageName));
-    if (types) {
-      types.body = types.body.replace(/^(\tReplacedBy )Code$/mu, `$1${this.#code}`);
-    }
+    const types = this.#full ? undefined : this.#types(options);
     const extensions = model.codes.some((code) => code.extensions.length > 0);
     const imports = types?.imports ?? (extensions ? ["encoding/json"] : []);
     return [
@@ -220,7 +267,7 @@ class GoEmitter {
       "",
       `package ${options.packageName}`,
       "",
-      ...importBlock(imports),
+      ...importBlock(imports, this.#imports),
       ...this.#header(),
       ...this.#codeConstants(),
       ...this.#enums(),
@@ -228,6 +275,53 @@ class GoEmitter {
       ...this.#registry(),
       ...(types ? [types.body.trimEnd(), ""] : []),
     ].join("\n");
+  }
+
+  /**
+   * `types.go` for a registry file without a runtime: the wire types of mapped param types (or of
+   * every param type without params structs) left out, and the mapped types' imports resolved.
+   */
+  #types(options: GoOptions): GoSource {
+    const types = goSource(runtimeTemplate(GO_TYPES, options.packageName));
+    types.body = types.body.replace(/^(\tReplacedBy )Code$/mu, `$1${this.#code}`);
+    const goTypes = options.goTypes ?? {};
+    const dropped = Object.keys(WIRE_DECLS).filter(
+      (type) => !this.#params || Object.hasOwn(goTypes, type),
+    );
+    if (dropped.length === 0) return types;
+    const names = new Set(dropped.flatMap((type) => WIRE_DECLS[type] ?? []));
+    types.body = goDecls(types.body)
+      .filter((decl) => !names.has(declName(decl)))
+      .join("\n\n");
+    types.imports = types.imports.filter((path) =>
+      new RegExp(String.raw`\b${packageOf(path)}\.`, "u").test(types.body),
+    );
+    // Mapped types: a package already imported keeps its name, any other gets a free one.
+    const taken = new Set([
+      ...GO_KEYWORDS,
+      ...GO_PREDECLARED,
+      ...types.imports.map((path) => packageOf(path)),
+      ...[...types.body.matchAll(/^(?:func|type|var|const) ([a-z]\w*)/gmu)].map(
+        (match) => match[1] ?? "",
+      ),
+    ]);
+    const paths = new Map<string, string>(types.imports.map((path) => [path, packageOf(path)]));
+    // Code-unit order (the default sort), so import names never depend on the flag order.
+    for (const type of Object.keys(goTypes).toSorted()) {
+      const { path, name } = splitGoType(goTypes[type] ?? "");
+      let qualifier = paths.get(path);
+      if (path !== "" && qualifier === undefined) {
+        qualifier = freeName(importName(path), taken);
+        paths.set(path, qualifier);
+        // A standard library package goes by its own name when that is free; any other package
+        // is always named, its package clause being unknown here.
+        const own = isStandardLibrary(path) && qualifier === packageOf(path);
+        this.#imports.push(own ? { path } : { path, name: qualifier });
+      }
+      const ref = path === "" ? name : `${qualifier}.${name}`;
+      this.#mapped.set(type, { ref });
+    }
+    return types;
   }
 
   #header(): string[] {
@@ -318,7 +412,7 @@ class GoEmitter {
     const names = this.#codeNames(code);
     const lines: string[] = [];
     const structs: StructSpec[] = [];
-    if (code.params.length > 0) {
+    if (code.params.length > 0 && this.#params) {
       structs.push({
         name: names.params,
         base: goName(code.code),
@@ -378,7 +472,7 @@ class GoEmitter {
       queue.push({ name, base: name, doc, params: param.fields });
       return name;
     }
-    return SCALAR_TYPES[param.type] ?? "string";
+    return this.#mapped.get(param.type)?.ref ?? SCALAR_TYPES[param.type] ?? "string";
   }
 
   #constructors(code: CodeModel, names: CodeNames): string[] {
@@ -482,12 +576,184 @@ function extensionsLiteral(extensions: readonly ExtensionModel[]): string {
   return `map[string]json.RawMessage{${entries.join(", ")}}`;
 }
 
-/** `import "x"` or an `import (...)` block, then a blank line; nothing for no imports. */
-function importBlock(imports: readonly string[]): string[] {
-  if (imports.length === 0) return [];
-  const [only] = imports;
-  if (imports.length === 1 && only !== undefined) return [`import ${quoteString(only)}`, ""];
-  return ["import (", ...imports.map((path) => `\t${quoteString(path)}`), ")", ""];
+/**
+ * `import "x"` or an `import (...)` block, then a blank line; nothing for no imports. `mapped` are
+ * the imports of mapped types: the standard library ones join `imports`, the others follow in a
+ * group of their own, as goimports lays them out (each group in path order, as gofmt keeps it).
+ */
+function importBlock(imports: readonly string[], mapped: readonly MappedImport[] = []): string[] {
+  const spec = ({ path, name }: MappedImport): string =>
+    name === undefined ? quoteString(path) : `${name} ${quoteString(path)}`;
+  const byPath = (left: MappedImport, right: MappedImport): number =>
+    left.path < right.path ? -1 : 1;
+  const standard = [
+    ...imports.map((path) => ({ path })),
+    ...mapped.filter(({ path }) => isStandardLibrary(path)),
+  ].toSorted(byPath);
+  const other = mapped.filter(({ path }) => !isStandardLibrary(path)).toSorted(byPath);
+  const specs = [
+    ...standard.map((entry) => `\t${spec(entry)}`),
+    ...(standard.length > 0 && other.length > 0 ? [""] : []),
+    ...other.map((entry) => `\t${spec(entry)}`),
+  ];
+  const [only] = specs;
+  if (only === undefined) return [];
+  if (specs.length === 1) return [`import ${only.trimStart()}`, ""];
+  return ["import (", ...specs, ")", ""];
+}
+
+/** Whether an import path is of the standard library (no dot in its first element). */
+const isStandardLibrary = (path: string): boolean => !(path.split("/")[0] ?? "").includes(".");
+
+/** The top-level declarations of a gofmt-clean Go body, each with its doc comment. */
+const goDecls = (body: string): string[] =>
+  body
+    .trimEnd()
+    .split(/\n\n(?=\S)/u)
+    .filter((decl) => decl.trim().length > 0);
+
+/** The name a declaration declares: a method gives its receiver type. */
+function declName(decl: string): string {
+  const match = /^(?:func \(\w+ \*?(\w+)\)|func (\w+)|type (\w+)|var (\w+)|const (\w+))/mu.exec(
+    decl,
+  );
+  return match?.slice(1).find((name) => name !== undefined) ?? "";
+}
+
+/** The package name an import path is referred to by in `types.go` (its last element). */
+const packageOf = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * The name to import a mapped type's package by: its last path element (the one before a
+ * `/v2`-style major version), as a lower-case identifier.
+ */
+function importName(path: string): string {
+  const parts = path.split("/");
+  const last = parts.at(-1) ?? "";
+  const element = /^v\d+$/u.test(last) && parts.length > 1 ? (parts.at(-2) ?? last) : last;
+  const name = element.toLowerCase().replaceAll(/[^a-z0-9_]/gu, "");
+  return /^[a-z]/u.test(name) ? name : `pkg${name}`;
+}
+
+/** `base`, or `base2`, `base3`, ... when it is taken; the name is taken after. */
+function freeName(base: string, taken: Set<string>): string {
+  let name = base;
+  for (let index = 2; taken.has(name); index += 1) name = `${base}${index}`;
+  taken.add(name);
+  return name;
+}
+
+/** Predeclared identifiers of Go: never an import name. */
+const GO_PREDECLARED: readonly string[] = [
+  "any",
+  "append",
+  "bool",
+  "byte",
+  "cap",
+  "clear",
+  "close",
+  "comparable",
+  "complex",
+  "complex128",
+  "complex64",
+  "copy",
+  "delete",
+  "error",
+  "false",
+  "float32",
+  "float64",
+  "imag",
+  "int",
+  "int16",
+  "int32",
+  "int64",
+  "int8",
+  "iota",
+  "len",
+  "make",
+  "max",
+  "min",
+  "new",
+  "nil",
+  "panic",
+  "print",
+  "println",
+  "real",
+  "recover",
+  "rune",
+  "string",
+  "true",
+  "uint",
+  "uint16",
+  "uint32",
+  "uint64",
+  "uint8",
+  "uintptr",
+];
+
+/** A `--go-type` type: an import path (`""` for none) and a type name. */
+interface GoTypeParts {
+  readonly path: string;
+  readonly name: string;
+}
+
+const GO_TYPE_RE = /^(?:([A-Za-z0-9][\w.~+-]*(?:\/[\w.~+-]+)*)\.)?([A-Za-z_]\w*)$/u;
+
+function splitGoType(type: string): GoTypeParts {
+  const match = GO_TYPE_RE.exec(type);
+  return { path: match?.[1] ?? "", name: match?.[2] ?? "" };
+}
+
+/** Registry param types a `--go-type` can map: the scalar ones. */
+export const GO_MAPPABLE_TYPES: readonly string[] = Object.keys(SCALAR_TYPES);
+
+/**
+ * Parse `--go-type` mappings (`datetime=time.Time`, several per value, comma-separated). A type is
+ * a Go type name (`int64`, a type of the package), or one of an import path
+ * (`time.Time`, `example.com/acme/types.MoneyMinor`). An optional param's field is a pointer to
+ * it, as with the generated types.
+ *
+ * @param values - The flag values.
+ * @returns The Go type by registry param type, or the error.
+ */
+export function parseGoTypes(
+  values: readonly string[],
+): { readonly goTypes: Readonly<Record<string, string>> } | { readonly error: string } {
+  const goTypes: Record<string, string> = {};
+  for (const entry of values.flatMap((value) => value.split(","))) {
+    const eq = entry.indexOf("=");
+    const key = entry.slice(0, Math.max(eq, 0)).trim();
+    const type = entry.slice(eq + 1).trim();
+    const error = goTypeError(key, type, eq);
+    if (error !== undefined) return { error: `Invalid --go-type "${entry}": ${error}` };
+    if (Object.hasOwn(goTypes, key)) return { error: `--go-type sets "${key}" twice.` };
+    goTypes[key] = type;
+  }
+  // By param type, so a lock records one mapping one way whatever the flag order.
+  return {
+    goTypes: Object.fromEntries(
+      Object.entries(goTypes).toSorted(([left], [right]) => (left < right ? -1 : 1)),
+    ),
+  };
+}
+
+/** Why `key=type` is not a valid mapping, if it is not. */
+function goTypeError(key: string, type: string, eq: number): string | undefined {
+  if (eq < 0) return "expected <param type>=<Go type>, e.g. datetime=time.Time.";
+  if (!GO_MAPPABLE_TYPES.includes(key)) {
+    return `"${key}" is not a registry param type that maps to a Go type. Expected one of: ${GO_MAPPABLE_TYPES.join(", ")} (enum, list and object params use the generated types).`;
+  }
+  const { path, name } = splitGoType(type);
+  const qualifiedOk =
+    path === "" || (/^[A-Z]/u.test(name) && !path.split("/").some((part) => part.startsWith(".")));
+  if (!GO_TYPE_RE.test(type) || GO_KEYWORDS.has(name) || !qualifiedOk) {
+    return `"${type}" is not a Go type: use a type name (int64, MoneyMinor), or an import path and an exported type (time.Time, example.com/acme/types.MoneyMinor).`;
+  }
+  const wire = WIRE_DECLS[key] ?? [];
+  if (path === "" && GO_RUNTIME_NAMES.includes(name) && !wire.includes(name)) {
+    return `"${name}" is a name the generated file declares.`;
+  }
+  return undefined;
 }
 
 /** A Go source template, LF line endings and `package PACKAGE` renamed. */

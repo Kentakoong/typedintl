@@ -102,6 +102,112 @@ describe("typedintl gen errors --lang go|py", () => {
     expect(py).not.toMatch(/^def |^class (Problem|FieldError|Money)\b/mu);
   });
 
+  it("--params none leaves out the params structs and the param types", async () => {
+    const { io, sources } = memoryIo();
+    const out = "internal/apierr/contract_gen.go";
+    const args = [...GO_ARGS, "--runtime", "none", "--params", "none", "--package", "apierr"];
+    expect(await runCli([...args, "--out", out], io)).toBe(0);
+    const go = await sources.readFile(out);
+    await expect(sources.readFile("internal/apierr/problem.go")).rejects.toThrow(/not found/u);
+    expect(go).not.toMatch(/Params struct|Item struct/u);
+    expect(go).not.toMatch(/^type (DateTime|Date|DurationSeconds|Money|Bytes|Currency) /mu);
+    expect(go).not.toMatch(/^func (DateOf|isCurrency)\b/mu);
+    expect(go).not.toContain('"time"');
+    // The rest of the contract data stays: constants, enums, Registry with Meta and ParamSpec.
+    for (const kept of [
+      "\ntype Code string\n",
+      "\ntype PlanTier string\n",
+      "\nvar Registry = map[Code]Meta{\n",
+      "\ntype ParamSpec struct {\n",
+      "\ntype Deprecation struct {\n",
+      "\tContractHeader = ",
+      '{Name: "total", Type: "money"}',
+    ]) {
+      expect(go).toContain(kept);
+    }
+  });
+
+  it("--go-type maps param types to Go types of the service (golden)", async () => {
+    const { io, sources } = memoryIo();
+    const out = "internal/apierr/contract_gen.go";
+    const mapping = [
+      "--go-type",
+      "money=example.com/acme/types.MoneyMinor,duration_seconds=time.Duration",
+      "--go-type",
+      "datetime=time.Time,bytes=int64,currency=string",
+    ];
+    const args = [...GO_ARGS, "--runtime", "none", "--package", "apierr", ...mapping];
+    expect(await runCli([...args, "--out", out], io)).toBe(0);
+    const go = await sources.readFile(out);
+    await expect(go).toMatchFileSnapshot("../fixtures/gen-errors/expected.go-type.go.snap");
+    expect(go).toMatch(
+      /^import \(\n(?:\t"[a-z/]+"\n)+\n\ttypes "example\.com\/acme\/types"\n\)$/mu,
+    );
+    expect(go).toMatch(/Total\s+types\.MoneyMinor\s/u);
+    expect(go).toMatch(/ChangedAt \*time\.Time\s/u);
+    expect(go).toMatch(/RetryIn\s+time\.Duration\s/u);
+    expect(go).toMatch(/Max\s+\*int64\s/u);
+    // Mapped param types are not generated; the others still are.
+    expect(go).not.toMatch(/^type (DateTime|DurationSeconds|Money|Bytes|Currency) /mu);
+    expect(go).toContain("\ntype Date struct {\n");
+    // The flag order never changes the output.
+    const swapped = [...GO_ARGS, "--runtime", "none", "--package", "apierr"];
+    const again = "again.go";
+    const reversed = [mapping[3] ?? "", mapping[1] ?? ""].join(",").split(",").toReversed();
+    expect(await runCli([...swapped, "--go-type", reversed.join(","), "--out", again], io)).toBe(0);
+    expect((await sources.readFile(again)).replace("again.go", out)).toBe(go);
+  });
+
+  it("--go-type names an import that clashes with a name in use", async () => {
+    const sources = createMemorySourceProvider({
+      "codegen.registry.json": readFixture("codegen.registry.json"),
+    });
+    const result = await generateErrors(sources, {
+      lang: "go",
+      registry: "codegen.registry.json",
+      runtime: "none",
+      goTypes: {
+        money: "example.com/acme/bytes.Money",
+        bytes: "example.com/acme/v2.Size",
+        currency: "example.com/other/bytes.Currency",
+      },
+    });
+    // bytes is the standard library's; v2 is a major version, named by the element before it.
+    // Names go by param type (bytes, currency, money), whatever the order of the mapping.
+    expect(result.content).toContain(
+      '\t"time"\n\n\tbytes3 "example.com/acme/bytes"\n\tacme "example.com/acme/v2"\n\tbytes2 "example.com/other/bytes"\n)\n',
+    );
+    expect(result.content).toMatch(/Total\s+bytes3\.Money\s/u);
+    expect(result.content).toMatch(/Size\s+acme\.Size\s/u);
+    expect(result.content).toMatch(/Currency\s+bytes2\.Currency\s/u);
+  });
+
+  it("rejects bad --params and --go-type usage", async () => {
+    const none = [...GO_ARGS, "--out", "x.go", "--runtime", "none"];
+    const cases: readonly (readonly [readonly string[], string])[] = [
+      [[...none, "--params", "some"], 'Invalid --params. Expected: "full" | "none".'],
+      [[...GO_ARGS, "--out", "x.go", "--params", "none"], "--runtime none only"],
+      [[...GO_ARGS, "--out", "x.go", "--go-type", "datetime=time.Time"], "problem writer"],
+      [[...none, "--go-type", "enum=string"], '"enum" is not a registry param type'],
+      [[...none, "--go-type", "datetime"], "expected <param type>=<Go type>"],
+      [[...none, "--go-type", "datetime="], "is not a Go type"],
+      [[...none, "--go-type", "datetime=func"], "is not a Go type"],
+      [[...none, "--go-type", "datetime=*time.Time"], "is not a Go type"],
+      [[...none, "--go-type", "money=example.com/acme/types.money"], "is not a Go type"],
+      [[...none, "--go-type", "money=../types.Money"], "is not a Go type"],
+      [[...none, "--go-type", "money=Registry"], "a name the generated file declares"],
+      [[...none, "--go-type", "money=int64,money=string"], 'sets "money" twice'],
+      [[...none, "--params", "none", "--go-type", "money=int64"], "drop --params none"],
+    ];
+    await Promise.all(
+      cases.map(async ([args, message]) => {
+        const { io: own, stderr } = memoryIo();
+        expect(await runCli([...args], own)).toBe(2);
+        expect(stderr.join("\n")).toContain(message);
+      }),
+    );
+  });
+
   it("--runtime full is the default output", async () => {
     const { sources } = memoryIo();
     const pairs = await Promise.all(
@@ -234,5 +340,58 @@ describe("typedintl gen errors --lang go|py", () => {
     expect(goName("sms_csv_pdf")).toBe("SMSCSVPDF");
     expect(goName("db_ts")).toBe("DBTS");
     expect(goName("aid")).toBe("Aid");
+    expect(goName("qr_code")).toBe("QRCode");
+    expect(goName("cvc")).toBe("CVC");
+    expect(goName("fxRate")).toBe("FXRate");
+    expect(goName("vat_id")).toBe("VATID");
+  });
+
+  it("keeps the plural of an initialism as the initialism and an s", () => {
+    expect(goName("user_ids")).toBe("UserIDs");
+    expect(goName("userIds")).toBe("UserIDs");
+    expect(goName("userIDs")).toBe("UserIDs");
+    expect(goName("callback_urls")).toBe("CallbackURLs");
+    expect(goName("skus")).toBe("SKUs");
+    expect(goName("vms.uis")).toBe("VMsUIs");
+    // A word that is an initialism itself stays one, and its plural is the initialism and an s.
+    expect(goName("os")).toBe("OS");
+    expect(goName("ts")).toBe("TS");
+    expect(goName("oss")).toBe("OSs");
+    expect(goName("tss")).toBe("TSs");
+    // Only a whole word and a lower-case s: no initialism, no plural.
+    expect(goName("status")).toBe("Status");
+    expect(goName("us")).toBe("Us");
+    expect(goName("bus")).toBe("Bus");
+    expect(goName("ideas")).toBe("Ideas");
+    expect(goName("IDS")).toBe("IDS");
+    // The same name in every spelling the registry allows gives the same Go name, every time.
+    for (const name of ["user_ids", "userIds", "userIDs", "user.ids"]) {
+      expect(goName(name)).toBe(goName(name));
+    }
+  });
+
+  it("allocates plural initialisms without a clash", async () => {
+    const registry = {
+      name: "plural",
+      version: "1.0.0",
+      domains: ["user"],
+      codes: {
+        "user.ids_invalid": {
+          status: 400,
+          params: {
+            user_ids: { type: "list", of: { type: "string" } },
+            userIds: { type: "integer" },
+            os: { type: "string" },
+            oss: { type: "string" },
+          },
+        },
+      },
+    };
+    const go = await generateFrom("go", registry);
+    expect(go).toContain('CodeUserIDsInvalid Code = "user.ids_invalid"');
+    expect(go).toMatch(/OS\s+string\s+`json:"os"`/u);
+    expect(go).toMatch(/OSs\s+string\s+`json:"oss"`/u);
+    expect(go).toMatch(/UserIDs\s+int64\s+`json:"userIds"`/u);
+    expect(go).toMatch(/UserIDs2\s+\[\]string\s+`json:"user_ids"`/u);
   });
 });

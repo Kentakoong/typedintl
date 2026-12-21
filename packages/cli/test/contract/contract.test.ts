@@ -768,6 +768,33 @@ describe("contract pull --gen go: / py:", () => {
       runtime: "none",
       codeType: "Code",
     });
+    expect(parseGenTarget("go:x.go,runtime=none,params=none")).toEqual({
+      lang: "go",
+      file: "x.go",
+      runtime: "none",
+      params: "none",
+    });
+    // go-type mappings: ;-separated, or the option repeated; recorded by param type.
+    const mapped = {
+      lang: "go",
+      file: "x.go",
+      runtime: "none",
+      goTypes: {
+        datetime: "time.Time",
+        duration_seconds: "time.Duration",
+        money: "example.com/acme/types.MoneyMinor",
+      },
+    };
+    expect(
+      parseGenTarget(
+        "go:x.go,runtime=none,go-type=money=example.com/acme/types.MoneyMinor;datetime=time.Time;duration_seconds=time.Duration",
+      ),
+    ).toEqual(mapped);
+    expect(
+      parseGenTarget(
+        "go:x.go,go-type=duration_seconds=time.Duration,runtime=none,go-type=datetime=time.Time;money=example.com/acme/types.MoneyMinor",
+      ),
+    ).toEqual(mapped);
     expect(parseGenTarget("py:app/contract.py,runtime=none")).toEqual({
       lang: "py",
       file: "app/contract.py",
@@ -783,6 +810,15 @@ describe("contract pull --gen go: / py:", () => {
       "go:x.go,code-type=Code",
       "go:x.go,runtime=none,code-type=func",
       "py:x.py,runtime=none,code-type=Code",
+      "go:x.go,params=none",
+      "go:x.go,runtime=none,params=full",
+      "py:x.py,runtime=none,params=none",
+      "go:x.go,go-type=datetime=time.Time",
+      "py:x.py,runtime=none,go-type=datetime=time.Time",
+      "go:x.go,runtime=none,params=none,go-type=datetime=time.Time",
+      "go:x.go,runtime=none,go-type=enum=string",
+      "go:x.go,runtime=none,go-type=datetime=func",
+      "go:x.go,runtime=none,go-type=datetime=time.Time;datetime=string",
     ]) {
       expect(() => parseGenTarget(bad)).toThrow(/Invalid --gen/u);
     }
@@ -818,6 +854,49 @@ describe("contract pull --gen go: / py:", () => {
     expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
     expect(await read(sources, go)).not.toContain("func New");
     expect(await run("contract", "check")).toBe(0);
+  });
+
+  it("records params=none and go-type in the lock, and regenerates the same way", async () => {
+    const { sources, run, stderr } = memory();
+    const lean = "internal/apierr/contract_gen.go";
+    const mapped = "internal/billing/contract_gen.go";
+    expect(
+      await run(
+        "contract",
+        "pull",
+        "--from",
+        "upstream/errors.registry.json",
+        "--gen",
+        `go:${lean},package=apierr,runtime=none,params=none`,
+        "--gen",
+        `go:${mapped},package=billing,runtime=none,go-type=money=example.com/acme/types.MoneyMinor;datetime=time.Time`,
+      ),
+    ).toBe(0);
+    const goTypes = { datetime: "time.Time", money: "example.com/acme/types.MoneyMinor" };
+    const lock = await readLock(sources);
+    expect(lock.targets).toEqual([
+      { lang: "go", out: lean, package: "apierr", runtime: "none", params: "none" },
+      { lang: "go", out: mapped, package: "billing", runtime: "none", goTypes },
+    ]);
+    expect(await read(sources, lean)).not.toMatch(/Params struct|^type (DateTime|Money) /mu);
+    expect(await run("contract", "check")).toBe(0);
+    // A later pull without --gen keeps the recorded options.
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    expect((await readLock(sources)).targets).toEqual(lock.targets);
+    expect(await run("contract", "check")).toBe(0);
+    // A lock whose options do not fit is refused, not regenerated another way.
+    const text = await read(sources, "errors.registry.lock.json");
+    const refused = async (bad: string): Promise<string> => {
+      await sources.writeFile(
+        "errors.registry.lock.json",
+        text.replace('"datetime": "time.Time"', bad),
+      );
+      stderr.length = 0;
+      expect(await run("contract", "check")).not.toBe(0);
+      return stderr.join("\n");
+    };
+    expect(await refused('"datetime": "func"')).toContain("bad targets entry");
+    expect(await refused('"enum": "string"')).toContain("bad targets entry");
   });
 
   it("records the Go package (runtime included) and the Python module in the lock", async () => {

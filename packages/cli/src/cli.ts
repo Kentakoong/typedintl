@@ -272,6 +272,14 @@ Options:
       --code-type <name>    --lang go --runtime none: an existing string type of the package
                             to type the code constants and Registry keys with (no Code type is
                             generated), e.g. Code when the package declares its own
+      --params <mode>       --lang go --runtime none. full (default): a params struct per code
+                            with params. none: no params structs and no param types (DateTime,
+                            Money, ...), for a package with params types of its own
+      --go-type <t>=<Go>    --lang go --runtime none: the Go type of the params struct fields of
+                            a registry param type (repeatable, or comma-separated), e.g.
+                            datetime=time.Time,money=example.com/acme/types.MoneyMinor; an import
+                            path is imported, and the mapped param type is not generated. Not
+                            with the full runtime: its problem writer sends typedintl's own types
       --export <name>       Export to read from a module registry (default: the first registry)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
@@ -283,6 +291,7 @@ Example:
   typedintl gen errors --lang py --registry errors.registry.json --out app/api_errors.py
   typedintl gen errors --lang go --registry errors.registry.json --out internal/apierrors/errors_gen.go --check
   typedintl gen errors --lang go --runtime none --code-type Code --package apierr --registry errors.registry.json --out internal/apierr/contract_gen.go
+  typedintl gen errors --lang go --runtime none --go-type datetime=time.Time,duration_seconds=time.Duration --registry errors.registry.json --out internal/apierr/contract_gen.go
 `;
 
 const CONTRACT_HELP = `Usage: typedintl contract <pull|check|diff> [options]
@@ -1627,7 +1636,16 @@ function genUsageError(values: {
   readonly "no-titles": boolean;
   readonly check: boolean;
   readonly out?: string | undefined;
+  readonly runtime?: string | undefined;
+  readonly params?: string | undefined;
 }): string | undefined {
+  const { runtime, params } = values;
+  if (runtime !== undefined && runtime !== "full" && runtime !== "none") {
+    return 'Invalid --runtime. Expected: "full" | "none".';
+  }
+  if (params !== undefined && params !== "full" && params !== "none") {
+    return 'Invalid --params. Expected: "full" | "none".';
+  }
   if (values["no-titles"] && values.lang !== "ts") {
     return "--no-titles applies to --lang ts only (the other languages keep every field).";
   }
@@ -1636,6 +1654,10 @@ function genUsageError(values: {
   }
   return undefined;
 }
+
+/** A `full` / `none` flag value (checked by {@link genUsageError}). */
+const modeOf = (value: string | undefined): "full" | "none" | undefined =>
+  value === "full" || value === "none" ? value : undefined;
 
 async function runGen(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("gen", () =>
@@ -1653,6 +1675,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
         package: { type: "string" },
         runtime: { type: "string" },
         "code-type": { type: "string" },
+        params: { type: "string" },
+        "go-type": { type: "string", multiple: true },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1669,13 +1693,11 @@ async function runGen(ctx: CommandContext): Promise<number> {
   }
   const usage = genUsageError(values);
   if (usage !== undefined) return ctx.fail(usage);
-  const { runtime } = values;
-  if (runtime !== undefined && runtime !== "full" && runtime !== "none") {
-    return ctx.fail('Invalid --runtime. Expected: "full" | "none".');
-  }
   const sources = ctx.getProvider(values.cwd);
   // Loaded on demand so other commands never import typedintl/errors.
-  const { generateErrors } = await import("./codegen/generate.js");
+  const { generateErrors, parseGoTypes } = await import("./codegen/generate.js");
+  const goTypes = values["go-type"] === undefined ? undefined : parseGoTypes(values["go-type"]);
+  if (goTypes !== undefined && "error" in goTypes) return ctx.fail(goTypes.error);
   const result = await generateErrors(sources, {
     lang: values.lang,
     registry: values.registry,
@@ -1685,8 +1707,10 @@ async function runGen(ctx: CommandContext): Promise<number> {
     exportName: values.export,
     package: values.package,
     out: values.out,
-    runtime,
+    runtime: modeOf(values.runtime),
     codeType: values["code-type"],
+    params: modeOf(values.params),
+    goTypes: goTypes?.goTypes,
   });
   if (result.issues.length > 0) {
     const lines = result.issues.map(
