@@ -20,8 +20,13 @@ export interface MatchLocaleOptions {
    *   and `mo` (`ro`), and `tl` (`fil`);
    * - it carries a private-use subtag (`en-x-foo`);
    * - its script is not the one its language is written in in its region (`zh-Hans-TW`,
-   *   `zh-Hans-HK`: Taiwan and Hong Kong write Traditional Chinese). That rule also rejects
-   *   deliberate, valid forms such as `sr-Latn-RS` and `uz-Cyrl-UZ`.
+   *   `zh-Hans-HK`: Taiwan and Hong Kong write Traditional Chinese).
+   *
+   * A tag written exactly as one of the supported locales always matches it, before those rules
+   * apply: with `sr-Latn-RS` or `uz-Cyrl-UZ` in `locales`, the stored tag `sr-Latn-RS` or
+   * `uz-Cyrl-UZ` matches, and without them the script rule rejects it. Case and `_` are read as
+   * in any tag (`sr_latn_rs`); an alias of a supported locale is not an exact match (`iw` with
+   * `he` listed matches nothing).
    * @default false
    */
   strict?: boolean | undefined;
@@ -271,12 +276,26 @@ export function matchLocale<const TLocale extends string>(
   defaultLocale: NoInfer<TLocale>,
   options?: MatchLocaleOptions,
 ): TLocale | undefined {
+  const entries = options?.strict === true ? getLocaleIndex(locales).entries : [];
   return negotiateLocale(
     options?.strict === true
-      ? preferred.filter((tag) => canonicalizeLocale(tag, options) !== undefined)
+      ? preferred.filter(
+          (tag) =>
+            canonicalizeLocale(tag, options) !== undefined || isSupportedAsWritten(tag, entries),
+        )
       : preferred,
     locales,
     defaultLocale,
+  );
+}
+
+/** Whether `tag` is, as written (case and `_` aside), the canonical form of a supported locale. */
+function isSupportedAsWritten(tag: string, entries: readonly LocaleIndexEntry[]): boolean {
+  const canonical = canonicalTag(tag);
+  return (
+    canonical !== undefined &&
+    tag.trim().replaceAll("_", "-").toLowerCase() === canonical.toLowerCase() &&
+    entries.some((entry) => entry.canonical === canonical)
   );
 }
 

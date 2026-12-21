@@ -40,6 +40,22 @@ describe("matchLocale with strict: true", () => {
     expect(matchLocale(["tha", "de"], ["en", "th", "de"], "en", { strict: true })).toBe("de");
   });
 
+  it.each(["sr-Latn-RS", "uz-Cyrl-UZ", "az-Cyrl-AZ", "bs-Cyrl-BA", "zh-Hant-MY", "ks-Deva-IN"])(
+    "accepts %s when it is exactly a supported locale, and not when it is not",
+    (tag) => {
+      expect(matchLocale([tag], ["en", tag], "en", { strict: true })).toBe(tag);
+      expect(
+        matchLocale([tag.toLowerCase().replaceAll("-", "_")], ["en", tag], "en", { strict: true }),
+      ).toBe(tag);
+      expect(matchLocale([tag], ["en"], "en", { strict: true })).toBeUndefined();
+    },
+  );
+
+  it("does not take an alias of a supported locale for an exact match", () => {
+    expect(matchLocale(["iw"], ["en", "he"], "en", { strict: true })).toBeUndefined();
+    expect(matchLocale(["tha"], ["en", "th"], "en", { strict: true })).toBeUndefined();
+  });
+
   it("keeps the lenient reading by default", () => {
     for (const [input, expected] of [
       ["tha", "th"],
