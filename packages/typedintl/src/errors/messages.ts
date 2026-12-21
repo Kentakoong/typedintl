@@ -685,7 +685,7 @@ export function errorMessages<
  * ```
  */
 export function errorMessages<
-  TRegistry extends ErrorRegistry,
+  TRegistry extends ErrorRegistry = never,
   TSyntax extends SyntaxId = RegisteredSyntax,
   TPart extends boolean = false,
 >(options?: ErrorMessagesOptions<TPart>): ErrorMessagesChecker<TRegistry, TSyntax, TPart>;
@@ -698,9 +698,13 @@ export type ErrorMessagesChecker<
   TRegistry extends ErrorRegistry,
   TSyntax extends string,
   TPart extends boolean,
-> = <const TCatalog extends ErrorCatalogBase>(
-  messages: TCatalog &
-    (TPart extends true
-      ? CheckErrorMessagePart<TRegistry, TCatalog, TSyntax>
-      : CheckErrorMessages<TRegistry, TCatalog, TSyntax>),
-) => TCatalog;
+> = [TRegistry] extends [never]
+  ? (
+      messages: "Pass the registry type: errorMessages<typeof myRegistry>()(...), or pass the registry value.",
+    ) => never
+  : <const TCatalog extends ErrorCatalogBase>(
+      messages: TCatalog &
+        (TPart extends true
+          ? CheckErrorMessagePart<TRegistry, TCatalog, TSyntax>
+          : CheckErrorMessages<TRegistry, TCatalog, TSyntax>),
+    ) => TCatalog;

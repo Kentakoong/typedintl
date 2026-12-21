@@ -100,7 +100,9 @@ export interface UseErrorClientOptions {
   /**
    * Wait (suspend) for a registry given as a loader, so the component never renders the generic
    * copy for a code the registry knows. It needs React 19 (`use()`) and a `Suspense` boundary.
-   * By default the hook neither loads nor waits: it renders again when the registry arrives.
+   * By default the hook neither loads nor waits: it renders again when the registry arrives, and on
+   * the server and during hydration it renders the generic copy, so the correct message in the
+   * server-rendered HTML needs `suspense: true`.
    * @default false
    */
   readonly suspense?: boolean | undefined;

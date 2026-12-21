@@ -3,11 +3,14 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Suspense, createElement } from "react";
 import type * as ReactModule from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindErrors } from "../../src/errors/index.js";
+import { namespaces } from "../../src/namespace/index.js";
 import { createReactI18n, defineI18n } from "../../src/providers/react/index.js";
 import { icuSyntax } from "../../src/syntax/icu/index.js";
 import { apiErrors, enErrors } from "../fixtures/error-contract.js";
+import { namespaceModules } from "../helpers/namespaces.js";
 
 // React 18: no `use` export.
 vi.mock("react", async () => {
@@ -72,6 +75,38 @@ describe("useErrorClient on React 18", () => {
     expect(message).toContain("useErrorClient({ suspense: true })");
     expect(message).toContain("React 19");
     expect(message).not.toContain("useTranslations");
+    vi.restoreAllMocks();
+  });
+
+  it("useErrorClient() names itself and the way out when a server render meets an unloaded namespace", () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const modules = namespaceModules();
+    const errors = modules.namespace("errors", { en: enErrors });
+    const never = Promise.withResolvers<never>().promise;
+    modules.intercept((path) => (path.includes("errors") ? never : undefined));
+    const react = createReactI18n(
+      defineI18n({
+        load: namespaces(),
+        locales: ["en"],
+        syntax: icuSyntax,
+        errors: bindErrors(apiErrors, { namespace: errors }),
+      }),
+    );
+    function Message() {
+      react.useErrorClient();
+      return createElement("p", null, "x");
+    }
+    let message = "";
+    try {
+      renderToString(createElement(react.IntlProvider, null, createElement(Message)));
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain("useErrorClient()");
+    expect(message).not.toContain("suspense: true");
+    expect(message).toContain("React 19");
+    expect(message).toContain("preload the namespace");
     vi.restoreAllMocks();
   });
 });

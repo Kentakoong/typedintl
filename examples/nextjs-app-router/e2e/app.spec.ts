@@ -194,3 +194,26 @@ test.describe("hot module replacement", () => {
     });
   });
 });
+
+test("a registry that loads on first use serves the suspending hook, server-rendered and hydrated", async ({
+  page,
+  request,
+}) => {
+  const html = await (await request.get("/de/kasse")).text();
+  expect(html).toContain("Du kannst höchstens 5 Artikel hinzufügen.");
+  expect(html).toContain("Warenkorb voll");
+  // Without `suspense` the server renders the generic copy; hydration matches it (the fixtures
+  // fail a test on any console error, hydration mismatches included).
+  expect(html).not.toContain("Du kannst höchstens 7 Artikel hinzufügen.");
+  await page.goto("/de/kasse");
+  await hydrated(page);
+  await expect(page.getByTestId("cart-problem-live")).toContainText(
+    "Du kannst höchstens 7 Artikel hinzufügen.",
+  );
+  await expect(page.getByTestId("cart-problem-live")).toContainText("Warenkorb voll");
+  await page.goto("/en/checkout");
+  await hydrated(page);
+  await expect(page.getByTestId("cart-problem")).toContainText("You can add at most 5 items.");
+  await expect(page.getByRole("heading", { name: "Cart is full" }).first()).toBeVisible();
+  await expect(page.getByTestId("cart-problem-live")).toContainText("You can add at most 7 items.");
+});
