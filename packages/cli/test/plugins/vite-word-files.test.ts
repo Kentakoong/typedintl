@@ -219,8 +219,12 @@ describe("a large app: the entry names words files", () => {
         expect(listsOf(first)).toHaveLength(2);
         // The entry no longer imports the account page.
         const one = await next(() => {
-          writeFileSync(file, both.replace('  account: () => import("./routes/account"),\n', ""));
+          writeFileSync(
+            file,
+            both.replace(/ {2}account: \(\) => import\("\.\/routes\/account"\),\r?\n/u, ""),
+          );
         }, file);
+        expect(readFileSync(file, "utf8")).not.toContain("routes/account");
         expect(one.warnings).toEqual([]);
         const lists = listsOf(one);
         expect(lists).toHaveLength(1);
