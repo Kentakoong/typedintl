@@ -9,14 +9,14 @@ import {
   type LocalizedRoutes,
   type PathnameEntry,
 } from "../../seo/index.js";
+import { useReadyErrorClient } from "../react/error-client-hook.js";
+import { IntlContext, IntlProvider, useLocale, useTranslations } from "../react/index.js";
 import {
-  IntlContext,
-  IntlProvider,
-  useLocale,
-  useReadyErrorClient,
-  useTranslations,
-} from "../react/index.js";
-import { reportRejection, retypeAtBoundary, type ErasedIntl } from "../react/internal.js";
+  reportRejection,
+  retypeAtBoundary,
+  type ErasedIntl,
+  type UseErrorClientOptions,
+} from "../react/internal.js";
 import {
   createErrorClients,
   createGetTranslations,
@@ -328,7 +328,11 @@ const createClientIntlFor = ({
 };
 
 /** Error client of the nearest provider's instance (else `fallback`), recreated per locale. */
-function useNextErrorClient(binding: ErrorBindingLike, fallback: ErasedIntl): unknown {
+function useNextErrorClient(
+  binding: ErrorBindingLike,
+  fallback: ErasedIntl,
+  options: UseErrorClientOptions | undefined,
+): unknown {
   const intl = useContext(IntlContext)?.intl ?? fallback;
   const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
@@ -336,6 +340,7 @@ function useNextErrorClient(binding: ErrorBindingLike, fallback: ErasedIntl): un
     binding,
     // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
     useMemo(() => binding.create(intl), [binding, intl, locale]),
+    options?.suspense === true,
   );
 }
 
@@ -537,7 +542,9 @@ function createFromConfig<
 
   return {
     ...nav,
-    ...createErrorClients(binding, intlFor, (bound) => useNextErrorClient(bound, erasedClientIntl)),
+    ...createErrorClients(binding, intlFor, (bound, options) =>
+      useNextErrorClient(bound, erasedClientIntl, options),
+    ),
     getTranslations: retypeAtBoundary<GetTranslationsFn<TCatalog, TLocale, TSyntax["id"]>>(
       createGetTranslations(intlFor),
     ),

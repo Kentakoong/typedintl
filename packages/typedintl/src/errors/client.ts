@@ -1,5 +1,5 @@
+/* oxlint-disable import/max-dependencies -- The client reads the whole decoding pipeline. */
 import { isFn, isObj, own, quietly, remapPath } from "@typedintl/shared";
-import { REGISTRY_BRAND } from "./registry-brand.js";
 import type { ApiFieldErrorInput } from "../forms/types.js";
 import {
   codeDef,
@@ -33,6 +33,7 @@ import type {
 import { invokeTranslate } from "./internal.js";
 import type { CatalogHasErrorMessages } from "./messages.js";
 import { ProblemError } from "./problem-error.js";
+import { REGISTRY_BRAND } from "./registry-brand.js";
 import {
   formatArgs,
   isTransportCode,
@@ -674,20 +675,12 @@ const isRegistry = (value: unknown): value is ErrorRegistry =>
 function registryOf(module: unknown): ErrorRegistry {
   if (isRegistry(module)) return module;
   const exports: Record<string, unknown> = isObj(module) ? module : {};
-  const fromDefault = exports["default"];
-  if (isRegistry(fromDefault)) return fromDefault;
-  const found = Object.entries(exports).filter((entry): entry is [string, ErrorRegistry] =>
-    isRegistry(entry[1]),
-  );
+  if (isRegistry(exports["default"])) return exports["default"];
+  const found = Object.keys(exports).filter((name) => isRegistry(exports[name]));
   const [only] = found;
-  if (only !== undefined && found.length === 1) return only[1];
-  const names = Object.keys(exports);
-  const listed = names.length === 0 ? "none" : names.join(", ");
+  if (only !== undefined && found.length === 1 && isRegistry(exports[only])) return exports[only];
   throw new TypeError(
-    found.length === 0
-      ? `The loaded module has no error registry (its exports: ${listed}).`
-      : `The loaded module has ${found.length} error registries (${found.map(([name]) => name).join(", ")}); ` +
-          "export one, or pick it: () => import(...).then((module) => module.name).",
+    `The loaded module has ${found.length} error registries; its exports: ${Object.keys(exports).join(", ")}`,
   );
 }
 

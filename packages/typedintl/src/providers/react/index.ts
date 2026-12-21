@@ -1,5 +1,7 @@
 "use client";
 
+/* oxlint-disable import/max-dependencies -- The React entry binds the whole provider: core, errors, namespaces and its hooks. */
+
 import { isFn, isObj } from "@typedintl/shared";
 import * as React from "react";
 import {
@@ -48,11 +50,13 @@ import type {
 import type { SyntaxAdapter } from "../../core/types.js";
 import type { ErrorClient } from "../../errors/client-types.js";
 import type { ErrorRegistry } from "../../errors/registry/types.js";
+import { useReadyErrorClient, waitFor } from "./error-client-hook.js";
 import {
   reportRejection,
   retypeAtBoundary,
   toReactTranslationFn,
   type ErasedIntl,
+  type UseErrorClientOptions,
   type ErasedReactTranslationFn,
 } from "./internal.js";
 
@@ -229,21 +233,12 @@ const useIntlContext = (): IntlContextValue => {
   return context;
 };
 
+/** The error of a hook that waits for a promise or an unloaded namespace on React 18. */
+const needsReact19 = (who: string): string =>
+  `[typedintl] ${who} needs React 19 to wait for a promise or an unloaded namespace (on React 18, preload it)`;
+
 const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
-
-/** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
-function use(promise: object): unknown {
-  const candidate: unknown = "use" in React ? React.use : undefined;
-  if (!isFn(candidate)) {
-    // Also thrown for a namespace that has not loaded (`useTranslations(namespace)`).
-    throw new Error(
-      "[typedintl] useTranslations needs React 19 to wait for a promise or an unloaded " +
-        "namespace (on React 18, preload it)",
-    );
-  }
-  return candidate(promise);
-}
 
 /**
  * Wait for `loading` (a promise while the namespace loads). A loaded namespace passes nothing to
@@ -253,8 +248,8 @@ function use(promise: object): unknown {
  * component that suspended with `use()` and finished without it does not fire here: the tests in
  * `react-use.test.tsx` render each way a namespace loads and fail on any React warning.
  */
-function useNamespaceWait(loading: unknown): void {
-  if (isThenable(loading)) use(loading);
+function useNamespaceWait(loading: unknown, who: string): void {
+  if (isThenable(loading)) waitFor(loading, needsReact19(who));
 }
 
 /**
@@ -471,7 +466,7 @@ export function useTranslations(
   // Bumps on every change visible to t(): locale switch or namespace loaded.
   const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
   const scope: unknown = isThenable(namespaceOrPromise)
-    ? use(namespaceOrPromise)
+    ? waitFor(namespaceOrPromise, needsReact19("useTranslations"))
     : namespaceOrPromise;
   const pending = typeof pendingOrSubtree === "string" ? undefined : pendingOrSubtree;
   // `""`: no namespace. A namespace value reads under its key (its id).
@@ -489,7 +484,7 @@ export function useTranslations(
   // now if no route preloaded it.
   const ensure: unknown = namespace && Reflect.get(intl, ENSURE_NAMESPACE);
   const loading: unknown = pending ?? (isFn(ensure) ? ensure(namespace) : 0);
-  useNamespaceWait(loading);
+  useNamespaceWait(loading, "useTranslations");
   // Rendered with it: the request's set sends it with the page (loaded now or earlier).
   if (namespace) namespaceSet?.record(intl.getLocale(), namespace);
   // `snapshot` is a deliberate extra dependency: `intl.t` itself is stable, but its output
@@ -695,6 +690,8 @@ export function createReactIntl<TCatalog, TLocale extends string, TSyntaxId exte
 export type { AssertLocales, LocaleOf } from "../../core/define-types.js";
 export { glob } from "../../core/glob.js";
 
+export type { UseErrorClientOptions } from "./internal.js";
+
 /** `{ useErrorClient }` with an `errors` binding, else `unknown`. */
 export type ReactErrorsPart<TRegistry> = [TRegistry] extends [never]
   ? unknown
@@ -703,8 +700,13 @@ export type ReactErrorsPart<TRegistry> = [TRegistry] extends [never]
         /**
          * The error client of the nearest `IntlProvider`'s instance. Re-renders on locale change
          * and returns a new client then, so memoized `present()` / `message()` results recompute.
+         *
+         * Never suspends and never starts a load by itself. For a registry given as a loader it
+         * renders again when the registry arrives; the client's first use (`parse`, `present`,
+         * ...) or `preload()` starts the load. `{ suspense: true }` waits for it instead (React
+         * 19, under a `Suspense` boundary).
          */
-        readonly useErrorClient: () => ErrorClient<TRegistry>;
+        readonly useErrorClient: (options?: UseErrorClientOptions) => ErrorClient<TRegistry>;
       }
     : unknown;
 
@@ -722,58 +724,8 @@ export type ReactI18n<
   ReactIntl<TCatalog, TLocale, TSyntaxId> &
   ReactErrorsPart<TRegistry>;
 
-/** The part of an error client the hook reads. */
-interface ReadyClient {
-  readonly ready: boolean;
-  preload(): Promise<void>;
-  subscribe(this: void, listener: () => void): () => void;
-}
-
-const isReadyClient = (client: unknown): client is ReadyClient =>
-  typeof client === "object" &&
-  client !== null &&
-  isFn(Reflect.get(client, "preload")) &&
-  isFn(Reflect.get(client, "subscribe"));
-
-/**
- * The load each binding started for a render: one promise (a suspended render loses its client,
- * so the client cannot hold it), so a settled one never suspends again and a failed load is not
- * tried again by every render.
- */
-const attempts = new WeakMap<object, Promise<void>>();
-
-/**
- * Makes a component render with the client's registry: it waits (suspends) for a registry given as
- * a loader, and renders again when it arrives. A load that failed is not waited for again: the
- * component renders the generic copy until a later `preload()` succeeds.
- *
- * @param binding - The binding the client came from.
- * @param client - The error client of a binding.
- * @returns `client`.
- */
-/** @internal */
-export function useReadyErrorClient(binding: object, client: unknown): unknown {
-  const ready = isReadyClient(client) ? client : undefined;
-  useSyncExternalStore(
-    ready?.subscribe ?? NEVER,
-    () => ready?.ready ?? true,
-    () => ready?.ready ?? true,
-  );
-  let attempt = attempts.get(binding);
-  if (attempt === undefined && ready !== undefined && !ready.ready) {
-    attempt = ready.preload();
-    attempts.set(binding, attempt);
-  }
-  // Called on every render once a load started, ready or not: a component that suspended in
-  // `use()` must call it again when it finishes. A settled promise never suspends again.
-  if (attempt !== undefined) use(attempt);
-  return client;
-}
-
-const NEVER = (): (() => void) => () => undefined;
-
 /** Error client of the context's instance, recreated when its locale changes. */
-function useBoundErrorClient(binding: ErrorBindingLike): unknown {
+function useBoundErrorClient(binding: ErrorBindingLike, suspense: boolean): unknown {
   const { intl } = useIntlContext();
   const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
@@ -781,6 +733,7 @@ function useBoundErrorClient(binding: ErrorBindingLike): unknown {
     binding,
     // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
     useMemo(() => binding.create(intl), [binding, intl, locale]),
+    suspense,
   );
 }
 
@@ -806,7 +759,10 @@ function useErrorNamespaces(values: readonly Namespace[]): void {
   // Every namespace starts loading now; the render waits for the first one still loading.
   const ensure: unknown = Reflect.get(intl, ENSURE_NAMESPACE);
   const loading = isFn(ensure) ? keys.map((key): unknown => ensure(key)) : [];
-  useNamespaceWait(loading.find((value) => isThenable(value)));
+  useNamespaceWait(
+    loading.find((value) => isThenable(value)),
+    "useErrorClient",
+  );
   for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
 }
 
@@ -847,11 +803,12 @@ export function createReactI18n<
       : {
           useErrorClient:
             values.length === 0
-              ? () => useBoundErrorClient(binding)
+              ? (options?: UseErrorClientOptions) =>
+                  useBoundErrorClient(binding, options?.suspense === true)
               : // Namespace values: wait until their messages loaded (and record them for the page).
-                () => {
+                (options?: UseErrorClientOptions) => {
                   useErrorNamespaces(values);
-                  return useBoundErrorClient(binding);
+                  return useBoundErrorClient(binding, options?.suspense === true);
                 },
         };
   return retypeAtBoundary({ ...i18n, ...createReactIntl(i18n.intl), ...errorHooks });

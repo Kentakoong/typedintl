@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { generateErrors } from "../../src/codegen/generate.js";
 import {
@@ -103,7 +103,14 @@ describe("typedintl gen errors", () => {
     const base = ["gen", "errors", "--lang", "ts", "--registry", "errors.registry.json"];
     expect(await runCli([...base, "--out", titled], io([]))).toBe(0);
     expect(await runCli([...base, "--no-titles", "--out", bare], io([]))).toBe(0);
+    const warned = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const [withTitles, withoutTitles] = [await projection(titled), await projection(bare)];
+    const warnings = warned.mock.calls.map(([chunk]) => String(chunk));
+    warned.mockRestore();
+    // Both are generated modules without the registry's documentation: the user is told.
+    expect(
+      warnings.filter((text) => text.includes("without the registry's documentation")),
+    ).toHaveLength(2);
     const headers = (file: string): string =>
       readFileSync(join(FIXTURES, file), "utf8").split("\n")[1] ?? "";
     expect(headers(titled)).toBe(headers(bare));

@@ -396,8 +396,7 @@ export type RegistryOf<TModule> = (
   : never;
 
 /** A registry loaded on first use: `() => import("./api-errors")`. */
-export type RegistryLoader<TModule extends object = object> =
-  () => PromiseLike<TModule>;
+export type RegistryLoader<TModule extends object = object> = () => PromiseLike<TModule>;
 
 /** The registry a `createErrorClient` / `bindErrors` source gives: itself, or what its loader loads. */
 export type RegistrySourceOf<TSource> =

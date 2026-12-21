@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from "node:fs";
 import { Writable } from "node:stream";
 // @vitest-environment jsdom
 /* oxlint-disable unicorn/consistent-function-scoping, import/max-dependencies, typescript/require-await, typescript/strict-void-return, typescript/no-confusing-void-expression, react/react-in-jsx-scope -- automatic JSX runtime ("jsx": "react-jsx") */
@@ -67,11 +68,11 @@ function renderStream(element: React.ReactElement): Promise<string> {
 }
 
 describe("a registry loader and React", () => {
-  it("useErrorClient renders the real message once the registry arrives", async () => {
+  it("useErrorClient({ suspense: true }) renders the real message once the registry arrives", async () => {
     const loader = gate();
     const react = createReactI18n(setup(loader.load));
     function Message() {
-      const errors = react.useErrorClient();
+      const errors = react.useErrorClient({ suspense: true });
       return <p>{errors.present(errors.from(body)).message}</p>;
     }
     await act(async () => {
@@ -96,7 +97,7 @@ describe("a registry loader and React", () => {
     const loader = gate();
     const react = createReactI18n(setup(loader.load));
     function Message({ tag }: { readonly tag: string }) {
-      const errors = react.useErrorClient();
+      const errors = react.useErrorClient({ suspense: true });
       return <p>{`${tag}: ${errors.present(errors.from(body)).message}`}</p>;
     }
     const tree = (tag: string) => (
@@ -131,7 +132,7 @@ describe("a registry loader and React", () => {
       }),
     );
     function Message() {
-      const errors = react.useErrorClient();
+      const errors = react.useErrorClient({ suspense: true });
       return <p>{errors.present(errors.from(body)).message}</p>;
     }
     await act(async () => {
@@ -147,6 +148,105 @@ describe("a registry loader and React", () => {
     expect(calls).toBe(1);
   });
 
+  it("useErrorClient() causes no load at mount and never suspends", async () => {
+    const loader = gate();
+    const react = createReactI18n(setup(loader.load));
+    function Form() {
+      const errors = react.useErrorClient();
+      return (
+        <button
+          onClick={() => {
+            errors.parse(body).catch(() => undefined);
+          }}
+        >
+          save
+        </button>
+      );
+    }
+    await act(async () => {
+      render(
+        <react.IntlProvider>
+          <Suspense fallback={<p>loading</p>}>
+            <Form />
+          </Suspense>
+        </react.IntlProvider>,
+      );
+    });
+    expect(screen.getByText("save")).toBeTruthy();
+    expect(screen.queryByText("loading")).toBeNull();
+    expect(loader.state.calls).toBe(0);
+  });
+
+  it("useErrorClient() without a boundary renders at once, then renders the real message when it arrives", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const loader = gate();
+    const react = createReactI18n(setup(loader.load));
+    function Message() {
+      const errors = react.useErrorClient();
+      return <p>{errors.present(errors.from(body)).message}</p>;
+    }
+    await act(async () => {
+      render(
+        <react.IntlProvider>
+          <Message />
+        </react.IntlProvider>,
+      );
+    });
+    // The first use (present) started the load, and the page shows the generic copy meanwhile.
+    expect(screen.getByText("That didn't work. Check and try again.")).toBeTruthy();
+    expect(loader.state.calls).toBe(1);
+    await act(async () => {
+      loader.release();
+    });
+    expect(await screen.findByText(MESSAGE)).toBeTruthy();
+    expect(loader.state.calls).toBe(1);
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+  });
+
+  it("a failed load is tried again when a component mounts again with { suspense: true }", async () => {
+    let calls = 0;
+    let fail = true;
+    const react = createReactI18n(
+      setup(() => {
+        calls += 1;
+        return fail ? Promise.reject(new Error("offline")) : Promise.resolve(apiErrors);
+      }),
+    );
+    function Message() {
+      const errors = react.useErrorClient({ suspense: true });
+      return <p>{errors.present(errors.from(body)).message}</p>;
+    }
+    const tree = (
+      <react.IntlProvider>
+        <Suspense fallback={<p>loading</p>}>
+          <Message />
+        </Suspense>
+      </react.IntlProvider>
+    );
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(tree);
+    });
+    expect(await screen.findByText("That didn't work. Check and try again.")).toBeTruthy();
+    expect(calls).toBe(1);
+    fail = false;
+    view.unmount();
+    await act(async () => {
+      render(tree);
+    });
+    expect(await screen.findByText(MESSAGE)).toBeTruthy();
+    expect(calls).toBe(2);
+  });
+
+  it("does not export its internal hook from the public entry", async () => {
+    const entry = await import("../../src/providers/react/index.js");
+    expect(Object.keys(entry)).not.toContain("useReadyErrorClient");
+    const declaration = new URL("../../dist/providers/react/index.d.ts", import.meta.url);
+    const text = existsSync(declaration) ? readFileSync(declaration, "utf8") : "";
+    expect(text).not.toContain("useReadyErrorClient");
+  });
+
   it("reading the binding does not start the load", () => {
     const loader = gate();
     const i18n = setup(loader.load);
@@ -156,11 +256,11 @@ describe("a registry loader and React", () => {
     expect(loader.state.calls).toBe(0);
   });
 
-  it("server rendering with a stream waits for the registry", async () => {
+  it("server rendering with a stream waits for the registry when asked to suspend", async () => {
     const loader = gate();
     const react = createReactI18n(setup(loader.load));
     function Message() {
-      const errors = react.useErrorClient();
+      const errors = react.useErrorClient({ suspense: true });
       return createElement("p", null, errors.present(errors.from(body)).message);
     }
     const page = renderStream(
@@ -174,11 +274,11 @@ describe("a registry loader and React", () => {
     expect(await page).toContain(MESSAGE);
   });
 
-  it("renderToString leaves the fallback for the browser instead of generic copy", () => {
+  it("renderToString leaves the fallback for the browser when asked to suspend", () => {
     const loader = gate();
     const react = createReactI18n(setup(loader.load));
     function Message() {
-      const errors = react.useErrorClient();
+      const errors = react.useErrorClient({ suspense: true });
       return createElement("p", null, errors.present(errors.from(body)).message);
     }
     const html = renderToString(
@@ -211,7 +311,7 @@ describe("a registry loader and Next.js", () => {
     const errors = await pending;
     expect(errors.message(errors.from(body))).toBe(MESSAGE);
     function Message() {
-      const client = nextIntl.useErrorClient();
+      const client = nextIntl.useErrorClient({ suspense: true });
       return createElement("p", null, client.message(client.from(body)));
     }
     const html = await renderStream(

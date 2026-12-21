@@ -1,4 +1,4 @@
-/* oxlint-disable typescript/strict-void-return, typescript/no-unnecessary-type-assertion, typescript/no-unsafe-type-assertion, typescript/consistent-type-assertions, typescript/no-unsafe-assignment, eslint/no-void, eslint/no-nested-ternary, unicorn/consistent-function-scoping -- Partial catalogs and failing loaders the typed API refuses. */
+/* oxlint-disable typescript/require-await, require-await, typescript/strict-void-return, typescript/no-unnecessary-type-assertion, typescript/no-unsafe-type-assertion, typescript/consistent-type-assertions, typescript/no-unsafe-assignment, eslint/no-void, eslint/no-nested-ternary, unicorn/consistent-function-scoping -- Partial catalogs and failing loaders the typed API refuses. */
 import { describe, expect, it } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import {
@@ -162,7 +162,10 @@ describe("a registry given as a loader", () => {
     const cast = (load: () => Promise<unknown>) => load as () => Promise<typeof apiErrors>;
 
     it("takes the default export when it is a registry", async () => {
-      const errors = createErrorClient(cast(async () => ({ default: other, apiErrors })), { intl });
+      const errors = createErrorClient(
+        cast(async () => ({ default: other, apiErrors })),
+        { intl },
+      );
       await errors.preload();
       expect(errors.registry.name).toBe("other-api");
     });
@@ -179,22 +182,28 @@ describe("a registry given as a loader", () => {
 
     it("fails the load, naming the exports, when two exports are registries", async () => {
       const issues: ErrorClientIssue[] = [];
-      const errors = createErrorClient(cast(async () => ({ zeta: apiErrors, alpha: other })), {
-        intl,
-        onIssue: (issue) => void issues.push(issue),
-      });
+      const errors = createErrorClient(
+        cast(async () => ({ zeta: apiErrors, alpha: other })),
+        {
+          intl,
+          onIssue: (issue) => void issues.push(issue),
+        },
+      );
       await errors.preload();
       expect(errors.ready).toBe(false);
       expect(issues).toHaveLength(1);
-      expect(String((issues[0] as { error: unknown }).error)).toMatch(/alpha.*zeta|zeta.*alpha/);
+      expect(String((issues[0] as { error: unknown }).error)).toMatch(/alpha.*zeta|zeta.*alpha/u);
     });
 
     it("does not take a plain object shaped like a registry for one", async () => {
       const issues: ErrorClientIssue[] = [];
-      const errors = createErrorClient(cast(async () => ({ name: "x", codes: {} })), {
-        intl,
-        onIssue: (issue) => void issues.push(issue),
-      });
+      const errors = createErrorClient(
+        cast(async () => ({ name: "x", codes: {} })),
+        {
+          intl,
+          onIssue: (issue) => void issues.push(issue),
+        },
+      );
       await errors.preload();
       expect(errors.ready).toBe(false);
       expect(issues.map((issue) => issue.kind)).toEqual(["registry-load-failed"]);

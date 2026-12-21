@@ -143,6 +143,15 @@ function namedTag(locale: string, inLocale: string): string {
 /** The lower-case language subtag of a tag. */
 const languageOf = (tag: string): string => tag.split(/[-_]/u, 1)[0]?.toLowerCase() ?? "";
 
+/** The language subtag after canonicalization (`in` is `id`); the subtag itself when invalid. */
+function canonicalLanguage(language: string): string {
+  try {
+    return Intl.getCanonicalLocales(language)[0] ?? language;
+  } catch {
+    return language;
+  }
+}
+
 /**
  * Own names of languages whose CLDR name is only the country-like word (`Indonesia`, `Melayu`),
  * where users read the language as `Bahasa …`. Only a tag named in its own language (`id`,
@@ -175,7 +184,10 @@ const NATIVE_NAMES: Readonly<Record<string, string>> = {
  */
 export function getLocaleName(locale: string, inLocale: string = locale): string | undefined {
   const language = languageOf(locale);
-  const own = languageOf(inLocale) === language ? NATIVE_NAMES[language] : undefined;
+  // A legacy alias (`in` for `id`, `ms` stays) is the same language: it reads the same name.
+  const canonical = canonicalLanguage(language);
+  const own =
+    canonicalLanguage(languageOf(inLocale)) === canonical ? NATIVE_NAMES[canonical] : undefined;
   if (own !== undefined && locale.length === language.length) return own;
   try {
     const name = nameOf(namedTag(locale, inLocale), inLocale, true);

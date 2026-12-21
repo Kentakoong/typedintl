@@ -688,9 +688,7 @@ export function errorMessages<
   TRegistry extends ErrorRegistry,
   TSyntax extends SyntaxId = RegisteredSyntax,
   TPart extends boolean = false,
->(
-  options?: ErrorMessagesOptions<TPart>,
-): ErrorMessagesChecker<TRegistry, TSyntax, TPart>;
+>(options?: ErrorMessagesOptions<TPart>): ErrorMessagesChecker<TRegistry, TSyntax, TPart>;
 export function errorMessages(): <TCatalog>(messages: TCatalog) => TCatalog {
   return (messages) => messages;
 }

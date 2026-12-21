@@ -193,6 +193,7 @@ See [Node servers](https://github.com/Kentakoong/typedintl/wiki/Integrating-with
 import { matchLocale } from "@typedintl/core";
 
 // `{ strict: true }` validates one stored value: `tha`, `en-x-foo` and `zh-Hans-TW` match nothing.
+// A tag that is exactly one of `locales` always matches, so `sr-Latn-RS` passes when it is listed.
 matchLocale([localStorage.getItem("locale") ?? ""], ["en", "th"], "en", { strict: true }); // "en" | "th" | undefined
 matchLocale(navigator.languages, ["en", "th"], "en"); // negotiates, best first
 ```
@@ -327,13 +328,15 @@ formatDuration("en-US", { hours: 2, minutes: 5 }, { style: "long" }); // "2 hour
 
 - `formatDateRange` takes two `YYYY-MM-DD` strings (never shifted by a time zone) or two instants (`Date` or epoch ms, read in `options.timeZone`, UTC by default). Mixing the two is a `RangeError`, as is a start after the end. `formatNumberRange` throws the same for a start above the end.
 - `formatDateRange` writes the hours of a time range with the padding the same options give a single time (Thai, Spanish and Japanese interval patterns drop it: `0:00–1:00` for `00:00`; in the digits of the locale's numbering system; with `hour: "numeric"` English is left as `Intl` writes it, and with `hour: "2-digit"` it reads `12:00 – 01:00 AM`, as its single time does). With `timeZoneName`, a range whose ends have different labels (a daylight-saving change) writes each end with its own label, joined by the range mark.
+- Two instants on the same day with different zone labels (across a daylight-saving change) write the date once, as `Intl` does: `1 Nov 2026, 01:00 GMT-4 – 02:00 GMT-5`.
+- `getLocaleName` names `id` "Bahasa Indonesia" and `ms` "Bahasa Melayu" in their own language (also `id-ID`, `ms-MY` and the legacy `in`), where `Intl` gives the bare "Indonesia" and "Melayu"; in any other language the names are `Intl`'s.
 - `rangeSeparator(format, separator?)` is the mark a format writes between a range's ends: `–`, Japanese `～`, Korean `~`, without a word every end opens or closes with (Vietnamese `lúc`). `format` is an `Intl.NumberFormat` or `Intl.DateTimeFormat`; `separator` is the option of `joinRange`. Use it to join two ends formatted apart.
 - `formatDuration` takes seconds (rounded to whole ones) or `{ years, months, weeks, days, hours, minutes, seconds, milliseconds }` of whole numbers, all of one sign (a `RangeError` otherwise, with or without a native `Intl.DurationFormat`). The sign is written on the first part (`-1 min, 30 sec`). A runtime without `Intl.DurationFormat` writes the same text, one `Intl.NumberFormat` unit per part, joined as a unit list.
 - A compact amount is `money(minor, "USD", { notation: "compact" })`.
 
 ## Error client without the registry at startup
 
-A generated registry (`typedintl gen errors --lang ts`) holds a definition for every code, so a large API's registry is the biggest part of its error client. `typedintl gen errors --lang ts` writes only what the runtime reads (defaults and documentation are left out; `--titles` keeps each code's title). To keep what is left out of the first load too, give the client a loader instead of the registry. The module is fetched on the first `parse()` (or `preload()`), `parse()` waits for it, and the types come from the module (`api-errors.ts` is the generated file):
+A generated registry (`typedintl gen errors --lang ts`) holds a definition for every code, so a large API's registry is the biggest part of its error client. `typedintl gen errors --lang ts` writes only what the runtime reads (defaults and documentation are left out; titles stay, so a TypeScript server sends what it sent before, and `--no-titles` drops them to save space). To keep what is left out of the first load too, give the client a loader instead of the registry. The module is fetched on the first `parse()` (or `preload()`), `parse()` waits for it, and the types come from the module (`api-errors.ts` is the generated file):
 
 ```ts
 // api-errors.ts
@@ -361,11 +364,42 @@ export async function describeFailure(response: Response): Promise<string> {
 }
 ```
 
-`bindErrors(() => import("./api-errors"), options)` does the same for `defineI18n({ errors })`: every client of the binding shares one load. A module with one registry export needs no `.then`; with several, pick one: `() => import("./api-errors").then((module) => module.apiErrors)`.
+A catalog checked with `errorMessages(apiErrors, "icu")` imports the registry's value, and so does everything that imports the catalog, which puts the registry back in the first load. Check it from the registry's type instead, with a type-only import:
 
-Before the registry arrives, the synchronous methods (`from`, `message`, `present`, `toFormErrors`, `is`, `t`) treat every code as unknown: the generic copy for its status, never a throw, and they start the load. `errors.ready` says whether it is loaded, and `await errors.preload()` loads it ahead (on idle, or when a form mounts) so a first synchronous render is already correct. `errors.subscribe(listener)` calls back once when it is loaded. A load that fails is reported to `onIssue` (`registry-load-failed`) and tried again by the next `parse()` or `preload()`.
+```ts
+// api-errors.ts
+import { defineErrors } from "@typedintl/core/errors";
 
-In React, `useErrorClient()` suspends until the registry is loaded and renders again when it arrives (keep it under a `Suspense` boundary), so a component never shows the generic copy for a code the registry knows. Server rendering with a stream (`renderToPipeableStream`, Next.js, TanStack Start) waits for it too, and Next.js's `getErrorClient()` resolves after it. `renderToString` cannot wait: it renders the `Suspense` fallback and the browser renders the rest. Reading the binding (`defineI18n({ errors })`, `createReactI18n`, `createNextIntl`) never starts the load; the first use of the client does.
+export const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["auth"],
+  codes: {
+    "auth.email_taken": { status: 409, surface: "field", params: { email: { type: "string" } } },
+  },
+} as const);
+// catalog.ts
+import { errorMessages } from "@typedintl/core/errors";
+import type { apiErrors } from "./api-errors"; // a type import: the registry stays out of the first load
+
+export const errors = errorMessages<typeof apiErrors, "icu">()({
+  auth: { email_taken: { message: "{email} is already registered." } },
+  generic: {
+    client: { message: "Check and try again." },
+    server: { message: "Something went wrong." },
+    network: { message: "You are offline." },
+  },
+  support: "Error ID: {id}",
+});
+```
+
+The syntax and `{ part: true }` are type arguments here: `errorMessages<typeof apiErrors, "icu", true>({ part: true })`. The type checks match the value form's.
+
+`bindErrors(() => import("./api-errors"), options)` does the same for `defineI18n({ errors })`: every client of the binding shares one load. The loader gives the module's `default` export when it is a registry, else its one registry export. A module with several registry exports and no `default` fails the load (`registry-load-failed`, naming the exports): pick one with `() => import("./api-errors").then((module) => module.apiErrors)`.
+
+Before the registry arrives, the synchronous methods (`from`, `message`, `present`, `toFormErrors`, `t`) treat every code as unknown: the generic copy for its status, never a throw, and they start the load. `errors.ready` says whether it is loaded, and `await errors.preload()` loads it ahead (on idle, or when a form mounts) so a first synchronous render is already correct. `errors.subscribe(listener)` is a store subscription for React: it calls back once when the registry loads (never for a registry given as a value, and not for a listener added after the load, so read `errors.ready` first). Reading `errors.registry` does not start the load. A load that fails is reported to `onIssue` (`registry-load-failed`) and tried again by the next `parse()`, `throwIfProblem()` or `preload()`; the synchronous methods and renders do not retry it.
+
+In React, `useErrorClient()` never suspends and never starts the load by itself: a component that only uses the client in an event handler causes no load at mount. It renders again when the registry arrives, so a component that renders a message (`present`, `message`) starts the load on that first use, shows the generic copy until it arrives, and then shows the real message. To have the real message from the first render, load ahead with `preload()` (on idle, or when the form mounts), or opt in to waiting with `useErrorClient({ suspense: true })`: it suspends until the registry is loaded (React 19, under a `Suspense` boundary; on React 18 it throws an error that says so). A load that failed is tried again when a component using `{ suspense: true }` mounts again. Server rendering with a stream (`renderToPipeableStream`, Next.js, TanStack Start) waits for a suspending client, and Next.js's `getErrorClient()` always resolves after the load. For a suspending client, `renderToString` cannot wait: with a `Suspense` boundary it renders the fallback and the browser renders the rest, and without one it throws. Reading the binding (`defineI18n({ errors })`, `createReactI18n`, `createNextIntl`) never starts the load; the first use of the client does.
 
 ## Testing
 
