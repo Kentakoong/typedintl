@@ -416,6 +416,50 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 460,
   },
   {
+    // The next entries lock tree-shaking of the seo entry: an app that imports one or two helpers
+    // bundles only those (no native-name table, no metadata or sitemap code beside the routes).
+    name: "@typedintl/core/seo (defineLocalizedRoutes)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["defineLocalizedRoutes"],
+    // Measured 2761 B + ~1%.
+    maxGzipBytes: 2790,
+  },
+  {
+    name: "@typedintl/core/seo (pathLocale + defineLocalizedRoutes)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["pathLocale", "defineLocalizedRoutes"],
+    // Measured 2988 B + ~1%.
+    maxGzipBytes: 3020,
+  },
+  {
+    name: "@typedintl/core/seo (getLocaleName)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["getLocaleName"],
+    // Measured 575 B + ~1%.
+    maxGzipBytes: 585,
+  },
+  {
+    name: "@typedintl/core/seo (getLocaleInfo)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["getLocaleInfo"],
+    // Measured 667 B + ~1%.
+    maxGzipBytes: 677,
+  },
+  {
+    name: "@typedintl/core/seo (getSeoMetadata)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["getSeoMetadata"],
+    // Measured 682 B + ~1%.
+    maxGzipBytes: 692,
+  },
+  {
+    name: "@typedintl/core/seo (getSitemapEntries)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["getSitemapEntries"],
+    // Measured 696 B + ~1%.
+    maxGzipBytes: 706,
+  },
+  {
     name: "@typedintl/core/providers/next/client",
     entry: "packages/typedintl/dist/providers/next/client.js",
     // Includes the route index (see `@typedintl/core/seo`).
