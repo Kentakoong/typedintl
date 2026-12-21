@@ -96,11 +96,25 @@ function codeOf(namespaces: object, options: NamespacePreloadOptions): readonly 
   return isFn(chunksOf) ? [...code, ...(chunksOf(routes) as readonly string[])] : code;
 }
 
+/**
+ * `set[PAGE_LOCALE]()`: the locale of the page a namespace set belongs to, from the router
+ * integration it was set up with (`setupNamespaceHydration`'s `locale` function).
+ *
+ * @internal
+ */
+export const PAGE_LOCALE = Symbol.for("typedintl.pageLocale");
+
 /** `globalThis[LOCALE_STORAGE]`: the request locale's store, set by `runWithLocale` (server). */
 const LOCALE_STORAGE = Symbol.for("typedintl.localeStorage");
 
-/** The request's locale, on a server inside `runWithLocale` (`localeMiddleware` and the like). */
-function requestLocale(): unknown {
+/**
+ * The locale of the page `namespaces` belongs to, where the page names none: what its router
+ * integration says, else the request's, on a server inside `runWithLocale` (`localeMiddleware`
+ * and the like).
+ */
+function pageLocale(namespaces: object): unknown {
+  const named: unknown = Reflect.get(namespaces, PAGE_LOCALE);
+  if (isFn(named)) return named();
   const store: unknown = Reflect.get(globalThis, LOCALE_STORAGE);
   return isObj(store) && isFn(store["getStore"]) ? store["getStore"]() : undefined;
 }
@@ -246,10 +260,10 @@ export function namespacePreloadLinks(
     }
   };
   // First, what the app loads in the page's locale before it hydrates. A `head()` that runs
-  // before anything rendered names no locale: the request's, inside `runWithLocale`.
+  // before anything rendered names no locale: the set's page's, or the request's.
   const eager = chunks.eager ?? {};
   const locales =
-    options.locale === undefined ? [...byLocale.keys(), requestLocale()] : [options.locale];
+    options.locale === undefined ? [...byLocale.keys(), pageLocale(namespaces)] : [options.locale];
   for (const locale of locales) {
     if (typeof locale === "string") hint(indexesOf(own(eager, locale)));
   }

@@ -667,10 +667,10 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~240 B, on the server only: a relative `base` (or `renderBuiltUrl`) hints under the
     // URL of the page's own code chunks, and a file the build named by its URL is hinted at it.
     // Measured 1045 B + 1%.
-    // +~97 B, on the server only: a page hints the chunks the app loads in its locale as it
-    // starts (the map's `eager`: a bundled namespace's words), in the request's locale when the
-    // page names none. Measured 1142 B + 1%.
-    maxGzipBytes: 1154,
+    // +~123 B, on the server only: a page hints the chunks the app loads in its locale as it
+    // starts (the map's `eager`: a bundled namespace's words); where it names no locale, in the
+    // one its router integration reads, else the request's. Measured 1168 B + 1%.
+    maxGzipBytes: 1180,
   },
   {
     // What an app build adds to the browser for its words files: the loader that fetches a

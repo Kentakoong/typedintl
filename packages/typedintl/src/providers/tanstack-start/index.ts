@@ -422,6 +422,8 @@ export function localeFunctionMiddleware(
  * chunks of the routes, read from the router the set was set up with.
  */
 const ROUTE_CHUNKS = Symbol.for("typedintl.routeChunks");
+/** The same symbol as `namespace/preload.ts`: `set[PAGE_LOCALE]()` gives the page's locale. */
+const PAGE_LOCALE = Symbol.for("typedintl.pageLocale");
 
 /** The key of the router's dehydrated state that carries the namespaces. */
 const STATE_KEY = "typedintlNamespaces";
@@ -578,6 +580,9 @@ export function setupNamespaceHydration(
     Reflect.set(namespaces, ROUTE_CHUNKS, (routeIds: readonly string[]): string[] =>
       chunksOfRoutes(router.ssr, routeIds),
     );
+    // And the page's locale, where the app says how to read it: the hints of what the browser
+    // loads in that locale as it starts (`eager` of the chunk map).
+    if (isFn(options.locale)) Reflect.set(namespaces, PAGE_LOCALE, options.locale);
     const own = routerOptions.dehydrate;
     routerOptions.dehydrate = async () => {
       const base: unknown = await own?.();
