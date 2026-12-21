@@ -374,12 +374,17 @@ test("a link to another language waits for its bundled words: the main language 
   expect(await sawMixed(page)).toBe(false);
 });
 
-test("bundled words that cannot be fetched read as the main language, and the page still switches", async ({
+test("bundled words that cannot be fetched read as the main language, are reported once, and the page still switches", async ({
   page,
   consoleWatch,
 }, info) => {
   test.skip(modeOf(info) !== "build", "a dev server's modules hold every language");
-  consoleWatch.allow(/Failed to load resource|ERR_FAILED|Failed to fetch dynamically imported/u);
+  consoleWatch.allow(
+    /Failed to load resource|ERR_FAILED|Failed to fetch dynamically imported|Namespaces of "de" failed to load/u,
+  );
+  // What `setupNamespaceHydration`'s default `onLoadError` hands the browser's `reportError`.
+  const reported: string[] = [];
+  page.on("pageerror", (error) => reported.push(error.message));
   await page.goto("/en");
   await hydrated(page);
   // Offline for the German words of the bundled namespaces, from here on.
@@ -392,6 +397,9 @@ test("bundled words that cannot be fetched read as the main language, and the pa
   await page.getByRole("link", { name: "Deutsch" }).click();
   await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
   await expect(page.getByTestId("notice")).toHaveText(NOTICE_EN);
+  expect(reported.filter((message) => message.includes(":notice)"))).toEqual([
+    expect.stringContaining('Namespaces of "de" failed to load'),
+  ]);
 });
 
 test("an error after a switch to another language shows that language: the switch loads the error page's words", async ({

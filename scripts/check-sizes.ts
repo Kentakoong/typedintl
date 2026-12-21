@@ -629,7 +629,11 @@ const BUDGETS: readonly SizeBudget[] = [
     // the page carried or from its file, and ends with the main language when the file cannot
     // be fetched (`defineBundled`, which only an app with such a namespace keeps). The store
     // has no code for them. Measured 11908 B + ~0.3%.
-    maxGzipBytes: 11945,
+    // +62 B: the browser loads a bundled namespace's fallback locales with its locale (the
+    // store's one line for them, ~15 B), a server carries the words of the app's
+    // `fallbackLocale` too, and a file that failed is reported once, ends with no words of its
+    // own and is asked for again with each later load in its locale. Measured 11970 B + ~0.3%.
+    maxGzipBytes: 12005,
   },
   {
     // The request namespace set alone: the Node and Worker words readers (`wordsFromDirectory`,
@@ -644,7 +648,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +402 B, a server's code: `dehydrate()` names the bundled namespaces that have words in
     // each locale of the page or in a parent of it, adds those words, and adds the page's own
     // locale where the request says it. Measured 1356 B + ~1%.
-    maxGzipBytes: 1370,
+    // +58 B, a server's code: it adds the words of the app's `fallbackLocale` too, which a
+    // browser loads with the page's locale. Measured 1414 B + ~1%.
+    maxGzipBytes: 1430,
   },
   {
     // The browser side of an app that loads namespaces (`namespaces()` with the preload and
@@ -664,7 +670,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~180 B, all of it with `bundledWords`, which this budget imports: a bundled namespace of
     // a browser build holds the main language, so `bundledWords` reads each locale when asked,
     // from what loaded or from what the page carried. Hydration keeps the state a page sent
-    // (~12 B); the store is as it was. Measured 8854 B + ~0.5%.
+    // (~12 B); the store is as it was. Measured 8854 B + ~0.5%. +30 B: the store loads a
+    // bundled namespace's fallback locales with its locale, and hydration keeps one page's
+    // state and its `onLoadError`. Measured 8884 B.
     maxGzipBytes: 8900,
   },
   {

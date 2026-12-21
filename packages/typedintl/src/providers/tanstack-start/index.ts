@@ -472,7 +472,9 @@ export interface NamespaceHydrationOptions {
   /**
    * Called in the browser with each namespace load that fails before hydrating. The page then
    * hydrates with what loaded, and a namespace that failed loads again when a component asks for
-   * it (its `useTranslations` suspends until it does). Rethrow to stop hydrating instead.
+   * it (its `useTranslations` suspends until it does). Rethrow to stop hydrating instead. Also
+   * called when a file of a bundled namespace fails, then or later (a switch to another
+   * language): once per file, until it loads.
    *
    * @default `reportError` (the browser's, which monitoring tools catch as an uncaught error),
    * else `console.error`
@@ -499,12 +501,12 @@ const report = (message: string, cause: unknown): void => {
   else console.error(error);
 };
 
-/** The default `onLoadError`: an error naming the namespaces, with the load's error as its cause. */
+/**
+ * The default `onLoadError`: an error naming the namespaces, with the load's error as its cause.
+ * Before the page hydrates, or after it for a bundled namespace's file.
+ */
 const reportLoadError = (error: unknown, { locale, namespaces }: NamespaceLoadFailure): void => {
-  report(
-    `Namespaces of "${locale}" failed to load before hydrating (${namespaces.join(", ")})`,
-    error,
-  );
+  report(`Namespaces of "${locale}" failed to load (${namespaces.join(", ")})`, error);
 };
 
 const ignoreUnpreloaded = (): void => {};

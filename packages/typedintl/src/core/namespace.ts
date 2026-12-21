@@ -88,12 +88,13 @@ export interface Registry {
   readonly byId: Map<string, HandleState>;
   readonly watchers: Set<NamespaceWatcher>;
   /**
-   * The states pages hydrated from (`hydrateNamespaces`), as they sent them: a locale's list may
-   * hold the words the page carried of its bundled namespaces. From a page, so unchecked: only
-   * `./bundled.ts` reads them, where a browser build defined a bundled namespace, and checks what
-   * it takes.
+   * What the page last hydrated from (`hydrateNamespaces`): its `onLoadError`, then its states as
+   * they were sent (two when the rendered namespaces are streamed), where a locale's list may
+   * hold the words the page carried of its bundled namespaces. The last call's alone, so it does
+   * not grow. From a page, so unchecked: only `./bundled.ts` reads it, where a browser build
+   * defined a bundled namespace, and checks what it takes.
    */
-  carried?: object[];
+  carried?: unknown[];
 }
 
 const REGISTRY = Symbol.for("typedintl.namespaces");

@@ -7,6 +7,7 @@ export {
 } from "../core/namespace.js";
 export type { BundledNamespace, Namespace, WordsOf } from "../core/types.js";
 export {
+  type CarriedWords,
   type DehydratedNamespaces,
   hydrateNamespaces,
   type HydrateNamespacesOptions,

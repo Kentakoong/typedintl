@@ -52,16 +52,20 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * the param check. Measured locally 12519 on Vite 8, 13143 on Vite 6, 12874 on Vite 7.
  * 0.6.0, +~40 B: `t()` keeps up to twice as many keys per scope (a second generation). Measured
  * locally 12559 on Vite 8, 13179 on Vite 6, 12918 on Vite 7.
- * A bundled namespace of a browser build adds nothing here: the store loads it as it loads any
- * namespace, and what holds its main language, takes a page's words and falls back when a file
- * cannot be fetched comes with the first such namespace (see `BUNDLED_CEILING`). Measured locally
- * 12579 on Vite 8, 13200 on Vite 6, 12928 on Vite 7.
+ * A bundled namespace of a browser build: the store loads it as it loads any namespace, and what
+ * holds its main language, takes a page's words and falls back when a file cannot be fetched
+ * comes with the first such namespace (see `BUNDLED_CEILING`). Measured locally 12579 on Vite 8,
+ * 13200 on Vite 6, 12928 on Vite 7. +~15 B, the one thing the store does for them: the browser
+ * loads a bundled namespace's fallback locales with its locale (the app's `fallbackLocale`),
+ * where it leaves any other namespace's to a missing key, which a namespace whose main language
+ * is in the code never has. Measured locally 12594 to 12598 on Vite 8, 13217 to 13223 on Vite 6,
+ * 12937 to 12946 on Vite 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 12_590,
-  vite6: 13_215,
-  vite7: 12_950,
-  vite83: 12_590,
+  vite: 12_610,
+  vite6: 13_235,
+  vite7: 12_960,
+  vite83: 12_610,
 };
 /**
  * What the same app's first load grows by, gzipped, with one bundled namespace of three short
@@ -71,9 +75,12 @@ const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
  * each locale the app loads a namespace in. Measured locally 1549 B
  * on Vite 7. On Vite 8, 2336 B: Rolldown then puts what the entry and the lazy routes share in a
  * second file (as it does on any bundled namespace, one that holds every locale too), which
- * brings Vite's preload helper and the exports between the two.
+ * brings Vite's preload helper and the exports between the two. +~65 B: a file that failed is
+ * reported once to the page's `onLoadError`, ends with no words of its own (its fallbacks'
+ * show), and is asked for again with each later load in its locale. Measured locally 1615 to
+ * 1629 B on Vite 7, 2399 to 2403 B on Vite 8.
  */
-const BUNDLED_CEILING = { vite: 2370, vite7: 1580 } as const;
+const BUNDLED_CEILING = { vite: 2435, vite7: 1660 } as const;
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;
 const created: string[] = [];

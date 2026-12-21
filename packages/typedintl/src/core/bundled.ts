@@ -54,8 +54,9 @@ function join(
  * unsafe keys, and so does `bundledWords`.
  */
 function carriedModule(locale: string, id: string): Record<string, unknown> | undefined {
-  for (const state of registry().carried ?? []) {
-    for (const list of Object.values(state)) {
+  // After its `onLoadError`.
+  for (const state of registry().carried?.slice(1) ?? []) {
+    for (const list of isObj(state) ? Object.values(state) : []) {
       for (const entry of Array.isArray(list) ? list : []) {
         const byId: unknown = isObj(entry) && Object.hasOwn(entry, locale) ? entry[locale] : 0;
         const found: unknown = isObj(byId) && Object.hasOwn(byId, id) ? byId[id] : undefined;
@@ -95,8 +96,10 @@ const heard = new WeakSet<object>();
 
 /**
  * Listens to what the stores of the realm load. A store asks the realm's carried words for each
- * namespace it is about to load, by `locale\0id`: at a page's hydration, and for what is on
- * screen when the app switches locale, before the switch happens. The bundled namespaces then
+ * namespace it is about to load, by `locale\0id` (`carriedOr` in `namespace/runtime.ts`, whose
+ * `get` comes before every load: this depends on it, and a test of `bundled-words.test.ts` fails
+ * if a load skips it): at a page's hydration, and for what is on screen when the app switches
+ * locale, before the switch happens. The bundled namespaces then
  * start loading in that locale too, without holding anything back: by the time an error page
  * renders in the new locale its words are there. Here, and not in a store, so an app without a
  * bundled namespace of a browser build has no code for it.
@@ -117,24 +120,25 @@ function hearLoads(): void {
   };
 }
 
+/** What a locale's file is taken as when it could not load: its fallbacks' words are read. */
+const NO_WORDS = { default: {} };
+
 /**
  * The loaders of a browser build's bundled namespace, as a store takes them: each other locale's
  * words load as any namespace's do, so a render in a locale whose words have not come waits for
- * them. A load that failed ends with the main language's words: that is what shows, and nothing
- * waits again. Once the browser is back online the file is asked for again, and the stores load
- * the namespace anew when it came.
+ * them. A load that failed ends with no words of the locale: its fallbacks' show, the main
+ * language's last, and nothing waits again. The failure goes to the page's `onLoadError` (`hydrateNamespaces`), once until a
+ * load succeeds. The file is asked for again once the browser is back online, and each time the
+ * app loads a namespace in that locale; when it came, the stores load the namespace anew.
  *
  * @param id - The namespace's id.
- * @param main - The main language's module.
  * @param lazy - What loads each other locale's module (see {@link defineBundled}).
  * @param add - Keeps a module's words as the locale's.
  * @param state - The namespace as the stores see it, once it is defined.
  * @returns The loaders.
  */
-// oxlint-disable-next-line max-params -- Internal, and minified into every app with such a namespace
 function loadersOf(
   id: string,
-  main: unknown,
   lazy: Readonly<Record<string, (carried?: unknown) => Promise<unknown>>>,
   add: (locale: string, module: unknown) => void,
   state: () => HandleState,
@@ -145,32 +149,40 @@ function loadersOf(
     // place of a request.
     let loading: Promise<unknown> | undefined;
     let waiting = false;
-    const read = (): Promise<unknown> =>
-      (loading ??= load(carriedModule(locale, id)).then(
-        (module) => {
-          add(locale, module);
-          return module;
-        },
-        (error: unknown) => {
-          loading = undefined;
-          throw error;
-        },
-      ));
+    /** A load failed, and none succeeded since: the stores hold the main language's words. */
+    let failed = false;
     const again = (): void => {
       waiting = false;
-      read().then(() => {
-        reload(state());
-        return undefined;
-      }, lost);
+      read().catch(() => undefined);
     };
-    const lost = (): unknown => {
+    const lost = (error: unknown): unknown => {
+      loading = undefined;
       if (!waiting && typeof addEventListener === "function") {
         waiting = true;
         addEventListener("online", again, { once: true });
       }
-      return main;
+      // Once for each run of failures, to the page's `onLoadError` (`hydrateNamespaces`): what
+      // it throws fails the load, as it stops a page's hydration.
+      const report = failed ? undefined : registry().carried?.[0];
+      failed = true;
+      if (typeof report === "function") {
+        Reflect.apply(report, undefined, [error, { locale, namespaces: [id] }]);
+      }
+      return NO_WORDS;
     };
-    loaders[locale] = () => read().catch(lost);
+    const read = (): Promise<unknown> =>
+      (loading ??= load(carriedModule(locale, id))
+        .then((module) => {
+          add(locale, module);
+          // The stores took the main language's words for these: they load the namespace anew.
+          if (failed) {
+            failed = false;
+            reload(state());
+          }
+          return module;
+        })
+        .catch(lost));
+    loaders[locale] = read;
   }
   together.add((locale) => {
     if (Object.hasOwn(loaders, locale)) loaders[locale]?.().catch(() => undefined);
@@ -191,7 +203,10 @@ function loadersOf(
  *   holds the words of the page's locale, not every locale's. Each is given the module a page
  *   carried for the locale, when one did (`hydrateNamespaces`), and answers with it or with the
  *   file's. A store loads them as it loads any namespace: a page names the ones it carried, a
- *   switch loads those on screen, and a render in a locale whose words have not come waits.
+ *   switch loads those on screen, and a render in a locale whose words have not come waits, for
+ *   as long as the request takes. With them it loads the locales the locale falls back to (the
+ *   app's `fallbackLocale`), which no missing key would ask for: the main language's words are
+ *   there.
  * @returns The namespace.
  */
 export function defineBundled(
@@ -234,7 +249,7 @@ export function defineBundled(
   // import joins to an instance at once (`join`, which a store's state does not have).
   const loaded: HandleState = {
     id,
-    loaders: loadersOf(id, modules[main], lazy, add, () => loaded),
+    loaders: loadersOf(id, lazy, add, () => loaded),
     words: undefined,
     bundled: { locales, words, compiled, carried: (locale) => wordsOf(carriedModule(locale, id)) },
   };
@@ -285,16 +300,17 @@ function recordOf(bundled: BundledWords): Readonly<Record<string, object>> {
 function liveRecordOf(bundled: BundledWords): Readonly<Record<string, object>> {
   const record: Record<string, object> = {};
   /** What each locale's entry was, and how many locales had loaded then. */
-  const read = new Map<string, readonly [loaded: number, words: object]>();
+  const read = new Map<string, readonly [loaded: number, words: object, page: unknown]>();
   for (const locale of bundled.locales) {
     Object.defineProperty(record, locale, {
       enumerable: true,
       get: () => {
         // Read again once another locale loaded, or another page's state came.
-        const loaded = Object.keys(bundled.words).length + (registry().carried?.length ?? 0) * 1e6;
+        const page = registry().carried;
+        const loaded = Object.keys(bundled.words).length + (page?.length ?? 0) * 1e6;
         let found = read.get(locale);
-        if (found?.[0] !== loaded) {
-          found = [loaded, wordsIn(bundled, locale)];
+        if (found?.[0] !== loaded || found[2] !== page) {
+          found = [loaded, wordsIn(bundled, locale), page];
           deepFreeze(found[1], 0);
           read.set(locale, found);
         }
@@ -316,8 +332,9 @@ function liveRecordOf(bundled: BundledWords): Readonly<Record<string, object>> {
  * A server holds every locale's words. A browser build holds the main language's, a server-rendered
  * page brings its own locale's with it, and another locale's load when a component reads the
  * namespace in it or the app asks (`intl.loadNamespace(namespace)`), and as the app loads any
- * namespace in that locale (a switch to it, which does not wait). This is plain data and cannot wait: an entry whose locale has not
- * loaded is the main language's words. Read an entry when it is needed (`copy[locale]`), not once
+ * namespace in that locale (a switch to it, which does not wait). This is plain data and cannot
+ * wait: an entry whose locale has not loaded, or whose file could not be fetched, is the main
+ * language's words. Read an entry when it is needed (`copy[locale]`), not once
  * at the top of a module; a translator (`useTranslations(namespace)`) waits for the words instead.
  *
  * The bundler plugin (Node's `--import @typedintl/cli/register`) puts the words there. Without it

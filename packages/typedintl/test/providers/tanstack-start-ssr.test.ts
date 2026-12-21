@@ -265,7 +265,7 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
     expect(reported).toHaveLength(1);
     const [report] = reported;
     if (!(report instanceof Error)) throw new TypeError("reportError was not given an Error");
-    expect(report.message).toContain('Namespaces of "th" failed to load before hydrating (common)');
+    expect(report.message).toContain('Namespaces of "th" failed to load (common)');
     expect(report.cause).toBe(failing);
   });
 

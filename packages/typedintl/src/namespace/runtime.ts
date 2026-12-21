@@ -85,7 +85,7 @@ interface Instance {
 
 /** When fallbacks load: with their locale's namespaces, or on demand (see `preloadFallbacks`). */
 interface FallbackPolicy {
-  readonly loadsWith: (locale: string, fallback: string) => boolean;
+  readonly loadsWith: (locale: string, fallback: string, namespace: string) => boolean;
   /** `true` when a namespace set records the fallbacks a page needs (the browser defers them). */
   readonly records: boolean;
 }
@@ -268,7 +268,14 @@ async function wordsFor(
   return loader === undefined ? undefined : freezeWords(wordsOfModule(await loader()));
 }
 
-/** The words the page carried for the namespace in `locale` (taken once), else its module's. */
+/**
+ * The words the page carried for the namespace in `locale` (taken once), else its module's.
+ *
+ * The `get` is also a signal: it is asked before every load, with `locale\0id`, and the bundled
+ * namespaces of a browser build listen to it to load in each locale the app loads a namespace in
+ * (`hearLoads` in `../core/bundled.ts`). Keep it a `get`, first, on every load; a test of
+ * `bundled-words.test.ts` fails otherwise.
+ */
 function carriedOr(state: HandleState, locale: string, defaultLocale: string): Promise<unknown> {
   const store = seeded();
   const key = `${locale}\0${state.id}`;
@@ -433,7 +440,7 @@ function createModules(
       if (unloadedIn(locale, id)) return [locale, id];
       const linked = instance();
       for (const fallback of linked?.chainFor(locale) ?? []) {
-        if (fallback === locale || policy.loadsWith(locale, fallback)) continue;
+        if (fallback === locale || policy.loadsWith(locale, fallback, id)) continue;
         if (unloadedIn(fallback, id)) return [fallback, id];
       }
       addTo(settled, locale, key, DEFAULT_CACHE_SIZE);
@@ -987,11 +994,17 @@ function createLocaleSwitch({
   };
 }
 
-/** Fallbacks load with their locale's namespaces on a server or when preloaded; the browser defers them. */
+/**
+ * Fallbacks load with their locale's namespaces on a server or when preloaded; the browser defers
+ * them to a miss. Not a bundled namespace's: the main language's words are in the browser's code,
+ * so a key its locale lacks is never a miss, and a fallback between the two would never load.
+ */
 function fallbackPolicy(preload: boolean): FallbackPolicy {
   return {
     loadsWith:
-      preload || !isBrowser() ? () => true : (locale, fallback) => isParent(locale, fallback),
+      preload || !isBrowser()
+        ? () => true
+        : (locale, fallback, id) => isParent(locale, fallback) || !!stateOf(id)?.bundled,
     records: !preload,
   };
 }

@@ -18,7 +18,7 @@ import {
   preloadNamespaces,
 } from "../../src/namespace/index.js";
 import { defineI18n as defineReactI18n, IntlProvider } from "../../src/providers/react/index.js";
-import { ensure, flush, inBrowser, namespaceModules } from "../helpers/namespaces.js";
+import { ensure, flush, inBrowser, namespaceModules, retain } from "../helpers/namespaces.js";
 
 let apps = 0;
 /** A bundled namespace as the plugins define it: `en` the main language, each locale's module here. */
@@ -319,9 +319,7 @@ describe("a bundled namespace of a browser build: the main language, and the loc
       // Read before the switch: the main language's words are in the instance by then.
       expect(i18n.intl.t.scope(handle)("title")).toBe(EN.title);
       // On screen, as a component that reads it is: a switch loads what is mounted.
-      const retain: unknown = Reflect.get(i18n.intl, Symbol.for("typedintl.retain"));
-      if (typeof retain !== "function") throw new TypeError("no mount hook");
-      Reflect.apply(retain, i18n.intl, ["lz3:fatal"]);
+      retain(i18n.intl, "lz3:fatal");
       const words = bundledWords(handle);
       const switching = i18n.intl.setLocale("th");
       await flush();
@@ -550,10 +548,11 @@ describe("a bundled namespace of a browser build never renders the main language
       // As the page names it (the server's words for it did not come, or were not usable).
       const state = { th: ["w5:fatal"] };
       await expect(hydrateNamespaces(i18n, state)).resolves.toBeUndefined();
-      await expect(hydrateNamespaces(i18n, state, { onLoadError })).resolves.toBeUndefined();
-      expect(onLoadError).not.toHaveBeenCalled();
       expect(made.loads.length).toBeGreaterThan(0);
       expect(html()).toContain(EN.title);
+      // The load is not asked for again by a page that says nothing new, and is told of once.
+      await expect(hydrateNamespaces(i18n, state, { onLoadError })).resolves.toBeUndefined();
+      expect(onLoadError).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -741,6 +740,247 @@ describe("a page carries the words of its bundled namespaces in its locale", () 
       });
       expect(registered).toEqual([[["x"]]]);
       expect(loads).toEqual(["th"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+const DE = { title: "Kaputt", retry: "Nochmal, {name}" } as const;
+
+/** A browser build's bundled namespace whose Thai file lacks `retry`, which the German one has. */
+function partialBundled(id: string, gate: { fail?: boolean } = {}) {
+  const loads: string[] = [];
+  const file = (locale: string, words: object) => async (carried?: unknown) => {
+    if (carried !== undefined) return carried;
+    loads.push(locale);
+    await Promise.resolve();
+    if (gate.fail === true) throw new Error("503");
+    return moduleOf(words);
+  };
+  const handle = defineBundled(
+    id,
+    ["en", "de", "th"],
+    { en: moduleOf(defineMessages(EN, { bundled: true })) },
+    { de: file("de", DE), th: file("th", { title: TH.title }) },
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As the import of its main-language module is typed
+  return { gate, handle: handle as unknown as BundledNamespace<typeof EN>, loads };
+}
+
+/** A browser's app whose locales fall back to German before the main language. */
+function germanFirst() {
+  registry().watchers.clear();
+  const i18n = inBrowser(() =>
+    defineI18n({ load: namespaces(), locales: ["en", "de", "th"], fallbackLocale: "de" }),
+  );
+  vi.stubGlobal("window", {});
+  return i18n;
+}
+
+describe("a bundled namespace of a browser build reads the app's fallbackLocale as a server does", () => {
+  it("a key the locale's file lacks is the fallback locale's, not the main language's", async () => {
+    try {
+      const made = partialBundled("fb1:fatal");
+      const i18n = germanFirst();
+      const thai = i18n.forLocale("th");
+      await thai.loadNamespace(made.handle);
+      expect(thai.t.scope(made.handle)("title")).toBe(TH.title);
+      expect(thai.t.scope(made.handle)("retry", { name: "A" })).toBe("Nochmal, A");
+      expect(made.loads.toSorted()).toEqual(["de", "th"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a switch to the locale loads the fallback locale's words with it", async () => {
+    try {
+      const made = partialBundled("fb2:fatal");
+      const i18n = germanFirst();
+      const release = retain(i18n.intl, "fb2:fatal");
+      await i18n.intl.setLocale("th");
+      release();
+      expect(i18n.intl.t.scope(made.handle)("retry", { name: "A" })).toBe("Nochmal, A");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("the server carries the fallback locale's words with the page's, and the browser requests neither", async () => {
+    try {
+      const id = "fb3:fatal";
+      // The server's definition: every locale's words.
+      const whole = defineBundled(id, ["en", "de", "th"], {
+        en: moduleOf(defineMessages(EN, { bundled: true })),
+        de: moduleOf(DE),
+        th: moduleOf({ title: TH.title }),
+      });
+      const server = defineI18n({
+        load: namespaces(),
+        locales: ["en", "de", "th"],
+        fallbackLocale: "de",
+      });
+      const set = createNamespaceSet(server);
+      set.record("th", "unknown");
+      const sent = set.dehydrate();
+      const words = sent["th"]?.find((entry) => typeof entry !== "string");
+      expect(words?.["th"]?.[id]).toEqual([{ title: TH.title }]);
+      expect(words?.["de"]?.[id]).toEqual([DE]);
+      expect(words?.["en"]).toBeUndefined();
+      const rendered = server
+        .forLocale("th")
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As the import of its main-language module is typed
+        .t.scope(whole as unknown as BundledNamespace<typeof EN>)("retry", { name: "A" });
+      expect(rendered).toBe("Nochmal, A");
+      // The browser's: the main language's words, and what the page brought.
+      const made = partialBundled(id);
+      const i18n = germanFirst();
+      await hydrateNamespaces(i18n, JSON.parse(JSON.stringify(sent)));
+      expect(i18n.forLocale("th").t.scope(made.handle)("retry", { name: "A" })).toBe(rendered);
+      expect(made.loads).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("an app whose fallback is the main language carries and loads the page's locale alone", async () => {
+    try {
+      const made = partialBundled("fb4:fatal");
+      registry().watchers.clear();
+      const i18n = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "de", "th"] }));
+      vi.stubGlobal("window", {});
+      await i18n.forLocale("th").loadNamespace(made.handle);
+      expect(i18n.forLocale("th").t.scope(made.handle)("retry", { name: "A" })).toBe(
+        "Try again, A",
+      );
+      expect(made.loads).toEqual(["th"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a bundled namespace of a browser build whose words failed to load while online", () => {
+  it("shows them after the next load in that locale that succeeds, and reports the failure once", async () => {
+    try {
+      const made = partialBundled("rl1:fatal", { fail: true });
+      const modules = namespaceModules();
+      const other = modules.namespace("other", { en: { a: "A" }, th: { a: "ก" } });
+      const more = modules.namespace("more", { en: { b: "B" }, th: { b: "ข" } });
+      const i18n = germanFirst();
+      const onLoadError = vi.fn<(error: unknown, failure: object) => void>();
+      await hydrateNamespaces(i18n, { th: ["rl1:fatal"] }, { onLoadError });
+      const thai = i18n.forLocale("th");
+      expect(thai.t.scope(made.handle)("title")).toBe(EN.title);
+      // Told of each file once, and not again while it keeps failing.
+      const failures = (): unknown[] =>
+        onLoadError.mock.calls
+          .map(([, failure]) => failure)
+          .filter((failure) => JSON.stringify(failure).includes("rl1:fatal"));
+      expect(failures()).toEqual(
+        expect.arrayContaining([{ locale: "th", namespaces: ["rl1:fatal"] }]),
+      );
+      const told = failures().length;
+      expect(onLoadError.mock.calls[0]?.[0]).toEqual(new Error("503"));
+      await thai.loadNamespace(other);
+      await flush();
+      expect(thai.t.scope(made.handle)("title")).toBe(EN.title);
+      expect(failures()).toHaveLength(told);
+      // The server answers again: no `online` event, any load in the locale brings them.
+      made.gate.fail = false;
+      await thai.loadNamespace(more);
+      await flush();
+      expect(thai.t.scope(made.handle)("title")).toBe(TH.title);
+      expect(thai.t.scope(made.handle)("retry", { name: "A" })).toBe("Nochmal, A");
+      expect(bundledWords(made.handle)["th"]).toMatchObject({ title: TH.title });
+      expect(failures()).toHaveLength(told);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a throw from onLoadError stops hydrating, as it does for any namespace", async () => {
+    try {
+      partialBundled("rl2:fatal", { fail: true });
+      const i18n = germanFirst();
+      const stop = new Error("stop");
+      await expect(
+        hydrateNamespaces(
+          i18n,
+          { th: ["rl2:fatal"] },
+          {
+            onLoadError: () => {
+              throw stop;
+            },
+          },
+        ),
+      ).rejects.toBe(stop);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("what a page hydrated from is kept for its bundled namespaces", () => {
+  it("is the last page's alone, however many pages hydrate", async () => {
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
+    for (let page = 0; page < 5; page += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- One page after another
+      await hydrateNamespaces(i18n, { th: [`page${page}`] });
+    }
+    expect(registry().carried).toEqual([undefined, { th: ["page4"] }]);
+    await hydrateNamespaces(i18n, {
+      preloaded: { th: ["first"] },
+      rendered: Promise.resolve({ th: ["late"] }),
+    });
+    expect(registry().carried).toEqual([undefined, { th: ["first"] }, { th: ["late"] }]);
+  });
+});
+
+describe("a store asks the realm's carried words before every load", () => {
+  // The bundled namespaces of a browser build start their loads from that `get` (`hearLoads`).
+  it("with `locale\\0id`, before the namespace's loader runs: a load, a switch, a page's list, a render", async () => {
+    try {
+      // Makes the realm's map, as the first such namespace of an app does.
+      lazyBundled("pin0");
+      const carried: unknown = Reflect.get(globalThis, Symbol.for("typedintl.seeded"));
+      if (!(carried instanceof Map)) throw new TypeError("no map");
+      const modules = namespaceModules();
+      const names = ["one", "two", "three", "four"] as const;
+      const [one, , three, four] = names.map((name) =>
+        modules.namespace(name, { en: { a: name }, th: { a: `${name} th` } }),
+      );
+      if (one === undefined || three === undefined || four === undefined) return;
+      const log: string[] = [];
+      const get = vi.spyOn(carried, "get").mockImplementation((key: unknown) => {
+        log.push(`get ${String(key).replace("\0", " ")}`);
+        return undefined;
+      });
+      modules.intercept((path) => {
+        log.push(`load ${path}`);
+        return undefined;
+      });
+      const { i18n } = browserPage(() => lazyBundled("pin1").handle);
+      const asked = (name: (typeof names)[number]): void => {
+        const at = log.indexOf(`get th ${modules.id(name)}`);
+        expect(at).toBeGreaterThan(-1);
+        expect(log.indexOf(`load ${name}/th`)).toBeGreaterThan(at);
+      };
+      await i18n.forLocale("th").loadNamespace(one);
+      asked("one");
+      await hydrateNamespaces(i18n, { th: [modules.id("two")] });
+      asked("two");
+      const Page = () => createElement("p", null, i18n.useTranslations(three)("a"));
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The app's own view, whatever its catalog
+      thaiPage(i18n as never, Page);
+      await flush();
+      asked("three");
+      await i18n.intl.loadNamespace(four);
+      const release = retain(i18n.intl, modules.id("four"));
+      await i18n.intl.setLocale("th");
+      release();
+      asked("four");
+      get.mockRestore();
     } finally {
       vi.unstubAllGlobals();
     }
