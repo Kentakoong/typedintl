@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  baselineCategories,
+  baselineLanguages,
   coveredByExactCases,
   localePluralCategories,
   probePluralRules,
@@ -41,47 +43,82 @@ const rules = (categories: string[], select: (n: number) => string) => ({
   resolvedOptions: () => ({ pluralCategories: categories }),
   select,
 });
+const one = (n: number): string => (n === 1 ? "one" : "other");
 
-describe("probePluralRules with fixed runtime data", () => {
-  it("does not require a category only newer CLDR data has, and still accepts it", () => {
+describe("probePluralRules against the frozen baseline", () => {
+  it("requires the categories the runtime and the baseline share, and accepts either's", () => {
+    // Vietnamese had only `other` in the baseline; newer data adds `one`.
+    const vi = probePluralRules(rules(["one", "other"], one), "vi-VN", "cardinal");
+    expect(vi.required).toEqual(["other"]);
+    expect(vi.accepted).toEqual(["one", "other"]);
+    // Galician: `one, other` in the baseline, `many` added by newer data.
+    const gl = probePluralRules(rules(["one", "many", "other"], one), "gl", "cardinal");
+    expect(gl.required).toEqual(["one", "other"]);
+    expect(gl.accepted).toEqual(["one", "many", "other"]);
+    // A runtime with no more than the baseline gives the baseline.
     const older = probePluralRules(
       rules(["other"], () => "other"),
       "vi",
       "cardinal",
     );
     expect(older.required).toEqual(["other"]);
-    expect(older.accepted).toEqual(["other", "one"]);
-
-    const newer = probePluralRules(
-      rules(["one", "other"], (n) => (n === 1 ? "one" : "other")),
-      "vi-VN",
-      "cardinal",
-    );
-    expect(newer.categories).toEqual(["one", "other"]);
-    expect(newer.required).toEqual(["other"]);
-    expect(newer.accepted).toEqual(["one", "other"]);
+    expect(older.accepted).toEqual(["other"]);
   });
 
-  it("requires every runtime category of a language with no newer-only ones", () => {
-    const en = probePluralRules(
-      rules(["one", "other"], (n) => (n === 1 ? "one" : "other")),
-      "en",
-      "cardinal",
-    );
+  it("accepts a baseline category the runtime dropped, and does not demand it", () => {
+    // Ordinal Spanish `other` only in the baseline; a runtime with `few` too is accepted either way.
+    const en = probePluralRules(rules(["one", "other"], one), "en", "ordinal");
     expect(en.required).toEqual(["one", "other"]);
-    expect(en.accepted).toEqual(["one", "other"]);
-    // The table is per type: Spanish cardinal `one` is old data, ordinal `one` is new.
-    const esOrdinal = probePluralRules(
-      rules(["one", "other"], () => "other"),
-      "es",
-      "ordinal",
-    );
-    expect(esOrdinal.required).toEqual(["other"]);
-    const esCardinal = probePluralRules(
-      rules(["one", "other"], () => "other"),
-      "es",
+    expect(en.accepted).toEqual(["one", "other", "two", "few"]);
+  });
+
+  it("requires `one` besides `other` for a language the baseline lacks", () => {
+    const unknown = probePluralRules(rules(["one", "many", "other"], one), "zzz", "cardinal");
+    expect(unknown.required).toEqual(["one", "other"]);
+    expect(unknown.accepted).toEqual(["one", "many", "other"]);
+    const other = probePluralRules(
+      rules(["other"], () => "other"),
+      "zzz",
       "cardinal",
     );
-    expect(esCardinal.required).toEqual(["one", "other"]);
+    expect(other.required).toEqual(["other"]);
+  });
+
+  it("keeps a language with only `other` in the baseline requiring `other`", () => {
+    const ja = probePluralRules(rules(["one", "other"], one), "ja", "cardinal");
+    expect(ja.required).toEqual(["other"]);
+  });
+});
+
+describe("the frozen baseline", () => {
+  it("is in the running Node's data: a runtime may add categories, never drop one", () => {
+    const dropped: string[] = [];
+    for (const language of baselineLanguages()) {
+      for (const type of ["cardinal", "ordinal"] as const) {
+        const base = baselineCategories(language, type) ?? [];
+        const runtime: readonly string[] = new Intl.PluralRules(language, {
+          type,
+        }).resolvedOptions().pluralCategories;
+        for (const category of base) {
+          if (!runtime.includes(category)) dropped.push(`${type}:${language}:${category}`);
+        }
+      }
+    }
+    expect(dropped).toEqual([]);
+  });
+
+  it("holds the categories Node 22 reports for a few well-known languages", () => {
+    expect(baselineCategories("en", "ordinal")).toEqual(["one", "two", "few", "other"]);
+    expect(baselineCategories("ar", "cardinal")).toEqual([
+      "zero",
+      "one",
+      "two",
+      "few",
+      "many",
+      "other",
+    ]);
+    expect(baselineCategories("gl", "cardinal")).toEqual(["one", "other"]);
+    expect(baselineCategories("ja", "ordinal")).toEqual(["other"]);
+    expect(baselineCategories("zzz", "cardinal")).toBeUndefined();
   });
 });

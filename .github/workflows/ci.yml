@@ -150,6 +150,9 @@ jobs:
     # data (Node 26: other plural categories and date formats). Build with the dev Node, then run
     # the test suite on the newest one. Size budgets are measured on the dev Node only: zlib
     # output differs by a few bytes across Node majors.
+    # A canary, not a gate: `node-version: 26` floats to the newest 26.x, and a new Node release
+    # must not fail unrelated pull requests, so a failure here does not fail the run.
+    continue-on-error: true
     needs: reuse
     if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest

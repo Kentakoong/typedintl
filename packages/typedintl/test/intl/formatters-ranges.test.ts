@@ -12,13 +12,8 @@ import {
   type DurationStyle,
 } from "../../src/intl/index.js";
 
-/**
- * Locale data separates with thin or no-break spaces; the assertions read plain ones. Newer CLDR
- * data (Node 26) also writes Thai times as "01:00 น." where older data has "01:00": the assertions
- * read the older form, so the result does not depend on the host's ICU version.
- */
-const spaced = (text: string): string =>
-  text.replaceAll(/[\u202F\u2009\u00A0]/gu, " ").replaceAll(/(?<=\d) น\./gu, "");
+/** Locale data separates with thin or no-break spaces; the assertions read plain ones. */
+const spaced = (text: string): string => text.replaceAll(/[\u202F\u2009\u00A0]/gu, " ");
 
 /** A real app's range rule: an en dash for a hyphen, and other marks kept. */
 const enDash = (mark: string): string => mark.replace("-", "–");
@@ -88,15 +83,19 @@ describe("formatDateRange", () => {
     const start = Date.UTC(2025, 0, 1, 1);
     const end = Date.UTC(2025, 0, 3, 2);
     const options = { dateStyle: "medium", timeStyle: "short" } as const;
-    expect(spaced(formatDateRange("th", start, end, options))).toBe(
+    // Node 26 (CLDR 49) adds " น." after each Thai time; Node 24 does not.
+    expect(spaced(formatDateRange("th", start, end, options))).toBeOneOf([
       "1 ม.ค. 2568 01:00 - 3 ม.ค. 2568 02:00",
-    );
-    expect(spaced(formatDateRange("th", start, end, { ...options, separator: " – " }))).toBe(
+      "1 ม.ค. 2568 01:00 น. - 3 ม.ค. 2568 02:00 น.",
+    ]);
+    expect(spaced(formatDateRange("th", start, end, { ...options, separator: " – " }))).toBeOneOf([
       "1 ม.ค. 2568 01:00 – 3 ม.ค. 2568 02:00",
-    );
-    expect(spaced(formatDateRange("th", start, end, { ...options, separator: enDash }))).toBe(
+      "1 ม.ค. 2568 01:00 น. – 3 ม.ค. 2568 02:00 น.",
+    ]);
+    expect(spaced(formatDateRange("th", start, end, { ...options, separator: enDash }))).toBeOneOf([
       "1 ม.ค. 2568 01:00 – 3 ม.ค. 2568 02:00",
-    );
+      "1 ม.ค. 2568 01:00 น. – 3 ม.ค. 2568 02:00 น.",
+    ]);
     expect(spaced(formatDateRange("ja", start, end, { ...options, separator: enDash }))).toBe(
       "2025/01/01 1:00～2025/01/03 2:00",
     );
@@ -549,11 +548,7 @@ describe("formatDateRange keeps what Intl writes", () => {
 });
 
 /** `text` with the thin and no-break spaces Intl writes (they differ between ICU versions) as plain ones. */
-/**
- * Plain spaces, Thai times without the newer-CLDR "น." mark, and one spaced en dash for the range
- * mark: ICU data differs by version in the mark (Russian em dash) and its spaces (Indonesian).
- */
-const plain = (text: string): string => spaced(text).replaceAll(/\s*[\u2013\u2014]\s*/gu, " – ");
+const plain = (text: string): string => text.replaceAll(/[\u00A0\u2009\u202F]/gu, " ");
 
 describe("formatDateRange of one day across a zone-label change", () => {
   // New York leaves daylight saving at 02:00 on 1 November 2026: GMT-4 before, GMT-5 after.
@@ -570,44 +565,83 @@ describe("formatDateRange of one day across a zone-label change", () => {
   } as const;
 
   it("writes the time and label alone on the second end", () => {
+    // Node 26 (CLDR 49) adds " น." after each Thai time; Node 24 does not.
     expect(
-      plain(formatDateRange("th", start, end, { ...options, month: "short", separator: "–" })),
-    ).toBe("1 พ.ย. 2569 01:00 GMT-4 – 02:00 GMT-5");
+      formatDateRange("th", start, end, { ...options, month: "short", separator: "–" }),
+    ).toBeOneOf([
+      "1 พ.ย. 2569 01:00 GMT-4–02:00 GMT-5",
+      "1 พ.ย. 2569 01:00 น. GMT-4–02:00 น. GMT-5",
+    ]);
   });
 
-  it.each([
-    ["th", "short", "1 พ.ย. 2569 01:00 GMT-4 – 02:00 GMT-5"],
+  // The optional fourth column is what Node 26 (CLDR 49) writes where it differs from Node 24.
+  const cases: readonly (readonly [string, "short" | "long", string, string?])[] = [
+    [
+      "th",
+      "short",
+      "1 พ.ย. 2569 01:00 GMT-4 – 02:00 GMT-5",
+      "1 พ.ย. 2569 01:00 น. GMT-4 – 02:00 น. GMT-5",
+    ],
     ["en", "short", "Nov 1, 2026, 01:00 GMT-4 – 02:00 GMT-5"],
     ["ar", "short", "1 نوفمبر 2026، 01:00 غرينتش-4 – 02:00 غرينتش-5"],
     ["zh-CN", "short", "2026年11月1日 GMT-4 01:00 – GMT-5 02:00"],
     ["fr", "short", "1 nov. 2026, 01:00 UTC−4 – 02:00 UTC−5"],
     ["de", "short", "1. Nov. 2026, 01:00 GMT-4 – 02:00 GMT-5"],
-    ["id", "short", "1 Nov 2026, 01.00 GMT-4 – 02.00 GMT-5"],
+    ["id", "short", "1 Nov 2026, 01.00 GMT-4 – 02.00 GMT-5", "1 Nov 2026, 01.00 GMT-4–02.00 GMT-5"],
     ["ja", "short", "2026年11月1日 01:00 GMT-4～02:00 GMT-5"],
     ["ko", "short", "2026년 11월 1일 01:00 GMT-4 ~ 02:00 GMT-5"],
-    ["ru", "short", "1 нояб. 2026 г., 01:00 GMT-4 – 02:00 GMT-5"],
+    [
+      "ru",
+      "short",
+      "1 нояб. 2026 г., 01:00 GMT-4 – 02:00 GMT-5",
+      "1 нояб. 2026 г., 01:00 GMT-4 — 02:00 GMT-5",
+    ],
     ["es", "short", "1 nov 2026, 01:00 GMT-4 – 02:00 GMT-5"],
     ["vi", "short", "01:00 GMT-4 1 thg 11, 2026 – 02:00 GMT-5"],
     ["en", "long", "November 1, 2026 at 01:00 GMT-4 – 02:00 GMT-5"],
-    ["th", "long", "1 พฤศจิกายน 2569 เวลา 01:00 GMT-4 – 02:00 GMT-5"],
+    [
+      "th",
+      "long",
+      "1 พฤศจิกายน 2569 เวลา 01:00 GMT-4 – 02:00 GMT-5",
+      "1 พฤศจิกายน 2569 เวลา 01:00 น. GMT-4 – 02:00 น. GMT-5",
+    ],
     ["ar", "long", "1 نوفمبر 2026 في 01:00 غرينتش-4 – 02:00 غرينتش-5"],
     ["zh-CN", "long", "2026年11月1日 GMT-4 01:00 – GMT-5 02:00"],
     ["fr", "long", "1 novembre 2026 à 01:00 UTC−4 – 02:00 UTC−5"],
     ["de", "long", "1. November 2026 um 01:00 GMT-4 – 02:00 GMT-5"],
-    ["id", "long", "1 November 2026 pukul 01.00 GMT-4 – 02.00 GMT-5"],
+    [
+      "id",
+      "long",
+      "1 November 2026 pukul 01.00 GMT-4 – 02.00 GMT-5",
+      "1 November 2026 pukul 01.00 GMT-4–02.00 GMT-5",
+    ],
     ["ja", "long", "2026年11月1日 01:00 GMT-4～02:00 GMT-5"],
     ["ko", "long", "2026년 11월 1일 01:00 GMT-4 ~ 02:00 GMT-5"],
-    ["ru", "long", "1 ноября 2026 г. в 01:00 GMT-4 – 02:00 GMT-5"],
+    [
+      "ru",
+      "long",
+      "1 ноября 2026 г. в 01:00 GMT-4 – 02:00 GMT-5",
+      "1 ноября 2026 г. в 01:00 GMT-4 — 02:00 GMT-5",
+    ],
     ["es", "long", "1 de noviembre de 2026 a las 01:00 GMT-4 – 02:00 GMT-5"],
-    ["vi", "long", "lúc 01:00 GMT-4 1 tháng 11 2026 – 02:00 GMT-5"],
-  ] as const)("%s, %s month: writes the date once", (locale, month, expected) => {
+    [
+      "vi",
+      "long",
+      "lúc 01:00 GMT-4 1 tháng 11, 2026 – 02:00 GMT-5",
+      "lúc 01:00 GMT-4 1 tháng 11 2026 – 02:00 GMT-5",
+    ],
+  ];
+  it.each(
+    cases.map(
+      ([locale, month, node24, node26]) => [locale, month, node24, node26 ?? node24] as const,
+    ),
+  )("%s, %s month: writes the date once", (locale, month, expected, expectedNode26) => {
     const range = formatDateRange(locale, start, end, {
       ...options,
       month,
       separator: (mark) => mark.replace("-", "–"),
     });
-    // Newer CLDR data (Node 26) drops the comma Vietnamese long dates had before the year.
-    expect(plain(range).replace("tháng 11, 2026", "tháng 11 2026")).toBe(expected);
+    expect(plain(range)).toBeOneOf([expected, expectedNode26]);
   });
 
   it("keeps the date on both ends when they fall on different days", () => {
