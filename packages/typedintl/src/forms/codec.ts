@@ -63,7 +63,7 @@ export function tiError<TRegistry extends ErrorRegistry, TCode extends CodeOf<TR
  * @returns `{ code, params? }`.
  * @example
  * ```ts
- * tiError("validation.too_small", { minimum: 3 });
+ * tiError("validation.too_small", { minimum: "3" }); // "Use at least {minimum} characters"
  * ```
  */
 export function tiError<
@@ -83,7 +83,7 @@ export function tiError<
  * @returns `{ code, params? }`.
  * @example
  * ```ts
- * tiError("validation.too_small", { minimum: 3 });
+ * tiError("validation.too_small", { minimum: "3" }); // "Use at least {minimum} characters"
  * ```
  */
 export function tiError<
