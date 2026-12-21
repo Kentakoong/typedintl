@@ -94,3 +94,14 @@ export const reportRejection = (promise: Promise<unknown>): void => {
       console.error("[typedintl] Failed to switch locale:", error);
   });
 };
+
+/** Options of `useErrorClient`. */
+export interface UseErrorClientOptions {
+  /**
+   * Wait (suspend) for a registry given as a loader, so the component never renders the generic
+   * copy for a code the registry knows. It needs React 19 (`use()`) and a `Suspense` boundary.
+   * By default the hook neither loads nor waits: it renders again when the registry arrives.
+   * @default false
+   */
+  readonly suspense?: boolean | undefined;
+}

@@ -16,6 +16,7 @@ import {
   toReactTranslationFn,
   type ErasedIntl,
   type ErasedReactTranslationFn,
+  type UseErrorClientOptions,
 } from "../react/internal.js";
 import type {
   ClientMessages,
@@ -477,7 +478,7 @@ export const createGetTranslations =
 export function createErrorClients(
   binding: ErrorBindingLike | undefined,
   intlFor: IntlFor,
-  useErrorClient: (binding: ErrorBindingLike) => unknown,
+  useErrorClient: (binding: ErrorBindingLike, options?: UseErrorClientOptions) => unknown,
 ): object {
   if (binding === undefined) return {};
   return {
@@ -488,6 +489,6 @@ export function createErrorClients(
       if (isFn(preload)) await Reflect.apply(preload, client, []);
       return client;
     },
-    useErrorClient: () => useErrorClient(binding),
+    useErrorClient: (options?: UseErrorClientOptions) => useErrorClient(binding, options),
   };
 }

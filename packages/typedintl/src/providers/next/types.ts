@@ -19,6 +19,7 @@ import type {
   PrefixMode,
 } from "../../seo/index.js";
 import type { ReactTranslationFn } from "../react/index.js";
+import type { UseErrorClientOptions } from "../react/internal.js";
 
 /** The subset of Next.js's `useRouter()` result the localized router delegates to. */
 export interface NextRouterLike {
@@ -259,9 +260,12 @@ export type NextErrorsPart<TRegistry, TLocale extends string> = [TRegistry] exte
         }) => Promise<ErrorClient<TRegistry>>;
         /**
          * Client-only: the error client of the nearest `IntlProvider`'s locale, recreated when the
-         * locale changes (throws on the server; use `getErrorClient()` there).
+         * locale changes (throws on the server; use `getErrorClient()` there). Never suspends
+         * by default and starts no load at mount: for a registry given as a loader it renders
+         * again when the registry arrives, after the client's first use or `preload()` started
+         * the load. `{ suspense: true }` waits for it (React 19).
          */
-        readonly useErrorClient: () => ErrorClient<TRegistry>;
+        readonly useErrorClient: (options?: UseErrorClientOptions) => ErrorClient<TRegistry>;
       }
     : unknown;
 

@@ -49,7 +49,7 @@ describe("bindErrors(registry, { namespace: handle })", () => {
     expect(i18n.errors.message(i18n.errors.from(emailTaken))).toBe("a@x is already registered.");
   });
 
-  it("useErrorClient waits for the namespace and records it for the page", async () => {
+  it("useErrorClient({ suspense: true }) waits for the namespace and records it for the page", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { calls, errors, id } = errorsApp();
     const i18n = defineReactI18n({
@@ -59,7 +59,7 @@ describe("bindErrors(registry, { namespace: handle })", () => {
       errors: bindErrors(apiErrors, { namespace: errors }),
     });
     function Message() {
-      const client = i18n.useErrorClient();
+      const client = i18n.useErrorClient({ suspense: true });
       return <p>{client.message(client.from(emailTaken))}</p>;
     }
     const set = createNamespaceSet(i18n);
@@ -122,7 +122,7 @@ describe("bindErrors(registry, { namespace: [handle, handle] })", () => {
     expect(i18n.errors.message(i18n.errors.from(plan))).toBe("Requires the Pro plan.");
   });
 
-  it("useErrorClient waits for every namespace value", async () => {
+  it("useErrorClient({ suspense: true }) waits for every namespace value", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { calls, errors, errorWords } = splitErrorsApp();
     const i18n = defineReactI18n({
@@ -132,7 +132,7 @@ describe("bindErrors(registry, { namespace: [handle, handle] })", () => {
       errors: bindErrors(apiErrors, { namespace: [errors, errorWords] }),
     });
     function Message() {
-      const client = i18n.useErrorClient();
+      const client = i18n.useErrorClient({ suspense: true });
       const unknown = client.from({ status: 503, code: "x.y" });
       return (
         <p>

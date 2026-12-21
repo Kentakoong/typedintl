@@ -81,8 +81,8 @@ export interface LockTarget {
   readonly out: string;
   /** Go package name (`go` only). */
   readonly package?: string | undefined;
-  /** Keep each code's `title` in the generated module (`ts` only). */
-  readonly titles?: true | undefined;
+  /** `false`: the generated module holds no code titles (`ts` only). Absent: it keeps them. */
+  readonly titles?: false | undefined;
 }
 
 /** Default vendored registry path. */
@@ -137,7 +137,8 @@ function validOptions(lang: unknown, packageName: unknown, titles: unknown): boo
   const validPackage =
     packageName === undefined ||
     (lang === "go" && typeof packageName === "string" && isGoPackageName(packageName));
-  return validPackage && (titles === undefined || (lang === "ts" && titles === true));
+  // `true` is what an earlier version recorded for the now default; it is read as the default.
+  return validPackage && (titles === undefined || (lang === "ts" && typeof titles === "boolean"));
 }
 
 function parseLockTarget(raw: unknown, file: string): LockTarget {
@@ -157,7 +158,7 @@ function parseLockTarget(raw: unknown, file: string): LockTarget {
     lang,
     out,
     ...(typeof packageName === "string" ? { package: packageName } : {}),
-    ...(titles === true ? { titles } : {}),
+    ...(titles === false ? { titles } : {}),
   };
 }
 
@@ -182,13 +183,13 @@ export interface GenTarget {
   readonly file: string;
   /** Go package name (`go:` only). @default "apierrors" */
   readonly package?: string | undefined;
-  /** Keep each code's `title` in the generated module (`ts:` only). */
-  readonly titles?: true | undefined;
+  /** `false`: leave the code titles out of the generated module (`ts:<file>,no-titles`). */
+  readonly titles?: false | undefined;
 }
 
 const GEN_LANGS: ReadonlySet<string> = new Set<GenErrorsLang>(["ts", "json", "go", "py"]);
 const GEN_USAGE =
-  "Expected ts:<file>[,titles], json:<file>, go:<file>[,package=<name>] or py:<file>.";
+  "Expected ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>] or py:<file>.";
 
 function isGenLang(lang: string): lang is GenErrorsLang {
   return GEN_LANGS.has(lang);
@@ -196,7 +197,7 @@ function isGenLang(lang: string): lang is GenErrorsLang {
 
 /**
  * Parse `--gen ts:src/errors.registry.ts` (or `json:<file>`, `go:<file>[,package=<name>]`,
- * `py:<file>`; `ts:<file>,titles` keeps the code titles).
+ * `py:<file>`; `ts:<file>,no-titles` leaves the code titles out).
  *
  * @param spec - The flag value.
  * @returns The target.
@@ -210,10 +211,10 @@ export function parseGenTarget(spec: string): GenTarget {
     throw new Error(`Invalid --gen "${spec}". ${GEN_USAGE}`);
   }
   let packageName: string | undefined;
-  let titles = false;
+  let titles = true;
   for (const option of options) {
     const name = option.startsWith("package=") ? option.slice("package=".length) : undefined;
-    if (lang === "ts" && option === "titles") titles = true;
+    if (lang === "ts" && option === "no-titles") titles = false;
     else if (lang !== "go" || name === undefined || !isGoPackageName(name)) {
       throw new Error(`Invalid --gen "${spec}": unsupported option "${option}". ${GEN_USAGE}`);
     } else packageName = name;
@@ -222,7 +223,7 @@ export function parseGenTarget(spec: string): GenTarget {
     lang,
     file,
     ...(packageName === undefined ? {} : { package: packageName }),
-    ...(titles ? { titles: true as const } : {}),
+    ...(titles ? {} : { titles: false as const }),
   };
 }
 
@@ -560,8 +561,8 @@ function lockTargets(
     if (target.lang === "go") {
       return { lang: target.lang, out: target.file, package: target.package ?? "apierrors" };
     }
-    return target.titles === true
-      ? { lang: target.lang, out: target.file, titles: true }
+    return target.lang === "ts" && target.titles === false
+      ? { lang: target.lang, out: target.file, titles: false }
       : { lang: target.lang, out: target.file };
   });
 }

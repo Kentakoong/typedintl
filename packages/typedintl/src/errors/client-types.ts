@@ -380,13 +380,12 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
 }
 
 /**
- * What a registry loader resolves to: a registry, or a module with one registry export (the
- * generated module, `() => import("./api-errors")`). A module with several exports of registries
- * needs the one it means picked: `() => import("./api-errors").then((module) => module.apiErrors)`.
+ * The registry a loaded module holds. It must be made by `defineErrors` (a clone, a JSON round trip
+ * or a spread copy loses its mark and fails the load): the module itself, its `default` export when that is a
+ * registry, else its one registry export (the generated module, `() => import("./api-errors")`).
+ * A module with several registry exports and no default fails the load (`registry-load-failed`,
+ * naming the exports); pick the one it means: `() => import("./api-errors").then((module) => module.apiErrors)`.
  */
-export type RegistryModule = object;
-
-/** The registry a {@link RegistryModule} holds. */
 export type RegistryOf<TModule> = (
   TModule extends ErrorRegistry
     ? TModule
@@ -398,8 +397,7 @@ export type RegistryOf<TModule> = (
   : never;
 
 /** A registry loaded on first use: `() => import("./api-errors")`. */
-export type RegistryLoader<TModule extends RegistryModule = RegistryModule> =
-  () => PromiseLike<TModule>;
+export type RegistryLoader<TModule extends object = object> = () => PromiseLike<TModule>;
 
 /** The registry a `createErrorClient` / `bindErrors` source gives: itself, or what its loader loads. */
 export type RegistrySourceOf<TSource> =
@@ -422,7 +420,7 @@ export interface ResponseLike {
 export interface ErrorClient<TRegistry extends ErrorRegistry> {
   /**
    * The registry. For a registry given as a loader it is an empty registry until {@link ErrorClient.ready}
-   * (reading it starts the load).
+   * (reading it does not start the load).
    */
   readonly registry: TRegistry;
   /** `true` once the registry is loaded; always for a registry given as a value. */
@@ -432,15 +430,18 @@ export interface ErrorClient<TRegistry extends ErrorRegistry> {
    * loader. Never rejects: a failed load is reported to `onIssue` and retried by the next call.
    *
    * Until it resolves, `parse()` and `throwIfProblem()` wait for it, and the synchronous methods
-   * (`from`, `message`, `present`, `toFormErrors`, `is`, `t`) treat every code as unknown: the
+   * (`from`, `message`, `present`, `toFormErrors`, `t`) treat every code as unknown: the
    * generic copy, never a throw, and they start the load.
    *
    * @returns A promise that resolves when the registry is loaded (or failed to load).
    */
   preload(): Promise<void>;
   /**
-   * Call `listener` once the registry is loaded (never, for a registry given as a value). React
-   * hooks use it to render again; `useErrorClient` also waits for the load.
+   * Call `listener` once the registry is loaded. It is a store subscription for React
+   * (`useSyncExternalStore`), not an event stream: it fires once, only for a load (never for a
+   * registry given as a value, which is ready already), and a listener added after the load is
+   * not called, so read {@link ErrorClient.ready} first. `await client.preload()` does the same
+   * for code outside React.
    *
    * @param listener - Called once, when {@link ErrorClient.ready} becomes `true`.
    * @returns Removes the listener.

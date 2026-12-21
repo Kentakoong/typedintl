@@ -249,16 +249,16 @@ Project an error registry (typedintl/errors-registry@1). The registry is validat
 
 Options:
       --lang <lang>         ts: a compact "as const" data module wrapped in defineErrors (for
-                            JSON-first projects; defaults and documentation left out); json: the canonical sorted projection; go: a Go package
-                            (typed params, constructors, Registry, plus problem.go and its
-                            build-tagged checks next to --out); py: one stdlib-only Python module
-                            (required)
+                            JSON-first projects; defaults and documentation left out); json: the
+                            canonical sorted projection; go: a Go package (typed params,
+                            constructors, Registry, plus problem.go and its build-tagged checks
+                            next to --out); py: one stdlib-only Python module (required)
       --registry <file>     Registry: .json, or a module exporting a defineErrors registry (required)
       --out <file>          Write to a file instead of stdout (required for --lang go)
       --public              Strip descriptions, owners, extensions and internal codes
-      --titles              Keep each code's title in --lang ts (the fallback message of a code
-                            without a catalog entry; the module is otherwise stripped to what the
-                            runtime reads)
+      --no-titles           Leave each code's title out of --lang ts (a title is the fallback
+                            message of a code without a catalog entry, and what a TypeScript
+                            server sends as the problem title)
       --check               Write nothing; exit 1 when --out (or a Go runtime file next to it) is
                             missing or differs from what would be generated (CI)
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
@@ -317,8 +317,9 @@ Options:
                             a local checkout, <repo path>#[ref:]path
       --out <file>          Vendored registry (default: errors.registry.json)
       --lock <file>         Lock file (default: errors.registry.lock.json)
-      --gen <lang>:<file>   Generate from the vendored registry (repeatable): ts:<file>[,titles], json:<file>,
-                            go:<file>[,package=<name>] (default package apierrors) or py:<file>
+      --gen <lang>:<file>   Generate from the vendored registry (repeatable):
+                            ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>]
+                            (default package apierrors) or py:<file>
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
       --keep-source <file>  Also vendor the source file byte for byte at <file> (pull)
@@ -1613,7 +1614,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
         registry: { type: "string" },
         out: { type: "string" },
         public: { type: "boolean", default: false },
-        titles: { type: "boolean", default: false },
+        "no-titles": { type: "boolean", default: false },
         check: { type: "boolean", default: false },
         name: { type: "string" },
         export: { type: "string" },
@@ -1632,6 +1633,11 @@ async function runGen(ctx: CommandContext): Promise<number> {
   if (values.registry === undefined || values.registry.length === 0) {
     return ctx.fail("Missing required --registry <file> argument.");
   }
+  if (values["no-titles"] && values.lang !== "ts") {
+    return ctx.fail(
+      "--no-titles applies to --lang ts only (the other languages keep every field).",
+    );
+  }
   if (values.check && (values.out === undefined || values.out.length === 0)) {
     return ctx.fail("--check compares generated files: pass --out <file>.");
   }
@@ -1642,7 +1648,7 @@ async function runGen(ctx: CommandContext): Promise<number> {
     lang: values.lang,
     registry: values.registry,
     public: values.public,
-    titles: values.titles,
+    titles: !values["no-titles"],
     name: values.name,
     exportName: values.export,
     package: values.package,

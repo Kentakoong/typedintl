@@ -503,12 +503,11 @@ describe("typedintl contract check", () => {
     const doc = structuredClone(REGISTRY);
     doc.codes["auth.email_taken"].title = "Retitled";
     await sources.writeFile("errors.registry.json", JSON.stringify(doc));
-    // The hash ignores titles, but the full JSON projection now differs from the registry (the
-    // compact TypeScript module holds no titles, so it stays as generated).
+    // The hash ignores titles, but both generated files hold them, so both are stale.
     expect(await run("contract", "check")).toBe(1);
     const stale = stdout.join("\n");
     expect(stale).toContain("[contract-generated-stale] public/errors.json is stale");
-    expect(stale).not.toContain("src/errors.registry.ts is stale");
+    expect(stale).toContain("[contract-generated-stale] src/errors.registry.ts is stale");
     stdout.length = 0;
     await sources.writeFile(
       "errors.registry.json",
@@ -522,12 +521,17 @@ describe("typedintl contract check", () => {
     );
   });
 
-  it("a titled TypeScript target keeps titles, records it, and goes stale on a title edit", async () => {
-    const { sources, run, stdout } = await pulled("ts:src/errors.registry.ts,titles");
+  it("a TypeScript target keeps titles by default and records nothing extra", async () => {
+    const { sources, run, stdout } = await pulled("ts:src/errors.registry.ts");
     expect(await sources.readFile("src/errors.registry.ts")).toContain('"title":"Email taken"');
-    expect(JSON.parse(await sources.readFile("errors.registry.lock.json"))).toMatchObject({
-      targets: [{ lang: "ts", out: "src/errors.registry.ts", titles: true }, { lang: "json" }],
+    const lock: unknown = JSON.parse(await sources.readFile("errors.registry.lock.json"));
+    expect(lock).toMatchObject({
+      targets: [
+        { lang: "ts", out: "src/errors.registry.ts" },
+        { lang: "json", out: "public/errors.json" },
+      ],
     });
+    expect(JSON.stringify(lock)).not.toContain("titles");
     expect(await run("contract", "check")).toBe(0);
     const doc = structuredClone(REGISTRY);
     doc.codes["auth.email_taken"].title = "Retitled";
@@ -539,19 +543,41 @@ describe("typedintl contract check", () => {
     );
   });
 
-  it("titles is a TypeScript option only", async () => {
-    const project = memory();
-    expect(
-      await project.run(
-        "contract",
-        "pull",
-        "--from",
-        "upstream/errors.registry.json",
-        "--gen",
-        "json:public/errors.json,titles",
-      ),
-    ).toBe(2);
+  it("a no-titles TypeScript target drops titles, records it, and regenerates the same way", async () => {
+    const { sources, run, stdout } = await pulled("ts:src/errors.registry.ts,no-titles");
+    expect(await sources.readFile("src/errors.registry.ts")).not.toContain('"title"');
+    expect(JSON.parse(await sources.readFile("errors.registry.lock.json"))).toMatchObject({
+      targets: [{ lang: "ts", out: "src/errors.registry.ts", titles: false }, { lang: "json" }],
+    });
+    expect(await run("contract", "check")).toBe(0);
+    // A later pull without --gen keeps the recorded choice.
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    expect(await sources.readFile("src/errors.registry.ts")).not.toContain('"title"');
+    stdout.length = 0;
+    // A title edit leaves the module as generated, so only the JSON projection is stale.
+    const doc = structuredClone(REGISTRY);
+    doc.codes["auth.email_taken"].title = "Retitled";
+    await sources.writeFile("errors.registry.json", JSON.stringify(doc));
+    expect(await run("contract", "check")).toBe(1);
+    expect(stdout.join("\n")).not.toContain("src/errors.registry.ts is stale");
   });
+
+  it.each(["json:public/errors.json,no-titles", "ts:src/errors.registry.ts,titles"])(
+    "--gen %s is refused: no-titles is for ts only, and titles is no longer an option",
+    async (spec) => {
+      const project = memory();
+      expect(
+        await project.run(
+          "contract",
+          "pull",
+          "--from",
+          "upstream/errors.registry.json",
+          "--gen",
+          spec,
+        ),
+      ).toBe(2);
+    },
+  );
 
   it("reports edited and missing generated files", async () => {
     const { sources, run } = await pulled();

@@ -142,7 +142,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // No `cookie`, header or `node:*` code: the matching is the module `/server` reads too.
     forbidInputs: ["node_modules/cookie", "/server/"],
     // Measured 1323 B + 1%.
-    maxGzipBytes: 1340,
+    // +~44 B: a strict tag that is exactly a supported locale matches before the script rule. Measured 1367 B.
+    maxGzipBytes: 1385,
   },
   {
     name: "@typedintl/core/config",
@@ -392,7 +393,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 8349 B + ~0.5%.
     // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 8952 B + 1%.
     // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 9124 B.
-    maxGzipBytes: 9215,
+    // +~120 B: `useErrorClient` re-renders when a registry given as a loader arrives, and `{ suspense: true }` waits for it (React 19, an attempt per binding). Measured 9244 B.
+    maxGzipBytes: 9260,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -435,8 +437,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/seo (getLocaleName)",
     entry: "packages/typedintl/dist/seo/index.js",
     exports: ["getLocaleName"],
-    // Measured 575 B + ~1%.
-    maxGzipBytes: 585,
+    // Measured 575 B + ~1%; +~20 B: the legacy `in` reads as `id`. Measured 595 B.
+    maxGzipBytes: 600,
   },
   {
     name: "@typedintl/core/seo (getLocaleInfo)",
@@ -655,7 +657,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // The registry validator is dev-only: esbuild defines NODE_ENV=production (browser + minify).
     // Includes the `validation.{greater_than,less_than,min_date,max_date}` preset codes (~20 B).
     // +~10 B: `extends` merges context params.
-    maxGzipBytes: 1425,
+    // +~37 B: `defineErrors` marks its registry (a registered symbol, not enumerable), which a loader reads to find it. Measured 1462 B.
+    maxGzipBytes: 1480,
   },
   {
     name: "typedintl/errors (server)",
@@ -712,7 +715,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~215 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 5691 B + 1%.
     // 0.6.0, runtime safety nets: the default `missing` reads `NODE_ENV` at run time ("" in production), and `t.list()` items fall back along the chain before ""; the development param check (`strictParams`) leaves nothing. Measured 5804 B + 1%.
     // 0.6.0, +~600 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 6408 B + 1%.
-    maxGzipBytes: 6480,
+    // +~20 B: the shared React 19 wait names the hook it was called from. Measured 6498 B.
+    maxGzipBytes: 6520,
   },
   {
     // An ICU app that passes the precompiled `icuSyntax` to `createIntl` from the core entry: the
@@ -783,7 +787,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // and records every namespace of the list. Measured 11099 B + 1%.
     // 0.6.0, +~600 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 11538 B + 1%.
     // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 11708 B.
-    maxGzipBytes: 11825,
+    // +~130 B: `useErrorClient({ suspense })` (a registry given as a loader is waited for only when asked) and a registry found by its brand. Measured 11838 B.
+    maxGzipBytes: 11860,
     forbidInputs: ["dist/testing/"],
   },
   {

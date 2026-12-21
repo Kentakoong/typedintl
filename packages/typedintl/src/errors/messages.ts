@@ -666,14 +666,41 @@ export function errorMessages<
   registry: TRegistry,
   syntax?: (TSyntax & LoadedSyntax<TSyntax>) | { readonly id: TSyntax },
   options?: ErrorMessagesOptions<TPart>,
-): <const TCatalog extends ErrorCatalogBase>(
+): ErrorMessagesChecker<TRegistry, TSyntax, TPart>;
+/**
+ * The same check from the registry's type alone, so a catalog never imports the registry's value
+ * (an app that loads its registry on first use keeps it out of the first load). Pass the syntax
+ * and `part` as type arguments.
+ *
+ * @param options - `part: true` for one namespace of messages spread over several.
+ * @returns An identity function that checks and returns the catalog section.
+ * @example
+ * ```ts
+ * import type { apiErrors } from "./api-errors";
+ *
+ * export const errors = errorMessages<typeof apiErrors, "icu">()({
+ *   auth: { email_taken: { message: "{email} is already registered." } },
+ *   // ...
+ * });
+ * ```
+ */
+export function errorMessages<
+  TRegistry extends ErrorRegistry,
+  TSyntax extends SyntaxId = RegisteredSyntax,
+  TPart extends boolean = false,
+>(options?: ErrorMessagesOptions<TPart>): ErrorMessagesChecker<TRegistry, TSyntax, TPart>;
+export function errorMessages(): <TCatalog>(messages: TCatalog) => TCatalog {
+  return (messages) => messages;
+}
+
+/** What {@link errorMessages} returns: the catalog section, checked against the registry. */
+export type ErrorMessagesChecker<
+  TRegistry extends ErrorRegistry,
+  TSyntax extends string,
+  TPart extends boolean,
+> = <const TCatalog extends ErrorCatalogBase>(
   messages: TCatalog &
     (TPart extends true
       ? CheckErrorMessagePart<TRegistry, TCatalog, TSyntax>
       : CheckErrorMessages<TRegistry, TCatalog, TSyntax>),
-) => TCatalog {
-  void registry;
-  void syntax;
-  void options;
-  return (messages) => messages;
-}
+) => TCatalog;

@@ -65,6 +65,26 @@ const holding = (run: AppBuild, entry: string): string[] =>
 
 afterEach(closeServers, TIMEOUT);
 
+/** A catalog checked from the registry's type: it never imports the registry's value. */
+const TYPED_CATALOG = `import { errorMessages } from "@typedintl/core/errors";
+import type { apiErrors } from "./api-errors.ts";
+
+// Checked from the registry's type alone: this module never imports the registry's value.
+export const errors = errorMessages<typeof apiErrors, "icu", true>({ part: true })({
+  billing: { card_declined_marker: { message: "Card {brand} was declined." } },
+});
+`;
+
+/** The value form: the call keeps `apiErrors`, so the registry is imported with the catalog. */
+const VALUE_CATALOG = `import { errorMessages } from "@typedintl/core/errors";
+import { apiErrors } from "./api-errors.ts";
+
+// The value form: the call keeps \`apiErrors\`, so the registry is imported with the catalog.
+export const errors = errorMessages(apiErrors, "icu", { part: true })({
+  billing: { card_declined_marker: { message: "Card {brand} was declined." } },
+});
+`;
+
 /** The fixture app with the registry module `typedintl gen errors --lang ts` writes. */
 async function appWithRegistry(): Promise<string> {
   const root = fixtureCopy("lazy-registry-app");
@@ -74,6 +94,10 @@ async function appWithRegistry(): Promise<string> {
   );
   mkdirSync(path.join(root, "src"), { recursive: true });
   writeFileSync(path.join(root, "src/api-errors.ts"), content);
+  // Written here, not kept in the fixture: they import the generated module, which does not exist
+  // until a test generates it (the repository's type check would not find it).
+  writeFileSync(path.join(root, "src/catalog.ts"), TYPED_CATALOG);
+  writeFileSync(path.join(root, "src/catalog-value.ts"), VALUE_CATALOG);
   return root;
 }
 
@@ -153,6 +177,30 @@ describe.skipIf(!existsSync(coreDist))("the registry as a loader, built with Vit
         surface: "toast",
       });
       expect(app.ready()).toBe(true);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "stays out of the entry when the catalog is checked from the registry's type",
+    async () => {
+      const root = await appWithRegistry();
+      const typed = await buildApp(root, { name: "typed", entry: "src/main-catalog.js" });
+      const valued = await buildApp(root, { name: "valued", entry: "src/main-catalog-value.js" });
+
+      // The type-only catalog adds no import of the registry: only the loader's chunk holds it.
+      expect(holding(typed, "main-catalog.js")).toEqual([]);
+      expect([...typed.files].filter(([, code]) => code.includes(MARKER))).toHaveLength(1);
+      // The control: the value form keeps the registry in the entry's static imports.
+      expect(holding(valued, "main-catalog-value.js")).not.toEqual([]);
+
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The fixture's own object.
+      const app = (await runBuilt(typed, "main-catalog.js", "catalogApp")) as {
+        ready(): boolean;
+        show(): Promise<unknown>;
+      };
+      expect(app.ready()).toBe(false);
+      expect(await app.show()).toMatchObject(SHOWN);
     },
     TIMEOUT,
   );
