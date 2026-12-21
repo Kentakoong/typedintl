@@ -12,6 +12,7 @@ import {
   staticCycles,
   isRender,
   loadVite,
+  manyNamespaces,
   ROUTED_PAGES,
   routedApp,
   runBuilt,
@@ -306,13 +307,15 @@ export async function expectSmallApp(
   bundled?: BundledWords,
 ): Promise<{ descriptors: number }> {
   const run = await buildApp(smallApp(statics, lazy, helper, bundled), {
-    name: `small-${vite}-${statics}-${lazy}${helper ? "-helper" : ""}${bundled === undefined ? "" : `-bundled-${bundled}`}`,
+    name: `small-${vite}-${statics}-${lazy}${helper ? "-helper" : ""}${bundled === undefined ? "" : `-bundled-${bundled}`}${output === undefined ? "" : "-output"}`,
     vite,
     minify: true,
     output,
   });
   // The words that import the app's own module cannot be precompiled: the one warning there is.
   expect(run.warnings.filter((warning) => !warning.includes("cannot be precompiled"))).toEqual([]);
+  // No script imports a script that imports it back: one of the two would run too early.
+  expect(staticCycles(run.files)).toEqual([]);
   const render = await runBuilt(run, "main.js", "renderPage");
   if (typeof render !== "function") throw new TypeError("no renderer");
   for (const locale of ["en", "de"] as const) {
@@ -409,4 +412,28 @@ export async function expectPreloadedApp(
     Reflect.deleteProperty(globalThis, "document");
   }
   return { descriptors: filesMatching(run, DESCRIPTORS_RE).length, files: run.files };
+}
+
+/**
+ * Builds the app whose entry reads the source-language words of some pages itself (words that
+ * stay code, statically imported), as an app that keeps every module its entry reaches in one
+ * chunk, and a page rendered from it.
+ *
+ * @returns The scripts that import a script that imports them back: none.
+ */
+export async function expectStartupWords(vite: ViteName): Promise<string[]> {
+  const rolldown = (await loadVite(vite)).version.startsWith("8.");
+  const run = await buildApp(manyNamespaces({ routes: true }), {
+    name: `startup-words-${vite}`,
+    vite,
+    minify: true,
+    output: initialChunk(rolldown),
+  });
+  const cycles = staticCycles(run.files);
+  // In a cycle with the entry, the words run before the runtime they call: nothing renders.
+  if (cycles.length > 0) return cycles;
+  const render = await runBuilt(run, "main.js", "renderPage");
+  if (!isRender(render)) throw new TypeError("no renderer");
+  await expect(render("de", "page7")).resolves.toBe("boot0 de,boot1 de,boot2 de | page7 de");
+  return cycles;
 }

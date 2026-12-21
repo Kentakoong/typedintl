@@ -4,6 +4,8 @@ import {
   createDescriptorsGrouping,
   descriptorCycles,
   groupingPlugin,
+  onlyLoadedWords,
+  withOwnImports,
   DESCRIPTOR_RUNTIME_CHUNK,
   DEFINE_PREFIX,
   DESCRIPTORS_CHUNK,
@@ -22,6 +24,8 @@ import {
   expectRoutedBuild,
   expectSmallApp,
   expectStableRuntime,
+  expectStartupWords,
+  initialChunk,
   expectWordsAndDescriptors,
 } from "../helpers/routed-app.js";
 
@@ -170,6 +174,76 @@ describe("the cycle check", () => {
       "main.js": chunk("main", ["d.js", "r.js"]),
     });
     expect(problems).toEqual([]);
+  });
+});
+
+const wordsOf = (name: string): string => `${source(name)}?typedintl-words`;
+/** A grouping that names each words module by its file, as the words grouping names a page's. */
+const byFile = (id: string): string | null =>
+  id.endsWith("?typedintl-words") ? `typedintl-en-${id.slice(-21, -19)}` : null;
+const lazyModule = (importers: string[], dynamicImporters: string[] = []): Info => ({
+  isEntry: false,
+  importers,
+  dynamicImporters,
+});
+
+describe("the words' chunks", () => {
+  it("hold a module only their words import, and what only that module imports", () => {
+    // The words of `s2` spread a bundled namespace's catalog, which imports a module of its own.
+    const modules = new Map<string, Info>([
+      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+      [source("s0"), lazyModule([wordsOf("s2")])],
+      ["/app/own.ts", lazyModule([source("s0")])],
+    ]);
+    const group = withOwnImports(byFile);
+    const name = group(wordsOf("s2"), info(modules));
+    expect(name).toBe(byFile(wordsOf("s2")));
+    // Left out, each would be in the chunk of the words' `import()`, which imports the words
+    // back from the group's chunk: the words would run before what they spread.
+    expect(group(source("s0"), info(modules))).toBe(name);
+    expect(group("/app/own.ts", info(modules))).toBe(name);
+  });
+
+  it("leave a module that other code, another words chunk or an import() also reaches", () => {
+    const modules = new Map<string, Info>([
+      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+      [wordsOf("s1"), lazyModule([], [`${DEFINE_PREFIX}${source("s1")}`])],
+      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+      ["/app/code.ts", lazyModule([wordsOf("s2"), "/app/main.ts"])],
+      ["/app/both.ts", lazyModule([wordsOf("s1"), wordsOf("s2")])],
+      ["/app/loaded.ts", lazyModule([wordsOf("s2")], ["/app/main.ts"])],
+      [RUNTIME, lazyModule([wordsOf("s1"), wordsOf("s2"), "/app/main.ts"])],
+    ]);
+    const group = withOwnImports(byFile);
+    for (const id of ["/app/code.ts", "/app/both.ts", "/app/loaded.ts", RUNTIME, "/app/main.ts"]) {
+      expect(group(id, info(modules))).toBeNull();
+    }
+  });
+
+  it("leave two modules that import each other, when anything else imports one", () => {
+    const modules = new Map<string, Info>([
+      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+      ["/app/a.ts", lazyModule([wordsOf("s2"), "/app/b.ts"])],
+      ["/app/b.ts", lazyModule(["/app/a.ts", "/app/main.ts"])],
+    ]);
+    const group = withOwnImports(byFile);
+    expect(group("/app/b.ts", info(modules))).toBeNull();
+    expect(group("/app/a.ts", info(modules))).toBeNull();
+  });
+
+  it("are only of the words nothing imports statically, beside an app's own chunks", () => {
+    const modules = new Map<string, Info>([
+      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+      [wordsOf("s1"), lazyModule(["/app/main.ts"], [`${DEFINE_PREFIX}${source("s1")}`])],
+      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+    ]);
+    const group = onlyLoadedWords(byFile);
+    // The entry imports these: in a chunk of their own they would import the runtime from the
+    // app's chunk of the entry, which imports them.
+    expect(group(wordsOf("s1"), info(modules))).toBeNull();
+    expect(group(wordsOf("s2"), info(modules))).toBe(byFile(wordsOf("s2")));
   });
 });
 
@@ -419,6 +493,30 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
     },
     120_000,
   );
+
+  // Three catalogs in a chain: a bundled namespace's words spread another namespace's catalog,
+  // and a third catalog spreads the bundled one. The third's words are a chunk, and the bundled
+  // catalog only they import goes with them, with any chunking of the app's own.
+  it.each([
+    [3, 0, false],
+    [3, 0, true],
+    [30, 30, false],
+    [30, 30, true],
+    [3, 60, false],
+    [3, 60, true],
+  ] as const)(
+    "catalogs that import each other in a chain (%i entry namespaces, %i lazy pages, the app's own group of the entry's modules: %s) build without an import cycle, and run",
+    async (statics, lazy, initial) => {
+      const output = initial ? initialChunk(true) : undefined;
+      const built = await expectSmallApp("vite", statics, lazy, output, false, "chain");
+      expect(built.descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
+  it("words the entry imports go with an app's own chunk of the entry's modules: no import cycle", async () => {
+    expect(await expectStartupWords("vite")).toEqual([]);
+  }, 120_000);
 
   it("serves every page in both languages", async () => {
     const server = await serveApp("vite", routedApp());

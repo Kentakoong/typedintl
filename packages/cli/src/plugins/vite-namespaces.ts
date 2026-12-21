@@ -442,6 +442,56 @@ export function createWordsGrouping(
 }
 
 /**
+ * A words grouping for a build whose app chunks its own modules (a `manualChunks` function, its
+ * own `codeSplitting` groups): only the words nothing imports statically, which a definition
+ * loads with `import()`. Words the entry imports (or another catalog, or a bundled namespace)
+ * load with their importer, and import the runtime: an app's chunk may hold both the importer
+ * and the runtime (a group of everything the entry reaches does), and a chunk of the words alone
+ * would then import the chunk that imports it. Left to the app's chunking, they go where their
+ * importer goes. A chunk no chunk imports statically is in no import cycle.
+ */
+export function onlyLoadedWords(
+  group: (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null,
+): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
+  return (id, getModuleInfo) =>
+    (getModuleInfo(id)?.importers ?? []).length > 0 ? null : group(id, getModuleInfo);
+}
+
+/**
+ * A words grouping that also takes the modules only one words chunk imports (Rolldown). A group
+ * names the catalog modules alone, and Rolldown leaves a module that nothing else reaches in the
+ * chunk of the `import()` that leads to it: the words' own, emptied by the group. That chunk
+ * then imports the words back from the group's chunk, which imports the module from it, and the
+ * words run before what they import (a catalog that imports a bundled namespace's would read it
+ * before it is defined). So such a module goes where its importers go: every one of them, through static
+ * imports alone, is in the same words chunk. A module anything else imports stays with the code.
+ */
+export function withOwnImports(
+  group: (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null,
+): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
+  const named = new Map<string, string | null>();
+  const nameOf = (
+    id: string,
+    getModuleInfo: (id: string) => ChunkModuleInfo | null,
+  ): string | null => {
+    const known = named.get(id);
+    if (known !== undefined) return known;
+    // While its importers are read: an import cycle leads back here, and decides nothing.
+    named.set(id, null);
+    let name = group(id, getModuleInfo);
+    const info = name === null ? getModuleInfo(id) : null;
+    if (info !== null && !info.isEntry && info.dynamicImporters.length === 0) {
+      const names = new Set(info.importers.map((importer) => nameOf(importer, getModuleInfo)));
+      const [only] = names;
+      if (names.size === 1 && only !== undefined) name = only;
+    }
+    named.set(id, name);
+    return name;
+  };
+  return nameOf;
+}
+
+/**
  * The chunk of the namespace descriptors an entry reaches (each a few hundred bytes: the
  * namespace's id and where its words are), and of the small loaders they call. The entry hoists a namespace beside each `import()`
  * that needs it, so the entry reaches the descriptors of every lazy page, and each is shared with
@@ -724,6 +774,7 @@ function typedintlGroups(
   group: ReturnType<typeof createWordsGrouping>,
   descriptors: ReturnType<typeof createDescriptorsGrouping>,
 ): CodeSplittingGroup[] {
+  const words = withOwnImports(group);
   return [
     {
       debugName: "typedintl descriptors",
@@ -749,9 +800,10 @@ function typedintlGroups(
     },
     {
       debugName: "typedintl words",
-      // Only the catalog modules: what they import (typedintl) stays with the code.
+      // The catalog modules, and what they alone import: what else they import (typedintl) stays
+      // with the code.
       includeDependenciesRecursively: false,
-      name: (id, context) => group(id, (module) => context.getModuleInfo(module)),
+      name: (id, context) => words(id, (module) => context.getModuleInfo(module)),
       priority: Number.MAX_SAFE_INTEGER,
     },
   ];
@@ -786,7 +838,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
       if (strict) return null;
       const rolldown = this.meta.rolldownVersion !== undefined;
       // One per output: its memo is of this build's module graph.
-      const group = createWordsGrouping(index);
+      const every = createWordsGrouping(index);
       // A server's code is not fetched: no startup to keep few requests in.
       const descriptors = createDescriptorsGrouping(
         index,
@@ -799,6 +851,8 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
           return null;
         }
         const user = theirs;
+        // Beside an app's own chunks, only the words that are loaded (see onlyLoadedWords).
+        const group = typeof user === "function" ? onlyLoadedWords(every) : every;
         const manualChunks: ManualChunks = (id, meta) => {
           const ours = group(id, meta.getModuleInfo);
           if (typeof ours === "string") return ours;
@@ -821,6 +875,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
       const current = options.codeSplitting;
       if (current === false) return null;
       const groups = typeof current === "object" ? (current.groups ?? []) : [];
+      const group = groups.length > 0 ? onlyLoadedWords(every) : every;
       return {
         ...options,
         codeSplitting: {

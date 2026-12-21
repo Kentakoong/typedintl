@@ -1,7 +1,13 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { coreDist, type ViteName } from "../helpers/namespace-build.js";
-import { expectPreloadedApp, expectRoutedBuild, expectSmallApp } from "../helpers/routed-app.js";
+import {
+  expectPreloadedApp,
+  expectRoutedBuild,
+  expectSmallApp,
+  expectStartupWords,
+  initialChunk,
+} from "../helpers/routed-app.js";
 
 // The routed app's descriptors on the other majors: Rollup (Vite 6 and 7) keeps them with the entry,
 // and Rolldown 1.2 (Vite 8.3, which an app on an older Vite 8 has) gets the one startup chunk of
@@ -70,6 +76,34 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     async (vite, named) => {
       const { descriptors } = await expectPreloadedApp(vite, { initial: true, named });
       expect(descriptors).toBe(vite === "vite83" ? 1 : 0);
+    },
+    120_000,
+  );
+
+  // The chain of catalogs with and without an app's own chunk of every module its entry reaches
+  // (a `manualChunks` function on Rollup, a group of the `$initial` modules on Rolldown), in a
+  // small and in a larger app: no chunk imports a chunk that imports it back.
+  it.each(
+    MAJORS.flatMap((vite) =>
+      [false, true].flatMap((initial) => [
+        [vite, 3, 0, initial] as const,
+        [vite, 30, 30, initial] as const,
+      ]),
+    ),
+  )(
+    "%s: catalogs that import each other in a chain (%i entry namespaces, %i lazy pages, the app's own chunk of the entry's modules: %s) build without an import cycle, and run",
+    async (vite, statics, lazy, initial) => {
+      const output = initial ? initialChunk(vite === "vite83") : undefined;
+      const built = await expectSmallApp(vite, statics, lazy, output, false, "chain");
+      expect(built.descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
+  it.each(MAJORS)(
+    "%s: words the entry imports go with an app's own chunk of the entry's modules: no import cycle",
+    async (vite) => {
+      expect(await expectStartupWords(vite)).toEqual([]);
     },
     120_000,
   );
