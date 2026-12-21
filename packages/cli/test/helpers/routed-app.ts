@@ -1,4 +1,7 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { gzipSync } from "node:zlib";
+import type { Plugin } from "vite";
 import { expect } from "vitest";
 import {
   type AppBuild,
@@ -86,4 +89,79 @@ export async function expectRoutedBuild(vite: ViteName): Promise<{ files: number
   expect(startup.files.filter((file) => WORDS_CHUNK_RE.test(file))).toEqual([]);
   await expectRoutedPages(run);
   return { files: startup.files.length, gzip: startup.gzip };
+}
+
+/** The runtime chunks of a build: the registry, and what reads the words files. */
+const runtimeFiles = (run: AppBuild): string[] =>
+  filesMatching(run, /^assets\/(?:registry|words-files)-/u);
+
+/**
+ * The descriptors chunk holds names and ids, not the runtime: the runtime is a chunk of its own,
+ * which an edit to a namespace's words does not rename (an app does not download it again for a
+ * words edit). The descriptors chunk is renamed: it holds each words file's content hash.
+ */
+export async function expectStableRuntime(): Promise<{ runtime: string[]; descriptors: string[] }> {
+  const root = routedApp();
+  const before = await buildApp(root, { name: "stable-a", minify: true });
+  const file = path.join(root, "src/locales/en/ns4.ts");
+  writeFileSync(file, readFileSync(file, "utf8").replace("ns4 en", "ns4 en, edited"));
+  const after = await buildApp(root, { name: "stable-b", minify: true });
+  const runtime = runtimeFiles(before);
+  const [registry] = filesMatching(before, /^assets\/registry-/u);
+  const chunk = before.files.get(filesMatching(before, DESCRIPTORS_RE)[0] ?? "") ?? "";
+  // The runtime's own code is not in the descriptors chunk, which only imports it.
+  expect(chunk).not.toContain("typedintl.namespace");
+  expect(chunk.length).toBeLessThan((before.files.get(registry ?? "") ?? "").length);
+  expect(runtimeFiles(after)).toEqual(runtime);
+  return { runtime, descriptors: filesMatching(after, DESCRIPTORS_RE) };
+}
+
+/** A bundle's chunks and the modules each holds (a plugin of the build collects them). */
+function collector(): { plugin: Plugin; chunks: Map<string, readonly string[]> } {
+  const chunks = new Map<string, readonly string[]>();
+  const plugin: Plugin = {
+    name: "test:chunk-modules",
+    generateBundle(_options, bundle) {
+      chunks.clear();
+      for (const [name, file] of Object.entries(bundle)) {
+        if (file.type === "chunk") chunks.set(name, file.moduleIds);
+      }
+    },
+  };
+  return { plugin, chunks };
+}
+
+/**
+ * One build with words that stay code (a words group) and many descriptors (the descriptors
+ * group): no module is in two chunks, both groups made their chunks, no words are in the startup,
+ * and a second build names every chunk the same.
+ */
+export async function expectWordsAndDescriptors(): Promise<string[]> {
+  const names: string[][] = [];
+  // One copy of the app, built twice: its namespace ids carry the copy's name.
+  const root = routedApp();
+  for (const label of ["first", "second"]) {
+    const seen = collector();
+    // oxlint-disable-next-line no-await-in-loop -- Sequential on purpose.
+    const run = await buildApp(root, {
+      name: `groups-${label}`,
+      minify: true,
+      plugins: [seen.plugin],
+    });
+    const owners = new Map<string, string>();
+    for (const [chunk, ids] of seen.chunks) {
+      for (const id of ids) {
+        expect(owners.get(id), `${id} is in ${owners.get(id)} and ${chunk}`).toBeUndefined();
+        owners.set(id, chunk);
+      }
+    }
+    expect(filesMatching(run, DESCRIPTORS_RE)).toHaveLength(1);
+    expect(
+      filesMatching(run, /^assets\/typedintl-[a-z-]+-[\da-f]{6}-[\w-]+\.js$/u).length,
+    ).toBeGreaterThan(0);
+    expect(startupOf(run).files.filter((file) => WORDS_CHUNK_RE.test(file))).toEqual([]);
+    names.push([...run.files.keys()].filter((file) => file.endsWith(".js")).toSorted());
+  }
+  expect(names[1]).toEqual(names[0]);
+  return names[0] ?? [];
 }

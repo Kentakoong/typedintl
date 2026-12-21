@@ -4,6 +4,7 @@ import {
   createDescriptorsGrouping,
   DEFINE_PREFIX,
   DESCRIPTORS_CHUNK,
+  DESCRIPTOR_RUNTIME_CHUNK,
   USE_PREFIX,
 } from "../../src/plugins/vite-namespaces.js";
 import {
@@ -13,7 +14,12 @@ import {
   routedApp,
   serveApp,
 } from "../helpers/namespace-build.js";
-import { expectPages, expectRoutedBuild } from "../helpers/routed-app.js";
+import {
+  expectPages,
+  expectRoutedBuild,
+  expectStableRuntime,
+  expectWordsAndDescriptors,
+} from "../helpers/routed-app.js";
 
 // The namespace descriptors an entry reaches (it hoists a namespace beside each `import()`, so it
 // reaches those of every lazy page): one chunk on Rolldown, not a chunk of a few bytes each.
@@ -103,6 +109,35 @@ describe("the descriptors' chunk", () => {
     expect(group(`${DEFINE_PREFIX}${source("a0")}`, info(modules))).toBeNull();
   });
 
+  it("holds the words loaders the descriptors import, and what they import as a leaf chunk of its own", () => {
+    const modules = graph(names("a", 30), []);
+    const importers = names("a", 30).map((name) => `${DEFINE_PREFIX}${source(name)}`);
+    for (const id of [
+      "\0typedintl-words-files",
+      "\0typedintl-words-loader",
+      "\0typedintl-words-loader-compiled",
+    ]) {
+      modules.set(id, { isEntry: false, importers, dynamicImporters: [] });
+    }
+    modules.set("/node_modules/@typedintl/core/runtime.js", {
+      isEntry: false,
+      importers: ["\0typedintl-words-files"],
+      dynamicImporters: [],
+    });
+    const group = createDescriptorsGrouping(indexOf(modules));
+    for (const id of [
+      "\0typedintl-words-files",
+      "\0typedintl-words-loader",
+      "\0typedintl-words-loader-compiled",
+    ]) {
+      expect(group(id, info(modules))).toBe(DESCRIPTORS_CHUNK);
+    }
+    expect(group("/node_modules/@typedintl/core/runtime.js", info(modules))).toBe(
+      DESCRIPTOR_RUNTIME_CHUNK,
+    );
+    expect(group("/src/other.ts", info(modules))).toBeNull();
+  });
+
   it("makes no chunk for a server build", () => {
     const modules = graph(names("a", 30), []);
     const group = createDescriptorsGrouping(indexOf(modules), false);
@@ -122,6 +157,16 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
   it("builds with one startup chunk of descriptors, and every page renders in both languages", async () => {
     const startup = await expectRoutedBuild("vite");
     expect(startup.files).toBeLessThan(12);
+  }, 120_000);
+
+  it("keeps the runtime out of the descriptors chunk, and its name when the words change", async () => {
+    const { runtime, descriptors } = await expectStableRuntime();
+    expect(runtime.length).toBeGreaterThan(0);
+    expect(descriptors).toHaveLength(1);
+  }, 120_000);
+
+  it("shares the build with the words groups: no module in two chunks, and the same names twice", async () => {
+    expect((await expectWordsAndDescriptors()).length).toBeGreaterThan(0);
   }, 120_000);
 
   it("serves every page in both languages", async () => {

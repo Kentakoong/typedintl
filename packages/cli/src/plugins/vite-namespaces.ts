@@ -18,6 +18,7 @@ import {
   type NamespaceIndex,
 } from "./namespace-index.js";
 import { inlineRuntimeIntoWords } from "./vite-runtime.js";
+import { FILES_LOADER_RE } from "./vite-word-files.js";
 import { COMPILED_WORDS_LOADER_ID, WORDS_LOADER_ID, WORDS_LOADER_RE } from "./vite-words.js";
 
 export {
@@ -437,7 +438,7 @@ export function createWordsGrouping(
 
 /**
  * The chunk of the namespace descriptors an entry reaches (each a few hundred bytes: the
- * namespace's id and where its words are). The entry hoists a namespace beside each `import()`
+ * namespace's id and where its words are), and of the small loaders they call. The entry hoists a namespace beside each `import()`
  * that needs it, so the entry reaches the descriptors of every lazy page, and each is shared with
  * the lazy chunks that read it. Rolldown stops merging modules shared with an entry into the
  * entry as soon as any group matches a module (the words group does, for words that stay code),
@@ -448,10 +449,22 @@ export function createWordsGrouping(
 export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
 
 /**
- * The fewest descriptors an entry reaches for them to share a chunk: fewer stay with the entry,
- * where a chunk of their own costs a request for a few hundred bytes.
+ * The fewest descriptors an entry reaches for them to share a chunk: an app with fewer has no
+ * fragments to join, and its runtime stays in the entry, where the descriptors' chunk would
+ * import it back from the entry that imports the chunk.
  */
 const MIN_DESCRIPTORS = 24;
+
+/**
+ * The chunk of the runtime the descriptors import (their `defineNamespace`): a leaf, so the chunk
+ * of the descriptors never imports from the entry that imports it. It holds no words, so an edit
+ * to the words never changes its name.
+ */
+export const DESCRIPTOR_RUNTIME_CHUNK = "typedintl-descriptor-runtime";
+
+/** The modules a descriptor imports to define its namespace: small, and not the runtime. */
+const isDescriptorLoader = (id: string): boolean =>
+  WORDS_LOADER_RE.test(id) || FILES_LOADER_RE.test(id);
 
 /**
  * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), for one
@@ -464,12 +477,19 @@ export function createDescriptorsGrouping(
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
   let enough: boolean | undefined;
   return (id, getModuleInfo) => {
-    if (!client || !id.startsWith(DEFINE_PREFIX) || !reachesEntry(id, getModuleInfo)) return null;
+    if (!client) return null;
+    const named = id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id);
+    const imports = (getModuleInfo(id)?.importers ?? []).some(
+      (importer) => importer.startsWith(DEFINE_PREFIX) || isDescriptorLoader(importer),
+    );
+    if (!named && !imports) return null;
+    if (!reachesEntry(id, getModuleInfo)) return null;
     enough ??=
       (index.resolvedNamespaces?.() ?? []).filter(
         ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
       ).length >= MIN_DESCRIPTORS;
-    return enough ? DESCRIPTORS_CHUNK : null;
+    if (!enough) return null;
+    return named ? DESCRIPTORS_CHUNK : DESCRIPTOR_RUNTIME_CHUNK;
   };
 }
 
@@ -549,9 +569,23 @@ function typedintlGroups(
   return [
     {
       debugName: "typedintl descriptors",
-      // With what they import (the words loader), or the chunk would import it back from the
-      // entry that imports the chunk, and run before it.
-      name: (id, context) => descriptors(id, (module) => context.getModuleInfo(module)),
+      // With the words loaders they import, or the chunk would import them back from the entry
+      // that imports the chunk, and run before it; not with the runtime those import: a chunk of
+      // its own, which an edit to the words never changes.
+      includeDependenciesRecursively: false,
+      name: (id, context) => {
+        const name = descriptors(id, (module) => context.getModuleInfo(module));
+        return name === DESCRIPTORS_CHUNK ? name : null;
+      },
+      priority: Number.MAX_SAFE_INTEGER,
+    },
+    {
+      debugName: "typedintl descriptor runtime",
+      // With what it imports (the registry and the rest of the runtime): they are one leaf.
+      name: (id, context) => {
+        const name = descriptors(id, (module) => context.getModuleInfo(module));
+        return name === DESCRIPTOR_RUNTIME_CHUNK ? name : null;
+      },
       priority: Number.MAX_SAFE_INTEGER,
     },
     {
