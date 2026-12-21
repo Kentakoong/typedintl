@@ -18,6 +18,7 @@
       "@typedintl/core": ["./packages/typedintl/src/core/index.ts"],
       "@typedintl/core/providers/next": ["./packages/typedintl/src/providers/next/client.ts"],
       "@typedintl/core/providers/next/proxy": ["./packages/typedintl/src/providers/next/proxy.ts"],
+      "@typedintl/core/errors/registry": ["./packages/typedintl/src/errors/registry-entry.ts"],
       "@typedintl/core/*": ["./packages/typedintl/src/*/index.ts"]
     }
   }

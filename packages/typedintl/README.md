@@ -340,7 +340,7 @@ A generated registry (`typedintl gen errors --lang ts`) holds a definition for e
 
 ```ts
 // api-errors.ts
-import { defineErrors } from "@typedintl/core/errors";
+import { defineErrors } from "@typedintl/core/errors/registry";
 
 export const apiErrors = defineErrors({
   name: "shop-api",
@@ -368,7 +368,7 @@ A catalog checked with `errorMessages(apiErrors, "icu")` imports the registry's 
 
 ```ts
 // api-errors.ts
-import { defineErrors } from "@typedintl/core/errors";
+import { defineErrors } from "@typedintl/core/errors/registry";
 
 export const apiErrors = defineErrors({
   name: "shop-api",
@@ -400,6 +400,55 @@ The syntax and `{ part: true }` are type arguments here: `errorMessages<typeof a
 Before the registry arrives, the synchronous methods (`from`, `message`, `present`, `toFormErrors`, `t`) treat every code as unknown: the generic copy for its status, never a throw, and they start the load. `errors.ready` says whether it is loaded, and `await errors.preload()` loads it ahead (on idle, or when a form mounts) so a first synchronous render is already correct. `errors.subscribe(listener)` is a store subscription for React: it calls back once when the registry loads (never for a registry given as a value, and not for a listener added after the load, so read `errors.ready` first). Reading `errors.registry` does not start the load. A load that fails is reported to `onIssue` (`registry-load-failed`) and tried again by the next `parse()`, `throwIfProblem()` or `preload()`; the synchronous methods and renders do not retry it.
 
 In React, `useErrorClient()` does not suspend by default, and it does not load the registry at mount: a component that only uses the client in an event handler causes no registry load. (The messages of an error namespace value, `bindErrors(registry, { namespace })`, do start loading at mount, and the component renders again when they arrive.) It renders again when the registry arrives, so a component that renders a message (`present`, `message`) starts the load on that first use, shows the generic copy until it arrives, and then shows the real message. To have the real message from the first render, load ahead with `preload()` (on idle, or when the form mounts), or opt in to waiting with `useErrorClient({ suspense: true })`: it suspends until the registry (and those namespace messages) are loaded (React 19, under a `Suspense` boundary; on React 18 it throws an error that says so). A load that failed is tried again when a component using `{ suspense: true }` mounts again. Server rendering with a stream (`renderToPipeableStream`, Next.js, TanStack Start) waits for a suspending client, and Next.js's `getErrorClient()` always resolves after the load. For a suspending client, `renderToString` cannot wait: with a `Suspense` boundary it renders the fallback and the browser renders the rest, and without one it throws. Reading the binding (`defineI18n({ errors })`, `createReactI18n`, `createNextIntl`) never starts the load; the first use of the client does.
+
+### A registry module that stays small
+
+`@typedintl/core/errors/registry` holds what a registry module needs, and nothing of the error client, the problem factory, the resolver or the validator: `defineErrors`, `p`, `validationCodes`, the readers below, and the registry types. `typedintl gen errors --lang ts` imports from it, and `@typedintl/core/errors` exports the same functions (one `defineErrors`), so a registry from either works everywhere. Import the registry module from the light subpath and a screen that only reads the registry does not load the error client with it.
+
+`defineErrors` itself does no work when the module loads. It marks the object it returns and builds each field (`codes` with the transport codes and the `extends` merge, `enums`, `surfaces`, `domains`, `retired`) the first time that field is read, then keeps it. The registry validation (naming, domains, the no-prefix rule, retired reuse, param types, parents that define a code differently) runs in development, the first time an error client or problem factory is made from the registry, and throws there with the same message as before; it is dropped from production builds, and `validate: false` skips it. `typedintl check`, `typedintl gen errors` and `assertValidRegistry(registry)` validate on demand. Reading facts (below) does not validate.
+
+### Facts without an error client
+
+Code that reads a code's definition synchronously (a status to send, a retry rule, the params of a form, a legacy number from an old API) can ask the registry directly:
+
+```ts
+// api-errors.ts
+import { defineErrors } from "@typedintl/core/errors/registry";
+
+export const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["auth"],
+  enums: { plan: ["free", "pro"] },
+  codes: {
+    "auth.denied": { status: 403, surface: "screen" },
+    "auth.busy": { status: 503, retryable: true },
+  },
+  extensions: {
+    "x-code-list": {
+      schemaVersion: 3,
+      legacyNumericCodes: { "auth.denied": [3000] },
+      fields: { "auth.denied": { sessionEffect: "refused" } },
+    },
+  },
+} as const);
+// facts.ts
+import { codeFromLegacyNumber, errorFacts, isKnownCode } from "@typedintl/core/errors/registry";
+import { apiErrors } from "./api-errors";
+
+const denied = errorFacts(apiErrors, "auth.denied");
+denied?.status; // 403
+denied?.retryable; // false
+denied?.surface; // "screen"
+denied?.extensions.sessionEffect; // "refused"
+errorFacts(apiErrors, "auth.nope"); // undefined: the registry does not list it
+
+isKnownCode(apiErrors, "auth.busy"); // true, and narrows a string to the registry's codes
+codeFromLegacyNumber(apiErrors, 3000); // "auth.denied"
+apiErrors.enums.plan; // ["free", "pro"]
+```
+
+`errorFacts(registry, code)` answers `{ code, status, retryable, surface, origin, params, extensions }`, or `undefined` for a code the registry does not list (its own, its `extends`, and the transport codes such as `network.offline`). `status` is `undefined` for a code the client alone produces; `retryable` is `false`, `surface` `"toast"` and `origin` `"server"` unless the code says otherwise; `params` holds the definitions (`type`, `enum`, `of`, `fields`), `{}` for a code without any; `extensions` holds the `extensions["x-code-list"]` fields kept for the code (`fields[code]` and the per-code maps such as `legacyNumericCodes`), as `codeListField` reads them. Each field is typed per code from a registry defined `as const`, and the facts of a code are made on its first call and returned as the same object after. Messages, titles and domains are not part of the facts: they come from the catalog and the error client.
 
 ## Testing
 
@@ -452,7 +501,8 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files                                            | 11.3 KB with `defineI18n`      |
 | `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                                                                                                                                                             | 0.1 KB                         |
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                                                            | 4.2 KB                         |
-| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.4 KB), `createProblems` (5.5 KB with the contract), `createErrorClient` (8.2 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.4 to 8.2 KB                  |
+| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.5 KB), `createProblems` (5.6 KB with the contract), `createErrorClient` (8.2 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.5 to 8.2 KB                  |
+| `@typedintl/core/errors/registry`          | `defineErrors`, `p`, `validationCodes`, `errorFacts`, `isKnownCode` and the code-list readers, without the error client or problem factory (1.4 KB for `defineErrors` with the facts API): what a generated registry module imports                                                                                                                    | 2.0 KB                         |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                                                                        | 2.2 KB                         |
 | `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.9 KB), an instance that records misses                                                                                                                                 | 2.1 KB                         |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                                                           | –                              |

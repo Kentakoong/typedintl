@@ -1,5 +1,5 @@
 import { apiErrors } from "@typedintl-examples/api-contract";
-import { defineErrors, p } from "@typedintl/core/errors";
+import { defineErrors, p } from "@typedintl/core/errors/registry";
 
 /**
  * The browser's view of the shop API's error contract: the API's codes, plus context params that

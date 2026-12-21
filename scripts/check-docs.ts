@@ -173,6 +173,7 @@ function snippetTsconfig(): object {
         "@typedintl/core/providers/next/proxy": rel(
           "packages/typedintl/src/providers/next/proxy.ts",
         ),
+        "@typedintl/core/errors/registry": rel("packages/typedintl/src/errors/registry-entry.ts"),
         "@typedintl/core/*": rel("packages/typedintl/src/*/index.ts"),
         "@typedintl/cli": rel("packages/cli/src/index.ts"),
         "@typedintl/cli/vite": rel("packages/cli/src/plugins/vite.ts"),

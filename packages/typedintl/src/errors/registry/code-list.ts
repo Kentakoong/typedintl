@@ -172,3 +172,28 @@ export function codeListField<
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The value is the registry's own, typed from it.
   return value as CodeListFieldValue<TRegistry, TCode, TField> | undefined;
 }
+
+/** Per-code maps and registry-wide entries of `x-code-list` that are not per-code fields. */
+const REGISTRY_WIDE = new Set(["fields", "schemaVersion", "versionDerived"]);
+
+/**
+ * Every code-list field kept for `code`, as an object: the per-code maps that list it, then its
+ * `fields` entries (which win, as in {@link codeListField}).
+ *
+ * @param registry - A registry.
+ * @param code - The code.
+ * @returns The fields; empty when the code has none.
+ */
+export function codeExtensions(
+  registry: RegistryWithExtensions,
+  code: string,
+): Readonly<Record<string, unknown>> {
+  const codeList = codeListOf(registry);
+  const out: Record<string, unknown> = {};
+  if (codeList === undefined) return out;
+  for (const [name, map] of Object.entries(codeList)) {
+    if (!REGISTRY_WIDE.has(name) && isObj(map) && Object.hasOwn(map, code)) out[name] = map[code];
+  }
+  const fields = own(own(codeList, "fields"), code);
+  return isObj(fields) ? Object.assign(out, fields) : out;
+}

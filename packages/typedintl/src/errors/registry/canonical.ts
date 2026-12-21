@@ -1,6 +1,6 @@
 import { isObj } from "@typedintl/shared";
+import { DEFAULT_SURFACES } from "../define.js";
 import { TRANSPORT_CODES, TRANSPORT_DOMAINS } from "./transport.js";
-import { DEFAULT_SURFACES } from "./validate.js";
 
 /** JSON Schema id of the registry format: the schema file of the published `@typedintl/core` package. */
 export const REGISTRY_SCHEMA_URL =

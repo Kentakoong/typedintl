@@ -89,6 +89,7 @@ function typecheck(moduleSource: string, use: string): string {
         skipLibCheck: true,
         paths: {
           "@typedintl/core/errors": src("typedintl/src/errors/index.ts"),
+          "@typedintl/core/errors/registry": src("typedintl/src/errors/registry-entry.ts"),
           "@typedintl/core/*": src("typedintl/src/*/index.ts"),
           "@typedintl/core": src("typedintl/src/core/index.ts"),
           "@typedintl/shared": src("shared/src/index.ts"),

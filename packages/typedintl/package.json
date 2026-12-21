@@ -145,6 +145,11 @@
       "import": "./dist/errors/index.js",
       "default": "./dist/errors/index.js"
     },
+    "./errors/registry": {
+      "types": "./dist/errors/registry/index.d.ts",
+      "import": "./dist/errors/registry/index.js",
+      "default": "./dist/errors/registry/index.js"
+    },
     "./forms": {
       "types": "./dist/forms/index.d.ts",
       "import": "./dist/forms/index.js",

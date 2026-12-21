@@ -252,12 +252,14 @@ describe("defineErrors validation is development-only", () => {
     codes: { "auth.a": { status: 400 }, "auth.a.b": { status: 400 } },
   } as const;
 
-  it("validates in development unless opted out; assertValidRegistry validates anywhere", () => {
+  it("validates in development on first use unless opted out; assertValidRegistry validates anywhere", () => {
     vi.stubEnv("NODE_ENV", "development");
-    expect(() => defineErrors(bad)).toThrow(/prefix/u);
-    expect(() => defineErrors(bad, { validate: false })).not.toThrow();
+    expect(() => defineErrors(bad)).not.toThrow();
+    expect(() => createProblems(defineErrors(bad))).toThrow(/prefix/u);
+    expect(() => createProblems(defineErrors(bad, { validate: false }))).not.toThrow();
     vi.stubEnv("NODE_ENV", "production");
     const registry = defineErrors(bad);
+    expect(() => createProblems(registry)).not.toThrow();
     expect(() => {
       assertValidRegistry(registry);
     }).toThrow(/prefix/u);
@@ -265,13 +267,15 @@ describe("defineErrors validation is development-only", () => {
 
   it("p.object is still rejected outside lists at runtime", () => {
     expect(() =>
-      defineErrors({
-        name: "x",
-        version: "1.0.0",
-        domains: ["auth"],
-        // @ts-expect-error -- object params are only allowed as list items
-        codes: { "auth.o": { status: 400, params: { o: p.object({ a: p.string() }) } } },
-      }),
+      createProblems(
+        defineErrors({
+          name: "x",
+          version: "1.0.0",
+          domains: ["auth"],
+          // @ts-expect-error -- object params are only allowed as list items
+          codes: { "auth.o": { status: 400, params: { o: p.object({ a: p.string() }) } } },
+        }),
+      ),
     ).toThrow(/list items/u);
   });
 });
