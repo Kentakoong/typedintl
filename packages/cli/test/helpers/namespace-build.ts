@@ -92,7 +92,7 @@ export function workspaceCopy(name = "vite-ns-workspace"): string {
 }
 
 /** The Vite majors the plugin supports: the workspace's own, and the two older ones as aliases. */
-export type ViteName = "vite" | "vite6" | "vite7";
+export type ViteName = "vite" | "vite6" | "vite7" | "vite83";
 
 /** What the tests use of a Vite module, whatever its major. */
 interface ViteLike {
@@ -254,6 +254,8 @@ export interface AppBuildOptions {
   readonly alias?: Readonly<Record<string, string>> | undefined;
   /** More plugins after typedintl's. */
   readonly plugins?: readonly PluginOption[] | undefined;
+  /** Vite's `build.modulePreload`: on, an `import()` goes through Vite's preload helper. @default false */
+  readonly modulePreload?: boolean | undefined;
 }
 
 export interface AppBuild {
@@ -320,7 +322,7 @@ export async function buildApp(
       outDir,
       emptyOutDir: true,
       minify: options.minify ?? false,
-      modulePreload: false,
+      modulePreload: options.modulePreload ?? false,
       ...(options.target === undefined ? {} : { target: options.target }),
       sourcemap: options.sourcemap ?? false,
       ...modeOf(options, entry),
@@ -639,4 +641,112 @@ export function startupClosure(files: ReadonlyMap<string, string>, entry: string
     }
   }
   return seen;
+}
+
+/** Lazy modules of the routed app: pages (some loaded by the entry, the rest by other pages). */
+export const ROUTES = 60;
+/** Modules several pages share, each reading namespaces. */
+export const SHARED = 6;
+/** Namespaces of the routed app. */
+export const ROUTED_NAMESPACES = 60;
+/** The pages the entry itself loads (the rest are loaded by other pages). */
+export const ENTRY_PAGES = 40;
+
+/** The pages of the routed app the entry loads. */
+export const ROUTED_PAGES = Array.from({ length: ENTRY_PAGES }, (_, at) => `page${at}`);
+
+/** A small deterministic generator: the same app on every run. */
+function sequence(seed: number): (limit: number) => number {
+  let state = seed;
+  return (limit) => {
+    state = (state * 1_664_525 + 1_013_904_223) % 4_294_967_296;
+    return Math.floor((state / 4_294_967_296) * limit);
+  };
+}
+
+/** A module that reads `own` namespaces, imports `parts`, and loads `lazy` modules. */
+function moduleCode(
+  own: readonly string[],
+  parts: readonly string[],
+  lazy: readonly string[],
+): string {
+  return [
+    ...own.map((name, at) => `import ns${at} from "#locales/${name}";`),
+    ...parts.map((part, at) => `import * as part${at} from "../shared/${part}";`),
+    'import { i18n } from "../i18n";',
+    "export async function render(): Promise<string> {",
+    ...own.map((_, at) => `  await i18n.intl.loadNamespace(ns${at});`),
+    `  const words = [${own.map((_, at) => `i18n.intl.t.scope(ns${at})("title")`).join(", ")}];`,
+    ...parts.map((_, at) => `  words.push(await part${at}.render());`),
+    ...lazy.map((name) => `  words.push(await (await import("./${name}")).render());`),
+    '  return words.join(" + ");',
+    "}",
+  ].join("\n");
+}
+
+/**
+ * An app shaped like a TanStack Start one: a route tree in the entry whose components are
+ * code-split (`() => import("./pages/<name>")`, hoisted with their namespaces), pages that load
+ * further lazy pages, components shared by several pages, and namespaces read at every level (the
+ * same namespace is read by pages, shared components, and the entry's preloads). Pseudo-random
+ * but fixed. Every third namespace has words that stay code.
+ */
+export function routedApp(seed = 7): string {
+  const root = fixtureCopy("vite-ns-app");
+  const src = path.join(root, "src");
+  for (const folder of ["pages", "shared"]) mkdirSync(path.join(src, folder), { recursive: true });
+  const next = sequence(seed);
+  const names = Array.from({ length: ROUTED_NAMESPACES }, (_, at) => `ns${at}`);
+  writeFileSync(path.join(src, "shared.ts"), 'export const shared = "shared";\n');
+  for (const locale of ["en", "de"]) {
+    for (const name of [...names, "layout"]) {
+      const code = names.indexOf(name) % 3 === 0;
+      writeFileSync(
+        path.join(src, "locales", locale, `${name}.ts`),
+        [
+          'import { defineMessages } from "@typedintl/core";',
+          ...(code ? ['import { shared } from "../../shared";'] : []),
+          `export default defineMessages({ title: "${name} ${locale}"${code ? ", kept: shared" : ""} });`,
+        ].join("\n"),
+      );
+    }
+  }
+  const pick = (count: number, pool: readonly string[]): string[] => [
+    ...new Set(Array.from({ length: count }, () => pool[next(pool.length)] ?? "")),
+  ];
+  const shared = Array.from({ length: SHARED }, (_, at) => `part${at}`);
+  const pages = Array.from({ length: ROUTES }, (_, at) => `page${at}`);
+  for (const part of shared) {
+    writeFileSync(path.join(src, "shared", `${part}.ts`), moduleCode(pick(2, names), [], []));
+  }
+  pages.forEach((page, at) => {
+    // A page loads pages after it, so no page loads itself.
+    const later = pages.slice(at + 1);
+    const lazy = later.length > 0 && next(10) < 7 ? pick(next(3), later) : [];
+    const parts = next(2) === 0 ? [] : pick(next(2) + 1, shared);
+    writeFileSync(path.join(src, "pages", `${page}.ts`), moduleCode(pick(2, names), parts, lazy));
+  });
+  writeFileSync(
+    path.join(src, "main.ts"),
+    [
+      'import layout from "#locales/layout";',
+      'import { i18n } from "./i18n";',
+      // The route tree: each component is split off with a dynamic import, as the router's
+      // bundler plugin writes it.
+      "const lazyComponent = <T,>(load: () => Promise<T>) => load;",
+      "const tree = {",
+      ...pages
+        .slice(0, ENTRY_PAGES)
+        .map((name) => `  ${name}: { component: lazyComponent(() => import("./pages/${name}")) },`),
+      "};",
+      "async function render(locale: 'en' | 'de', page: string): Promise<string> {",
+      "  await i18n.intl.setLocale(locale);",
+      "  await i18n.intl.loadNamespace(layout);",
+      "  const route = tree[page as keyof typeof tree];",
+      "  return `${i18n.intl.t.scope(layout)('title')} | ${await (await route.component()).render()}`;",
+      "}",
+      "globalThis.renderPage = render as never;",
+    ].join("\n"),
+  );
+  return root;
 }

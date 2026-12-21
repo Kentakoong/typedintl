@@ -57,6 +57,7 @@ const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
   vite: 12_590,
   vite6: 13_215,
   vite7: 12_950,
+  vite83: 12_590,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;

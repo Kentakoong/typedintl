@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { parseSync } from "oxc-parser";
-import type { Environment, Plugin, ViteDevServer } from "vite";
+import type { Environment, Plugin, Rolldown, ViteDevServer } from "vite";
 import { cleanModuleId } from "../precompile/transform.js";
 import { escapeControls } from "../terminal-text.js";
 import {
@@ -18,6 +18,7 @@ import {
   type NamespaceIndex,
 } from "./namespace-index.js";
 import { inlineRuntimeIntoWords } from "./vite-runtime.js";
+import { FILES_LOADER_ID, FILES_LOADER_RE } from "./vite-word-files.js";
 import { COMPILED_WORDS_LOADER_ID, WORDS_LOADER_ID, WORDS_LOADER_RE } from "./vite-words.js";
 
 export {
@@ -253,6 +254,7 @@ interface ChunkModuleInfo {
   readonly isEntry: boolean;
   readonly importers: readonly string[];
   readonly dynamicImporters: readonly string[];
+  readonly importedIds?: readonly string[];
 }
 
 /**
@@ -435,6 +437,116 @@ export function createWordsGrouping(
   };
 }
 
+/**
+ * The chunk of the namespace descriptors an entry reaches (each a few hundred bytes: the
+ * namespace's id and where its words are), and of the small loaders they call. The entry hoists a namespace beside each `import()`
+ * that needs it, so the entry reaches the descriptors of every lazy page, and each is shared with
+ * the lazy chunks that read it. Rolldown stops merging modules shared with an entry into the
+ * entry as soon as any group matches a module (the words group does, for words that stay code),
+ * and then each descriptor becomes a chunk of its own in the entry's static imports: hundreds of
+ * requests for a few bytes each. Named, they share one. A descriptor only lazy pages reach stays
+ * with its pages.
+ */
+export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
+
+/**
+ * The fewest descriptors an entry reaches for them to share a chunk. Fewer are a few requests
+ * the entry's own chunk holds as well, and a small app's entry keeps its descriptors (and its
+ * runtime) as it always has.
+ */
+const MIN_DESCRIPTORS = 24;
+
+/**
+ * The chunk of the runtime the descriptors import (`defineNamespace` and what it imports): named
+ * with every module of it, so it is a leaf chunk that imports nothing of the app. The chunk of
+ * the descriptors imports it, and never the entry that imports the chunk, whether the bundler
+ * would have merged the runtime into the entry or not. It holds no words, so an edit to the
+ * words does not rename it.
+ */
+export const DESCRIPTOR_RUNTIME_CHUNK = "typedintl-descriptor-runtime";
+
+/** The modules a descriptor imports to define its namespace: small, and not the runtime. */
+const DESCRIPTOR_LOADERS = [FILES_LOADER_ID, WORDS_LOADER_ID, COMPILED_WORDS_LOADER_ID];
+const isDescriptorLoader = (id: string): boolean =>
+  WORDS_LOADER_RE.test(id) || FILES_LOADER_RE.test(id);
+const isDescriptorModule = (id: string): boolean =>
+  id.startsWith(DEFINE_PREFIX) || id.startsWith(USE_PREFIX) || isDescriptorLoader(id);
+
+/**
+ * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), and of
+ * the runtime they import (see {@link DESCRIPTOR_RUNTIME_CHUNK}), for one module graph of a
+ * client build, when the entry reaches at least {@link MIN_DESCRIPTORS}; `null` for any other
+ * module.
+ */
+export function createDescriptorsGrouping(
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
+  client = true,
+): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
+  let enough: boolean | undefined;
+  let runtime: ReadonlySet<string> | undefined;
+  return (id, getModuleInfo) => {
+    if (!client) return null;
+    enough ??=
+      (index.resolvedNamespaces?.() ?? []).filter(
+        ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
+      ).length >= MIN_DESCRIPTORS;
+    if (!enough) return null;
+    if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
+      return reachesEntry(id, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
+    }
+    runtime ??= runtimeOf(index, getModuleInfo);
+    if (runtime.has(id)) return DESCRIPTOR_RUNTIME_CHUNK;
+    // The words a descriptor imports itself (words that stay code, in an entry's own imports) go
+    // with it: left to the entry, the chunk would import them back from the entry that imports it.
+    return isOwnWords(id, index, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
+  };
+}
+
+/**
+ * Whether a module is words a descriptor imports itself, that an entry reaches. Only typedintl's
+ * words modules, which import nothing: never a module of the app.
+ */
+function isOwnWords(
+  id: string,
+  index: Partial<Pick<GroupingIndex, "catalogOf">>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): boolean {
+  const info = getModuleInfo(id);
+  if (!id.includes(WORDS_QUERY) || (info?.importedIds ?? []).length > 0) return false;
+  const own = (info?.importers ?? []).some(
+    (importer) => isDescriptorModule(importer) || index.catalogOf?.(importer) !== undefined,
+  );
+  return own && reachesEntry(id, getModuleInfo);
+}
+
+/**
+ * The modules the descriptors import and what those import, but not through a catalog's words:
+ * the runtime, which {@link DESCRIPTOR_RUNTIME_CHUNK} holds.
+ */
+function runtimeOf(
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): ReadonlySet<string> {
+  const found = new Set<string>();
+  const queue = [
+    ...(index.resolvedNamespaces?.() ?? [])
+      .map(({ define }) => define)
+      .filter((define) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo)),
+    ...DESCRIPTOR_LOADERS,
+  ];
+  const seen = new Set(queue);
+  while (queue.length > 0) {
+    for (const imported of getModuleInfo(queue.pop() ?? "")?.importedIds ?? []) {
+      if (seen.has(imported) || isDescriptorModule(imported)) continue;
+      seen.add(imported);
+      if (index.catalogOf?.(imported) !== undefined) continue;
+      found.add(imported);
+      queue.push(imported);
+    }
+  }
+  return found;
+}
+
 /** Whether a module is in the static-import closure of an entry. */
 function reachesEntry(id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null): boolean {
   const seen = new Set([id]);
@@ -498,6 +610,86 @@ type ManualChunks = (
   meta: { getModuleInfo: (id: string) => ChunkModuleInfo | null },
 ) => string | null | undefined | void;
 
+/** A Rolldown `codeSplitting` group. */
+type CodeSplittingGroup = NonNullable<
+  Exclude<Rolldown.OutputOptions["codeSplitting"], boolean | undefined>["groups"]
+>[number];
+
+/**
+ * The chunks of the descriptors and of their runtime that a static import leads back to (an entry
+ * that imports them, imported in turn by them): one runs before what it imports, and an app
+ * crashes at startup. The groups name only modules that import nothing of the app, so none is
+ * expected; this is the net under that.
+ */
+export function descriptorCycles(
+  bundle: Readonly<
+    Record<
+      string,
+      { type: string; name?: string | undefined; imports?: readonly string[] | undefined }
+    >
+  >,
+): string[] {
+  const problems: string[] = [];
+  for (const [file, chunk] of Object.entries(bundle)) {
+    const ours = chunk.name === DESCRIPTORS_CHUNK || chunk.name === DESCRIPTOR_RUNTIME_CHUNK;
+    if (chunk.type !== "chunk" || !ours) continue;
+    const seen = new Set<string>();
+    const queue = [...(chunk.imports ?? [])];
+    while (queue.length > 0) {
+      const next = queue.pop() ?? "";
+      if (seen.has(next)) continue;
+      seen.add(next);
+      queue.push(...(bundle[next]?.imports ?? []));
+    }
+    if (seen.has(file)) {
+      problems.push(
+        `[typedintl] the chunk ${file} is imported by a chunk it imports: a static import cycle that ` +
+          "runs one before the other. Set output.manualChunks to a function to turn off " +
+          "typedintl's chunk groups for this build, and report it.",
+      );
+    }
+  }
+  return problems;
+}
+
+/** The Rolldown groups of the words and of the descriptors (see {@link groupingPlugin}). */
+function typedintlGroups(
+  group: ReturnType<typeof createWordsGrouping>,
+  descriptors: ReturnType<typeof createDescriptorsGrouping>,
+): CodeSplittingGroup[] {
+  return [
+    {
+      debugName: "typedintl descriptors",
+      // With the words loaders they import, or the chunk would import them back from the entry
+      // that imports the chunk, and run before it; not with the runtime those import: a chunk of
+      // its own, which an edit to the words never changes.
+      includeDependenciesRecursively: false,
+      name: (id, context) => {
+        const name = descriptors(id, (module) => context.getModuleInfo(module));
+        return name === DESCRIPTORS_CHUNK ? name : null;
+      },
+      priority: Number.MAX_SAFE_INTEGER,
+    },
+    {
+      debugName: "typedintl descriptor runtime",
+      // Every module of it is named: nothing of the app follows it in, so it imports nothing back.
+      includeDependenciesRecursively: false,
+      name: (id, context) => {
+        const name = descriptors(id, (module) => context.getModuleInfo(module));
+        return name === DESCRIPTOR_RUNTIME_CHUNK ? name : null;
+      },
+      priority: Number.MAX_SAFE_INTEGER,
+    },
+    {
+      debugName: "typedintl words",
+      // Only the catalog modules: what they import (typedintl) stays with the code.
+      includeDependenciesRecursively: false,
+      name: (id, context) => group(id, (module) => context.getModuleInfo(module)),
+      priority: Number.MAX_SAFE_INTEGER,
+    },
+  ];
+}
+
 /**
  * Puts each catalog module in its words chunk (see {@link createWordsGrouping}), in builds: a
  * Rolldown `codeSplitting` group (Vite 8), else `manualChunks` (Rollup, Vite 6 and 7). An app's
@@ -525,10 +717,15 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
 
     outputOptions(options) {
       if (strict) return null;
+      const rolldown = this.meta.rolldownVersion !== undefined;
       // One per output: its memo is of this build's module graph.
       const group = createWordsGrouping(index);
+      // A server's code is not fetched: no startup to keep few requests in.
+      const descriptors = createDescriptorsGrouping(
+        index,
+        this.environment?.config.consumer === "client",
+      );
       const theirs: unknown = Reflect.get(options, "manualChunks");
-      const rolldown = this.meta.rolldownVersion !== undefined;
       if (theirs !== undefined || !rolldown) {
         if (theirs !== undefined && typeof theirs !== "function") {
           ungrouped = true;
@@ -558,16 +755,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
         ...options,
         codeSplitting: {
           ...(typeof current === "object" ? current : {}),
-          groups: [
-            {
-              debugName: "typedintl words",
-              // Only the catalog modules: what they import (typedintl) stays with the code.
-              includeDependenciesRecursively: false,
-              name: (id, context) => group(id, (module) => context.getModuleInfo(module)),
-              priority: Number.MAX_SAFE_INTEGER,
-            },
-            ...groups,
-          ],
+          groups: [...typedintlGroups(group, descriptors), ...groups],
         },
       };
     },
@@ -575,6 +763,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
     // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).
     generateBundle(_options, bundle) {
       if (!strict && this.meta.rolldownVersion !== undefined) inlineRuntimeIntoWords(bundle);
+      for (const cycle of descriptorCycles(bundle)) this.warn(cycle);
       // In an app build only the words that are more than plain data are chunks (the others are
       // words files, see vite-word-files.ts).
       const code = Object.values(bundle).some(

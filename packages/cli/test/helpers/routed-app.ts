@@ -1,0 +1,269 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
+import type { Plugin } from "vite";
+import { expect } from "vitest";
+import {
+  type AppBuild,
+  buildApp,
+  filesMatching,
+  fixtureCopy,
+  isRender,
+  loadVite,
+  ROUTED_PAGES,
+  routedApp,
+  runBuilt,
+  startupClosure,
+  type ViteName,
+} from "./namespace-build.js";
+
+/** The one chunk of the namespace descriptors the entry reaches (Rolldown). */
+export const DESCRIPTORS_RE = /^assets\/typedintl-descriptors-[\w-]+\.js$/u;
+/** A descriptor: a namespace id and the stem of its words files. */
+const DESCRIPTOR_RE = /typedintl-\*-[\da-f]{8}/u;
+/** A chunk of words that stay code (`typedintl-<locale>-<group>-<hash>.js`). */
+const WORDS_CHUNK_RE = /typedintl-[a-zA-Z-]+-[\da-f]{6}-/u;
+
+/** The startup closure of the routed app: its files, the chunk count and the gzip size. */
+export function startupOf(run: AppBuild): { files: string[]; gzip: number } {
+  const files = [...startupClosure(run.files, "main.js")];
+  return { files, gzip: files.reduce((sum, file) => sum + gzipSize(run.files.get(file) ?? ""), 0) };
+}
+
+const gzipSize = (code: string): number => gzipSync(code).length;
+
+/**
+ * Every page of the routed app renders the words of its language, from the built files. Each page
+ * joins the titles of the namespaces it reads, `"<name> <locale>"`, after the layout's.
+ */
+export async function expectRoutedPages(run: AppBuild): Promise<void> {
+  const render = await runBuilt(run, "main.js", "renderPage");
+  if (!isRender(render)) throw new TypeError("no renderer");
+  await expectPages(render);
+}
+
+/** The same check against any renderer (a built bundle, a dev server's module). */
+export async function expectPages(
+  render: (locale: "en" | "de", page: string) => Promise<string>,
+): Promise<void> {
+  for (const locale of ["en", "de"] as const) {
+    const other = locale === "en" ? "de" : "en";
+    for (const page of ROUTED_PAGES) {
+      // oxlint-disable-next-line no-await-in-loop -- Each render sets the language of the next.
+      const text = await render(locale, page);
+      expect(text, `${page} in ${locale}`).toMatch(
+        new RegExp(String.raw`^layout ${locale} \| ns\d+ ${locale}( \+ ns\d+ ${locale})*$`, "u"),
+      );
+      expect(text).not.toContain(` ${other}`);
+    }
+  }
+}
+
+/**
+ * Builds the routed app and checks what the descriptors of its namespaces did to the startup:
+ * on Rolldown the descriptors the entry reaches share one chunk (and nothing else of the app is a
+ * chunk of a few bytes of descriptor), on Rollup they stay with the entry; no lazy words are
+ * loaded at startup; every page renders in both languages.
+ */
+export async function expectRoutedBuild(vite: ViteName): Promise<{ files: number; gzip: number }> {
+  const rolldown = (await loadVite(vite)).version.startsWith("8.");
+  const run = await buildApp(routedApp(), { name: `routed-${vite}`, vite, minify: true });
+  // The words that stay code cannot be precompiled: the one warning there is.
+  expect(run.warnings.filter((warning) => !warning.includes("cannot be precompiled"))).toEqual([]);
+  const startup = startupOf(run);
+  const descriptors = filesMatching(run, DESCRIPTORS_RE);
+  const loneDescriptors = startup.files.filter((file) => {
+    const code = run.files.get(file) ?? "";
+    return code.length < 600 && DESCRIPTOR_RE.test(code) && !DESCRIPTORS_RE.test(file);
+  });
+  expect(loneDescriptors).toEqual([]);
+  if (rolldown) {
+    expect(descriptors).toHaveLength(1);
+    expect(startup.files).toContain(descriptors[0]);
+    // Descriptors only: each of its modules is the namespace's id and the stem of its words.
+    const chunk = run.files.get(descriptors[0] ?? "") ?? "";
+    expect(chunk.match(new RegExp(DESCRIPTOR_RE, "gu"))?.length ?? 0).toBeGreaterThanOrEqual(2);
+  } else {
+    expect(descriptors).toEqual([]);
+  }
+  // No page's words are loaded with the entry.
+  expect(startup.files.filter((file) => WORDS_CHUNK_RE.test(file))).toEqual([]);
+  await expectRoutedPages(run);
+  return { files: startup.files.length, gzip: startup.gzip };
+}
+
+/** The runtime chunks of a build: the registry, and what reads the words files. */
+const runtimeFiles = (run: AppBuild): string[] =>
+  filesMatching(run, /^assets\/(?:registry|typedintl-descriptor-runtime|words-files)-/u);
+
+/**
+ * The descriptors chunk holds names and ids, not the runtime: the runtime is a chunk of its own,
+ * which an edit to a namespace's words does not rename (an app does not download it again for a
+ * words edit). The descriptors chunk is renamed: it holds each words file's content hash.
+ */
+export async function expectStableRuntime(): Promise<{ runtime: string[]; descriptors: string[] }> {
+  const root = routedApp();
+  const before = await buildApp(root, { name: "stable-a", minify: true });
+  const file = path.join(root, "src/locales/en/ns4.ts");
+  writeFileSync(file, readFileSync(file, "utf8").replace("ns4 en", "ns4 en, edited"));
+  const after = await buildApp(root, { name: "stable-b", minify: true });
+  const runtime = runtimeFiles(before);
+  const [registry] = filesMatching(before, /^assets\/(?:registry|typedintl-descriptor-runtime)-/u);
+  const chunk = before.files.get(filesMatching(before, DESCRIPTORS_RE)[0] ?? "") ?? "";
+  // The runtime's own code is not in the descriptors chunk, which only imports it.
+  expect(chunk).not.toContain("typedintl.namespace");
+  expect(chunk.length).toBeLessThan((before.files.get(registry ?? "") ?? "").length);
+  expect(runtimeFiles(after)).toEqual(runtime);
+  return { runtime, descriptors: filesMatching(after, DESCRIPTORS_RE) };
+}
+
+/** A bundle's chunks and the modules each holds (a plugin of the build collects them). */
+function collector(): { plugin: Plugin; chunks: Map<string, readonly string[]> } {
+  const chunks = new Map<string, readonly string[]>();
+  const plugin: Plugin = {
+    name: "test:chunk-modules",
+    generateBundle(_options, bundle) {
+      chunks.clear();
+      for (const [name, file] of Object.entries(bundle)) {
+        if (file.type === "chunk") chunks.set(name, file.moduleIds);
+      }
+    },
+  };
+  return { plugin, chunks };
+}
+
+/**
+ * One build with words that stay code (a words group) and many descriptors (the descriptors
+ * group): no module is in two chunks, both groups made their chunks, no words are in the startup,
+ * and a second build names every chunk the same.
+ */
+export async function expectWordsAndDescriptors(): Promise<string[]> {
+  const names: string[][] = [];
+  // One copy of the app, built twice: its namespace ids carry the copy's name.
+  const root = routedApp();
+  for (const label of ["first", "second"]) {
+    const seen = collector();
+    // oxlint-disable-next-line no-await-in-loop -- Sequential on purpose.
+    const run = await buildApp(root, {
+      name: `groups-${label}`,
+      minify: true,
+      plugins: [seen.plugin],
+    });
+    const owners = new Map<string, string>();
+    for (const [chunk, ids] of seen.chunks) {
+      for (const id of ids) {
+        expect(owners.get(id), `${id} is in ${owners.get(id)} and ${chunk}`).toBeUndefined();
+        owners.set(id, chunk);
+      }
+    }
+    expect(filesMatching(run, DESCRIPTORS_RE)).toHaveLength(1);
+    expect(
+      filesMatching(run, /^assets\/typedintl-[a-z-]+-[\da-f]{6}-[\w-]+\.js$/u).length,
+    ).toBeGreaterThan(0);
+    expect(startupOf(run).files.filter((file) => WORDS_CHUNK_RE.test(file))).toEqual([]);
+    names.push([...run.files.keys()].filter((file) => file.endsWith(".js")).toSorted());
+  }
+  expect(names[1]).toEqual(names[0]);
+  return names[0] ?? [];
+}
+
+/**
+ * A small app: its entry imports `statics` namespaces itself (their descriptors are in its static
+ * imports), and `lazy` pages each read a namespace of their own after an `import()`.
+ */
+export function smallApp(statics: number, lazy: number, helper = false): string {
+  const root = fixtureCopy("vite-ns-app");
+  const src = path.join(root, "src");
+  mkdirSync(path.join(src, "pages"), { recursive: true });
+  const stat = Array.from({ length: statics }, (_, at) => `s${at}`);
+  const pages = Array.from({ length: lazy }, (_, at) => `p${at}`);
+  // A module of the app that reads the i18n instance when it loads, and that half the catalogs
+  // import: it has to run after the instance, so no chunk of typedintl's may hold it.
+  if (helper) {
+    writeFileSync(
+      path.join(src, "helper.ts"),
+      [
+        'import { i18n } from "./i18n";',
+        "export const early = i18n.intl.locale;",
+        'export const tag = "tag";',
+      ].join("\n"),
+    );
+  }
+  for (const locale of ["en", "de"]) {
+    for (const [at, name] of [...stat, ...pages].entries()) {
+      const tagged = helper && at % 2 === 0;
+      writeFileSync(
+        path.join(src, "locales", locale, `${name}.ts`),
+        [
+          'import { defineMessages } from "@typedintl/core";',
+          ...(tagged ? ['import { tag } from "../../helper";'] : []),
+          `export default defineMessages({ title: "${name} ${locale}"${tagged ? ", tag" : ""} });`,
+        ].join("\n"),
+      );
+    }
+  }
+  for (const name of pages) {
+    writeFileSync(
+      path.join(src, "pages", `${name}.ts`),
+      [
+        `import ns from "#locales/${name}";`,
+        'import { i18n } from "../i18n";',
+        "export async function render(): Promise<string> {",
+        "  await i18n.intl.loadNamespace(ns);",
+        '  return i18n.intl.t.scope(ns)("title");',
+        "}",
+      ].join("\n"),
+    );
+  }
+  writeFileSync(
+    path.join(src, "main.ts"),
+    [
+      ...(helper ? ['import "./helper";'] : []),
+      ...stat.map((name) => `import ${name} from "#locales/${name}";`),
+      'import { i18n } from "./i18n";',
+      `const pages = { ${pages.map((name) => `${name}: () => import("./pages/${name}")`).join(", ")} };`,
+      `const boot = [${stat.join(", ")}];`,
+      "async function render(locale: 'en' | 'de'): Promise<string> {",
+      "  await i18n.intl.setLocale(locale);",
+      "  await Promise.all(boot.map((ns) => i18n.intl.loadNamespace(ns)));",
+      "  const own = boot.map((ns) => i18n.intl.t.scope(ns)('title'));",
+      "  const lazy = await Promise.all(Object.values(pages).map(async (load) => (await load()).render()));",
+      "  return [...own, ...lazy].join(' | ');",
+      "}",
+      "globalThis.renderPage = render as never;",
+    ].join("\n"),
+  );
+  return root;
+}
+
+/** Builds a small app, runs it in Node, and checks every namespace's words in both languages. */
+export async function expectSmallApp(
+  vite: ViteName,
+  statics: number,
+  lazy: number,
+  output?: Record<string, unknown>,
+  helper = false,
+): Promise<{ descriptors: number }> {
+  const run = await buildApp(smallApp(statics, lazy, helper), {
+    name: `small-${vite}-${statics}-${lazy}${helper ? "-helper" : ""}`,
+    vite,
+    minify: true,
+    output,
+  });
+  // The words that import the app's own module cannot be precompiled: the one warning there is.
+  expect(run.warnings.filter((warning) => !warning.includes("cannot be precompiled"))).toEqual([]);
+  const render = await runBuilt(run, "main.js", "renderPage");
+  if (typeof render !== "function") throw new TypeError("no renderer");
+  for (const locale of ["en", "de"] as const) {
+    const other = locale === "en" ? "de" : "en";
+    // oxlint-disable-next-line no-await-in-loop -- Each render sets the language of the next.
+    const text: unknown = await Reflect.apply(render, undefined, [locale]);
+    const expected = [
+      ...Array.from({ length: statics }, (_, at) => `s${at} ${locale}`),
+      ...Array.from({ length: lazy }, (_, at) => `p${at} ${locale}`),
+    ].join(" | ");
+    expect(text).toBe(expected);
+    expect(text).not.toContain(` ${other}`);
+  }
+  return { descriptors: filesMatching(run, DESCRIPTORS_RE).length };
+}

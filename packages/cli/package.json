@@ -82,7 +82,8 @@
     "typescript-6.0": "npm:typescript@6.0.3",
     "vite": "^8.4.1",
     "vite6": "npm:vite@^6.4.0",
-    "vite7": "npm:vite@^7.3.0"
+    "vite7": "npm:vite@^7.3.0",
+    "vite83": "npm:vite@8.3.7"
   },
   "peerDependencies": {
     "@typedintl/core": "workspace:*",

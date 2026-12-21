@@ -1,0 +1,49 @@
+import { existsSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { coreDist, type ViteName } from "../helpers/namespace-build.js";
+import { expectRoutedBuild, expectSmallApp } from "../helpers/routed-app.js";
+
+// The routed app's descriptors on the other majors: Rollup (Vite 6 and 7) keeps them with the entry,
+// and Rolldown 1.2 (Vite 8.3, which an app on an older Vite 8 has) gets the one startup chunk of
+// the default run's Vite 8. A scale test for the same reason as the words files on Rollup: Vite 6
+// and 7 spawn esbuild, which needs memory a loaded test worker does not always have.
+
+const MAJORS: readonly ViteName[] = ["vite6", "vite7", "vite83"];
+
+describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vite majors", () => {
+  it.each(MAJORS)(
+    "%s: builds the routed app, and every page renders in both languages",
+    async (vite) => {
+      const startup = await expectRoutedBuild(vite);
+      expect(startup.files).toBeLessThan(12);
+    },
+    120_000,
+  );
+
+  // An entry that imports its namespaces itself (no chunk to share the runtime with), and one
+  // with lazy pages: both run in Node, in both languages, with any number of namespaces.
+  it.each(
+    MAJORS.flatMap((vite) => [
+      [vite, 2, 0] as const,
+      [vite, 60, 0] as const,
+      [vite, 3, 60] as const,
+    ]),
+  )(
+    "%s: a small app with %i entry namespaces and %i lazy pages runs",
+    async (vite, statics, lazy) => {
+      const { descriptors } = await expectSmallApp(vite, statics, lazy);
+      expect(descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+
+  // Catalogs that import a module reading the i18n instance when it loads: no chunk of ours may hold it.
+  it.each(MAJORS.flatMap((vite) => [[vite, 24, 0] as const, [vite, 3, 60] as const]))(
+    "%s: an app with a module the catalogs import (%i entry namespaces, %i lazy pages) runs",
+    async (vite, statics, lazy) => {
+      const { descriptors } = await expectSmallApp(vite, statics, lazy, undefined, true);
+      expect(descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
+});
