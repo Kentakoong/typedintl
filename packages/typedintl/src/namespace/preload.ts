@@ -96,6 +96,15 @@ function codeOf(namespaces: object, options: NamespacePreloadOptions): readonly 
   return isFn(chunksOf) ? [...code, ...(chunksOf(routes) as readonly string[])] : code;
 }
 
+/** `globalThis[LOCALE_STORAGE]`: the request locale's store, set by `runWithLocale` (server). */
+const LOCALE_STORAGE = Symbol.for("typedintl.localeStorage");
+
+/** The request's locale, on a server inside `runWithLocale` (`localeMiddleware` and the like). */
+function requestLocale(): unknown {
+  const store: unknown = Reflect.get(globalThis, LOCALE_STORAGE);
+  return isObj(store) && isFn(store["getStore"]) ? store["getStore"]() : undefined;
+}
+
 const LEADING_SLASH_RE = /^\//u;
 
 /** The file indexes in `value` (a namespace's list of a manifest). */
@@ -236,10 +245,13 @@ export function namespacePreloadLinks(
       links.push(linkOf(href));
     }
   };
-  // First, what the app loads in the page's locale before it hydrates.
+  // First, what the app loads in the page's locale before it hydrates. A `head()` that runs
+  // before anything rendered names no locale: the request's, inside `runWithLocale`.
   const eager = chunks.eager ?? {};
-  for (const locale of options.locale === undefined ? byLocale.keys() : [options.locale]) {
-    hint(indexesOf(own(eager, locale)));
+  const locales =
+    options.locale === undefined ? [...byLocale.keys(), requestLocale()] : [options.locale];
+  for (const locale of locales) {
+    if (typeof locale === "string") hint(indexesOf(own(eager, locale)));
   }
   for (const [locale, names] of byLocale) {
     const modules = own(chunks.locales, locale);

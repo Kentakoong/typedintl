@@ -185,6 +185,22 @@ describe("the chunk map's `eager`: the bundled words a browser loads as the app 
     expect(namespacePreloadLinks(eagerMap, {})).toEqual([]);
   });
 
+  it("a page that names no locale and rendered nothing yet hints them in the request's locale", () => {
+    const eagerMap = collectNamespaceChunks(built, { ...options, bundledIn: bundledModule });
+    const slot = Symbol.for("typedintl.localeStorage");
+    const before: unknown = Reflect.get(globalThis, slot);
+    Reflect.set(globalThis, slot, { getStore: () => "th" });
+    try {
+      expect(namespacePreloadLinks(eagerMap, {})).toEqual([
+        { rel: "modulepreload", href: "/assets/fatal-th.js" },
+      ]);
+      // A locale the page names wins.
+      expect(namespacePreloadLinks(eagerMap, {}, { locale: "en" })).toEqual([]);
+    } finally {
+      Reflect.set(globalThis, slot, before);
+    }
+  });
+
   it("is left out of a build with no bundled namespace", () => {
     expect(collectNamespaceChunks(built, options).eager).toBeUndefined();
     expect(
