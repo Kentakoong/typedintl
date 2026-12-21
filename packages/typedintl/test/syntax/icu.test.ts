@@ -417,8 +417,10 @@ describe("typedintl/syntax/icu robustness", () => {
       set.mockRestore();
     }
     expect(failures).toHaveLength(1000);
-    expect(String(failures[0])).toMatch(/Incorrect locale/u);
-    expect(String(failures.at(-1))).toMatch(/Incorrect locale/u);
+    // V8 words this RangeError by version: "Incorrect locale information provided" (Node 24),
+    // "Invalid language tag: ..." (Node 26).
+    expect(String(failures[0])).toMatch(/Incorrect locale|Invalid language tag/u);
+    expect(String(failures.at(-1))).toMatch(/Incorrect locale|Invalid language tag/u);
     for (let idx = 0; idx < 200; idx += 1) {
       expect(syntax.format("{n, number}", { n: 1 }, `en-x-a${idx}`)).toBe("1");
     }

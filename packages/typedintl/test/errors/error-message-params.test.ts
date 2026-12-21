@@ -103,6 +103,9 @@ function client(
   });
 }
 
+/** Newer CLDR data (Node 26) writes Thai times as "16:00 น."; the assertions read the older form. */
+const thaiTimeMark = (text: string): string => text.replaceAll(/(?<=\d) น\./gu, "");
+
 const show = (errors: ReturnType<typeof client>, code: string, params: object): string =>
   errors.message(errors.from({ code, status: 422, params }));
 
@@ -166,7 +169,7 @@ describe("param formatters", () => {
     expect(show(client(), "lock.until", lock)).toBe(
       "Locked until Oct 18, 2026, 4:00 PM (from Oct 18, 2026).",
     );
-    expect(show(client({ locale: "th" }), "lock.until", lock)).toBe(
+    expect(thaiTimeMark(show(client({ locale: "th" }), "lock.until", lock))).toBe(
       "ล็อกถึง 18 ต.ค. 2569 16:00 (ตั้งแต่ 18 ต.ค. 2569)",
     );
     expect(show(client({ locale: "ja" }), "lock.until", lock)).toBe(
@@ -197,7 +200,7 @@ describe("param formatters", () => {
     expect(show(client({ formatters }), "lock.until", lock)).toBe(
       "Locked until Oct 18, 2026, 16:00 (from day 2026-10-18).",
     );
-    expect(show(client({ formatters, locale: "th" }), "lock.until", lock)).toBe(
+    expect(thaiTimeMark(show(client({ formatters, locale: "th" }), "lock.until", lock))).toBe(
       "ล็อกถึง 18 ต.ค. 2569 16:00 (ตั้งแต่ day 2026-10-18)",
     );
     expect(show(client({ formatters, locale: "ja" }), "lock.until", lock)).toBe(

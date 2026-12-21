@@ -145,6 +145,36 @@ jobs:
           node-version: ${{ needs.node-versions.outputs.minimum }}
       - run: node --experimental-strip-types scripts/min-node-smoke.ts
 
+  latest-node:
+    # The dev toolchain needs the root engines.node; apps may run a newer Node with newer ICU/CLDR
+    # data (Node 26: other plural categories and date formats). Build with the dev Node, then run
+    # the test suite on the newest one. Size budgets are measured on the dev Node only: zlib
+    # output differs by a few bytes across Node majors.
+    # A canary, not a gate: `node-version: 26` floats to the newest 26.x, and a new Node release
+    # must not fail unrelated pull requests, so a failure here does not fail the run.
+    continue-on-error: true
+    needs: reuse
+    if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pnpm version comes from the packageManager field in package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: node --version
+      - run: pnpm test
+
   minimum-types:
     needs: reuse
     if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}

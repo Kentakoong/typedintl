@@ -13,8 +13,16 @@ import { languageOf } from "./message-text.js";
 export type PluralType = "cardinal" | "ordinal";
 
 export interface LocalePluralCategories {
-  /** Every category the locale defines for the type, `other` included. */
+  /** Every category this runtime's ICU data defines for the type, `other` included. */
   readonly categories: readonly string[];
+  /**
+   * The categories a catalog must write: the runtime's that the frozen baseline (see `BASELINE`)
+   * also has. A missing one falls back to `other`, so leaving out one an older or newer runtime
+   * lacks is harmless.
+   */
+  readonly required: readonly string[];
+  /** Categories a catalog may write: the runtime's plus the baseline's. */
+  readonly accepted: readonly string[];
   /**
    * Categories that only ever match the listed whole numbers, by category. A category matching a
    * fraction (French `one` takes 1.5) or a repeating pattern (Russian `one` takes 1, 21, 31, …)
@@ -41,10 +49,110 @@ const FRACTION_BASES = 110;
 
 const cache = new Map<string, LocalePluralCategories>();
 
-const FALLBACK: LocalePluralCategories = { categories: ["other"], exact: new Map(), known: false };
+const FALLBACK: LocalePluralCategories = {
+  categories: ["other"],
+  required: ["other"],
+  accepted: ["other"],
+  exact: new Map(),
+  known: false,
+};
 
-function probe(rules: Intl.PluralRules): LocalePluralCategories {
+/**
+ * A frozen baseline of plural categories: what Node 22.13 (ICU 76, CLDR 46) reports for each
+ * language, the oldest data the published packages support. The check runs on the developer's
+ * Node but the app may ship on another, whose ICU data has gained or lost categories (Node 24
+ * dropped Hebrew `many`, Node 26 gave Galician `many` and Vietnamese `one`). So a catalog must
+ * write only the categories both the runtime and this baseline have, and may write any either has.
+ * Nothing here needs updating when a newer Node adds categories.
+ *
+ * Produced once by running `new Intl.PluralRules(language, { type }).resolvedOptions()` on Node
+ * 22.13 for every language it supports (`other` left out, every locale has it). Per language:
+ * `cardinal/ordinal`, each a run of letters `z`ero, `o`ne, `t`wo, `f`ew, `m`any.
+ */
+const BASELINE =
+  "af:o/ ak:o/ am:o/ an:o/ ar:fmotz/ ars:fmotz/ as:o/fmot asa:o/ ast:o/ az:o/fmo bal:o/o " +
+  "be:fmo/f bem:o/ bez:o/ bg:o/ bho:o/ blo:oz/foz bn:o/fmot br:fmot/ brx:o/ bs:fo/ ca:mo/fot " +
+  "ce:o/ ceb:o/ cgg:o/ chr:o/ ckb:o/ cs:fmo/ csw:o/ cy:fmotz/fmotz da:o/ de:o/ doi:o/ " +
+  "dsb:fot/ dv:o/ ee:o/ el:o/ en:o/fot eo:o/ es:mo/ et:o/ eu:o/ fa:o/ ff:o/ fi:o/ fil:o/o " +
+  "fo:o/ fr:mo/o fur:o/ fy:o/ ga:fmot/o gd:fot/fot gl:o/ gsw:o/ gu:o/fmot guw:o/ gv:fmot/ " +
+  "ha:o/ haw:o/ he:ot/ hi:o/fmot hr:fo/ hsb:fot/ hu:o/o hy:o/o ia:o/ io:o/ is:o/ it:mo/m " +
+  "iu:ot/ jgo:o/ jmc:o/ ka:o/mo kab:o/ kaj:o/ kcg:o/ kk:o/m kkj:o/ kl:o/ kn:o/ ks:o/ ksb:o/ " +
+  "ksh:oz/ ku:o/ kw:fmotz/mo ky:o/ lag:oz/ lb:o/ lg:o/ lij:o/m lld:mo/m ln:o/ lo:/o lt:fmo/ " +
+  "lv:oz/ mas:o/ mg:o/ mgo:o/ mk:o/mot ml:o/ mn:o/ mr:o/fot ms:/o mt:fmot/ nah:o/ naq:ot/ " +
+  "nb:o/ nd:o/ ne:o/o nl:o/ nn:o/ nnh:o/ no:o/ nr:o/ nso:o/ ny:o/ nyn:o/ om:o/ or:o/fmot " +
+  "os:o/ pa:o/ pap:o/ pcm:o/ pl:fmo/ prg:oz/ ps:o/ pt:mo/ rm:o/ ro:fo/o rof:o/ ru:fmo/ rwk:o/ " +
+  "saq:o/ sat:ot/ sc:o/m scn:mo/m sd:o/ sdh:o/ se:ot/ seh:o/ shi:fo/ si:o/ sk:fmo/ sl:fot/ " +
+  "sma:ot/ smi:ot/ smj:ot/ smn:ot/ sms:ot/ sn:o/ so:o/ sq:o/mo sr:fo/ ss:o/ ssy:o/ st:o/ " +
+  "sv:o/o sw:o/ syr:o/ ta:o/ te:o/ teo:o/ ti:o/ tig:o/ tk:o/f tn:o/ tr:o/ ts:o/ tzm:o/ ug:o/ " +
+  "uk:fmo/f ur:o/ uz:o/ ve:o/ vec:mo/m vi:/o vo:o/ vun:o/ wa:o/ wae:o/ xh:o/ xog:o/ yi:o/ " +
+  "zu:o/";
+
+/** Languages Node 22.13 knows that have only `other` in both types (`ja`, `zh`, `th`, ...). */
+const BASELINE_OTHER_ONLY =
+  "bm bo dz hnj id ig ii ja jbo jv kde kea km ko lkt my nqo osa sah ses sg su th to tpi wo yo " +
+  "yue zh";
+
+const LETTER_CATEGORY: Readonly<Record<string, string>> = {
+  z: "zero",
+  o: "one",
+  t: "two",
+  f: "few",
+  m: "many",
+};
+
+let baseline: Map<string, readonly [readonly string[], readonly string[]]> | undefined;
+
+/** Every language the baseline lists. */
+export function baselineLanguages(): readonly string[] {
+  baselineCategories("en", "cardinal");
+  return [...(baseline?.keys() ?? [])];
+}
+
+/** The baseline categories of a language for a type, or `undefined` for a language it lacks. */
+export function baselineCategories(
+  language: string,
+  type: PluralType,
+): readonly string[] | undefined {
+  if (baseline === undefined) {
+    baseline = new Map();
+    const decode = (letters: string): readonly string[] => [
+      ..."zotfm"
+        .split("")
+        .filter((letter) => letters.includes(letter))
+        .map((letter) => LETTER_CATEGORY[letter] ?? "other"),
+      "other",
+    ];
+    for (const row of BASELINE.split(" ")) {
+      const [name = "", rest = ""] = row.split(":");
+      const [cardinal = "", ordinal = ""] = rest.split("/");
+      baseline.set(name, [decode(cardinal), decode(ordinal)]);
+    }
+    for (const name of BASELINE_OTHER_ONLY.split(" ")) baseline.set(name, [["other"], ["other"]]);
+  }
+  const entry = baseline.get(language);
+  return entry === undefined ? undefined : entry[type === "cardinal" ? 0 : 1];
+}
+
+/** The slice of `Intl.PluralRules` the probe reads (so tests can pass fixed categories). */
+export interface PluralRulesLike {
+  select(count: number): string;
+  resolvedOptions(): { pluralCategories: readonly string[] };
+}
+
+/** Probe `rules` for `locale` and `type`: categories, the required subset and exact sets. */
+export function probePluralRules(
+  rules: PluralRulesLike,
+  locale: string,
+  type: PluralType,
+): LocalePluralCategories {
   const categories = rules.resolvedOptions().pluralCategories;
+  const base = baselineCategories(languageOf(locale), type);
+  // A language the baseline lacks (newer than Node 22.13) has no history to compare with: it
+  // requires `one` besides `other`, as nearly every language with plural forms does.
+  const required = categories.filter((cat) =>
+    base === undefined ? cat === "other" || cat === "one" : base.includes(cat),
+  );
+  const accepted = [...categories, ...(base ?? []).filter((cat) => !categories.includes(cat))];
   const hits = new Map<string, number[]>();
   for (let count = 0; count < EXACT_LIMIT; count++) {
     const category = rules.select(count);
@@ -54,14 +162,14 @@ function probe(rules: Intl.PluralRules): LocalePluralCategories {
   }
   const unbounded = new Set<string>(["other"]);
   for (const count of PERIOD_PROBES) unbounded.add(rules.select(count));
-  for (let base = 0; base < FRACTION_BASES; base++) {
-    for (const fraction of FRACTIONS) unbounded.add(rules.select(base + fraction));
+  for (let whole = 0; whole < FRACTION_BASES; whole++) {
+    for (const fraction of FRACTIONS) unbounded.add(rules.select(whole + fraction));
   }
   const exact = new Map<string, readonly number[]>();
   for (const [category, numbers] of hits) {
     if (!unbounded.has(category)) exact.set(category, numbers);
   }
-  return { categories, exact, known: true };
+  return { categories, required, accepted, exact, known: true };
 }
 
 /** The locale's plural categories for `type`, with their exact whole-number sets (cached). */
@@ -71,7 +179,7 @@ export function localePluralCategories(locale: string, type: PluralType): Locale
   if (cached !== undefined) return cached;
   let result: LocalePluralCategories;
   try {
-    result = probe(new Intl.PluralRules(locale, { type }));
+    result = probePluralRules(new Intl.PluralRules(locale, { type }), locale, type);
     // A code the host has no data for (`jp`, `cn`) silently gets the host's own rules: not CLDR's.
     if (Intl.PluralRules.supportedLocalesOf([locale]).length === 0) {
       result = { ...result, known: false };

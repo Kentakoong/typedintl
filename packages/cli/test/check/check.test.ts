@@ -327,6 +327,18 @@ describe("checkProject (9-point stateless validator)", () => {
     ).toBe("error");
   });
 
+  it("7. plural-completeness: a category only newer ICU data has is not required", async () => {
+    // Vietnamese gained `one` in newer CLDR data (Node 26): a catalog with or without it passes on
+    // any runtime, so the result does not depend on the host's ICU version.
+    const sources = createMemorySourceProvider({
+      "locales/en.ts": catalogModule({ items_one: "{{count}} item", items_other: "items" }),
+      "locales/vi.ts": catalogModule({ items_other: "{{count}} mục" }),
+      "src/app.ts": `t("items", { count: 1 });`,
+    });
+    const result = await checkProject(sources, { syntax: "i18next", workers: false });
+    expect(result.diagnostics.filter((d) => d.rule === "plural-completeness")).toEqual([]);
+  });
+
   it("reports unparsable catalogs as invalid-catalog with a line", async () => {
     const sources = createMemorySourceProvider({
       "locales/en.ts": catalogModule({ title: "Title" }),
