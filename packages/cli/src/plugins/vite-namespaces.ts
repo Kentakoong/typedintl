@@ -566,13 +566,23 @@ function runtimeOf(
   getModuleInfo: (id: string) => ChunkModuleInfo | null,
 ): ReadonlySet<string> {
   const found = new Set<string>();
-  const queue = [...definedIn(index, getModuleInfo), ...DESCRIPTOR_LOADERS];
+  // And the definitions the index does not plan from (a bundled namespace's), which import the
+  // words loader: with module preload on, each imports Vite's preload helper for the `import()`
+  // of its other locales. Left out, the helper would stay with the entry, and the descriptors'
+  // chunk would import the entry that imports it.
+  const unplanned = DESCRIPTOR_LOADERS.flatMap((loader) =>
+    (getModuleInfo(loader)?.importers ?? []).filter((id) => id.startsWith(DEFINE_PREFIX)),
+  );
+  const queue = [
+    ...new Set([...definedIn(index, getModuleInfo), ...DESCRIPTOR_LOADERS, ...unplanned]),
+  ];
   const seen = new Set(queue);
   while (queue.length > 0) {
     for (const imported of getModuleInfo(queue.pop() ?? "")?.importedIds ?? []) {
       if (seen.has(imported) || isDescriptorModule(imported)) continue;
       seen.add(imported);
-      if (index.catalogOf?.(imported) !== undefined) continue;
+      // A bundled namespace's words are no catalog of the index's: known by their query.
+      if (index.catalogOf?.(imported) !== undefined || imported.includes(WORDS_QUERY)) continue;
       found.add(imported);
       queue.push(imported);
     }
