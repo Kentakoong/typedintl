@@ -1,8 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { AddressFields } from "@typedintl-examples/shared-ui/address-fields";
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import checkout from "#locales/checkout";
-import { i18n, useTranslations } from "../../i18n";
+import { i18n, useErrorClient, useTranslations } from "../../i18n";
 import { seoHead } from "../../i18n/seo";
 import { getStockNote } from "../../server-fns";
 
@@ -20,6 +20,20 @@ export const Route = createFileRoute("/$locale/checkout")({
   },
   component: Checkout,
 });
+
+/** Only `useErrorClient`: it loads the registry and the `errors` messages by itself. */
+function CartProblem() {
+  const client = useErrorClient({ suspense: true });
+  const shown = client.present(
+    client.from({ code: "cart.limit", status: 409, params: { max: 5 } }),
+  );
+  return (
+    <section data-testid="cart-problem">
+      <h2>{shown.title}</h2>
+      <p>{shown.message}</p>
+    </section>
+  );
+}
 
 function Checkout() {
   const t = useTranslations(checkout);
@@ -46,6 +60,9 @@ function Checkout() {
         {t("stock.check")}
       </button>
       {stock === null ? null : <p role="status">{stock}</p>}
+      <Suspense fallback={<p data-testid="cart-problem">...</p>}>
+        <CartProblem />
+      </Suspense>
     </section>
   );
 }

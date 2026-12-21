@@ -2,14 +2,19 @@
 
 import { usePathname as useNextPathname, useRouter as useNextRouter } from "next/navigation.js";
 import { createElement, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import { createIntl, type IntlInstance, type SyntaxAdapter } from "../../core/index.js";
+import {
+  createIntl,
+  type IntlInstance,
+  type Namespace,
+  type SyntaxAdapter,
+} from "../../core/index.js";
 import {
   defineLocalizedRoutes,
   type DefineLocalizedRoutesConfig,
   type LocalizedRoutes,
   type PathnameEntry,
 } from "../../seo/index.js";
-import { useReadyErrorClient } from "../react/error-client-hook.js";
+import { useErrorNamespacesOf, useReadyErrorClient } from "../react/error-client-hook.js";
 import { IntlContext, IntlProvider, useLocale, useTranslations } from "../react/index.js";
 import {
   reportRejection,
@@ -327,14 +332,26 @@ const createClientIntlFor = ({
   };
 };
 
+/** The namespace values among a binding's error namespaces (names need no loading here). */
+function errorNamespaceValues(binding: ErrorBindingLike): readonly Namespace[] {
+  const named = binding.namespace;
+  return (Array.isArray(named) ? named : [named]).filter(
+    (entry): entry is Namespace => entry !== undefined && typeof entry !== "string",
+  );
+}
+
 /** Error client of the nearest provider's instance (else `fallback`), recreated per locale. */
 function useNextErrorClient(
   binding: ErrorBindingLike,
   fallback: ErasedIntl,
   options: UseErrorClientOptions | undefined,
 ): unknown {
-  const intl = useContext(IntlContext)?.intl ?? fallback;
+  const context = useContext(IntlContext);
+  const intl = context?.intl ?? fallback;
   const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
+  // The messages of an error namespace value load with the hook, as `useTranslations` loads one.
+  const values = errorNamespaceValues(binding);
+  useErrorNamespacesOf(intl, context?.namespaceSet, values, options?.suspense === true);
   // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
   return useReadyErrorClient(
     binding,

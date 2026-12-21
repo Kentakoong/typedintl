@@ -1,9 +1,11 @@
 "use client";
 
 // Not in `internal.ts`: the server entry imports that one, and must not carry React's client hooks.
-import { isFn } from "@typedintl/shared";
+import { isFn, isObj } from "@typedintl/shared";
 import * as React from "react";
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import type { Namespace } from "../../core/types.js";
+import type { IntlContextValue, NamespaceRecorder } from "./index.js";
 /** The part of an error client the hook reads. */
 interface ReadyClient {
   readonly ready: boolean;
@@ -74,4 +76,78 @@ export function useReadyErrorClient(binding: object, client: unknown, suspense =
     };
   }, [binding, wait, isReady, waited]);
   return client;
+}
+
+/** The error of a hook that waits for a promise or an unloaded namespace on React 18. */
+export const needsReact19 = (who: string): string =>
+  `[typedintl] ${who} needs React 19 to wait for a promise or an unloaded namespace (on React 18, preload it)`;
+
+export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
+
+/**
+ * Wait for `loading` (a promise while the namespace loads). A loaded namespace passes nothing to
+ * `use()`: under `act`, React treats a render that passes any thenable to `use()` as one that
+ * waits, even a settled one, and a render that time slicing cut short (a transition or a deferred
+ * value, with a test's fake clock moved on) then never finishes. React's development check for a
+ * component that suspended with `use()` and finished without it does not fire here: the tests in
+ * `react-use.test.tsx` render each way a namespace loads and fail on any React warning.
+ */
+export function useNamespaceWait(loading: unknown, who: string): void {
+  if (isThenable(loading)) waitFor(loading, needsReact19(who));
+}
+
+/**
+ * Same well-known symbol as `namespace/runtime.ts`: `intl[ENSURE_NAMESPACE](namespace)` returns a promise
+ * while a namespace (`@typedintl/core/namespace`) holding `namespace` still has to load.
+ */
+export const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
+/**
+ * Same well-known symbol as `namespace/runtime.ts`: `intl[RETAIN_NAMESPACE](namespace)` marks a namespace
+ * a mounted `useTranslations` reads (`""`: unscoped), until the function it returns is called; a
+ * locale switch loads those first.
+ */
+export const RETAIN_NAMESPACE = Symbol.for("typedintl.retain");
+/** Same well-known symbol as `core/intl.ts`: the key a namespace value reads under. */
+const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
+
+/** The key a namespace value reads under on `intl` (its id); `""` for no namespace. */
+export function namespaceKeyOf(intl: object, namespace: unknown): string {
+  if (namespace === undefined || namespace === null) return "";
+  const keyOf: unknown = Reflect.get(intl, NAMESPACE_KEY);
+  return isFn(keyOf) ? String(Reflect.apply(keyOf, intl, [namespace])) : "";
+}
+
+/**
+ * Start loading the error namespaces' messages, keep them loaded while mounted and record them for
+ * the page, as `useTranslations(namespace)` does for one namespace. The component renders again
+ * when they arrive; with `suspense` the render waits for the first one still loading.
+ */
+export function useErrorNamespacesOf(
+  intl: IntlContextValue["intl"],
+  namespaceSet: NamespaceRecorder | undefined,
+  values: readonly Namespace[],
+  suspense: boolean,
+): void {
+  // Re-render when a namespace loads or the locale changes.
+  useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
+  const keys = values.map((value) => namespaceKeyOf(intl, value)).filter(Boolean);
+  const joined = keys.join("\n");
+  const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
+  useEffect(() => {
+    if (!isFn(retain)) return undefined;
+    // No namespace keys (none resolved): nothing to keep loaded.
+    const releases: unknown[] = joined === "" ? [] : joined.split("\n").map((key) => retain(key));
+    return () => {
+      for (const release of releases) if (isFn(release)) release();
+    };
+  }, [retain, joined]);
+  // Every namespace starts loading now.
+  const ensure: unknown = Reflect.get(intl, ENSURE_NAMESPACE);
+  const loading = isFn(ensure) ? keys.map((key): unknown => ensure(key)) : [];
+  useNamespaceWait(
+    suspense ? loading.find((value) => isThenable(value)) : undefined,
+    "useErrorClient({ suspense: true })",
+  );
+  for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
 }

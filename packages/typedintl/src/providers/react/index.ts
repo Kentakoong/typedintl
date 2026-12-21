@@ -2,7 +2,7 @@
 
 /* oxlint-disable import/max-dependencies -- The React entry binds the whole provider: core, errors, namespaces and its hooks. */
 
-import { isFn, isObj } from "@typedintl/shared";
+import { isFn } from "@typedintl/shared";
 import * as React from "react";
 import {
   createContext,
@@ -50,7 +50,17 @@ import type {
 import type { SyntaxAdapter } from "../../core/types.js";
 import type { ErrorClient } from "../../errors/client-types.js";
 import type { ErrorRegistry } from "../../errors/registry/types.js";
-import { useReadyErrorClient, waitFor } from "./error-client-hook.js";
+import {
+  ENSURE_NAMESPACE,
+  RETAIN_NAMESPACE,
+  isThenable,
+  namespaceKeyOf,
+  needsReact19,
+  useErrorNamespacesOf,
+  useNamespaceWait,
+  useReadyErrorClient,
+  waitFor,
+} from "./error-client-hook.js";
 import {
   reportRejection,
   retypeAtBoundary,
@@ -232,46 +242,6 @@ const useIntlContext = (): IntlContextValue => {
   if (!context) throw new Error("[typedintl] Missing <IntlProvider>");
   return context;
 };
-
-/** The error of a hook that waits for a promise or an unloaded namespace on React 18. */
-const needsReact19 = (who: string): string =>
-  `[typedintl] ${who} needs React 19 to wait for a promise or an unloaded namespace (on React 18, preload it)`;
-
-const isThenable = (value: unknown): value is PromiseLike<unknown> =>
-  (isObj(value) || isFn(value)) && isFn(Reflect.get(value, "then"));
-
-/**
- * Wait for `loading` (a promise while the namespace loads). A loaded namespace passes nothing to
- * `use()`: under `act`, React treats a render that passes any thenable to `use()` as one that
- * waits, even a settled one, and a render that time slicing cut short (a transition or a deferred
- * value, with a test's fake clock moved on) then never finishes. React's development check for a
- * component that suspended with `use()` and finished without it does not fire here: the tests in
- * `react-use.test.tsx` render each way a namespace loads and fail on any React warning.
- */
-function useNamespaceWait(loading: unknown, who: string): void {
-  if (isThenable(loading)) waitFor(loading, needsReact19(who));
-}
-
-/**
- * Same well-known symbol as `namespace/runtime.ts`: `intl[ENSURE_NAMESPACE](namespace)` returns a promise
- * while a namespace (`@typedintl/core/namespace`) holding `namespace` still has to load.
- */
-const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
-/**
- * Same well-known symbol as `namespace/runtime.ts`: `intl[RETAIN_NAMESPACE](namespace)` marks a namespace
- * a mounted `useTranslations` reads (`""`: unscoped), until the function it returns is called; a
- * locale switch loads those first.
- */
-const RETAIN_NAMESPACE = Symbol.for("typedintl.retain");
-/** Same well-known symbol as `core/intl.ts`: the key a namespace value reads under. */
-const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
-
-/** The key a namespace value reads under on `intl` (its id); `""` for no namespace. */
-function namespaceKeyOf(intl: object, namespace: unknown): string {
-  if (namespace === undefined || namespace === null) return "";
-  const keyOf: unknown = Reflect.get(intl, NAMESPACE_KEY);
-  return isFn(keyOf) ? String(Reflect.apply(keyOf, intl, [namespace])) : "";
-}
 
 const toDate = (value: Date | number | undefined): Date =>
   value instanceof Date ? value : new Date(value ?? Date.now());
@@ -739,34 +709,10 @@ function useBoundErrorClient(binding: ErrorBindingLike, suspense: boolean): unkn
   );
 }
 
-/**
- * Start loading the error namespaces' messages, keep them loaded while mounted and record them for
- * the page, as `useTranslations(namespace)` does for one namespace. The component renders again
- * when they arrive; with `suspense` the render waits for the first one still loading.
- */
+/** The error namespaces' messages, loaded for the page (see `useErrorNamespacesOf`). */
 function useErrorNamespaces(values: readonly Namespace[], suspense: boolean): void {
   const { intl, namespaceSet } = useIntlContext();
-  // Re-render when a namespace loads or the locale changes.
-  useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
-  const keys = values.map((value) => namespaceKeyOf(intl, value)).filter(Boolean);
-  const joined = keys.join("\n");
-  const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
-  useEffect(() => {
-    if (!isFn(retain)) return undefined;
-    // No namespace keys (none resolved): nothing to keep loaded.
-    const releases: unknown[] = joined === "" ? [] : joined.split("\n").map((key) => retain(key));
-    return () => {
-      for (const release of releases) if (isFn(release)) release();
-    };
-  }, [retain, joined]);
-  // Every namespace starts loading now.
-  const ensure: unknown = Reflect.get(intl, ENSURE_NAMESPACE);
-  const loading = isFn(ensure) ? keys.map((key): unknown => ensure(key)) : [];
-  useNamespaceWait(
-    suspense ? loading.find((value) => isThenable(value)) : undefined,
-    "useErrorClient({ suspense: true })",
-  );
-  for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
+  useErrorNamespacesOf(intl, namespaceSet, values, suspense);
 }
 
 /**

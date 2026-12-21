@@ -286,3 +286,16 @@ test.describe("hot module replacement", () => {
     });
   });
 });
+
+test("a component that only calls useErrorClient gets the registry and the error messages, server-rendered and hydrated", async ({
+  page,
+  request,
+}) => {
+  const html = await (await request.get("/de/checkout")).text();
+  expect(html).toContain("Du kannst höchstens 5 Artikel hinzufügen.");
+  expect(html).toContain("Warenkorb voll");
+  await page.goto("/en/checkout");
+  await hydrated(page);
+  await expect(page.getByTestId("cart-problem")).toContainText("You can add at most 5 items.");
+  await expect(page.getByTestId("cart-problem")).toContainText("Cart is full");
+});
