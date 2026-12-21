@@ -130,6 +130,16 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     expect((await expectAdvancedChunks("vite83")).length).toBeGreaterThan(0);
   }, 120_000);
 
+  // The bundlers print the app's path in the warning: a space in it changes nothing.
+  it.each(MAJORS)(
+    "%s: says nothing of typedintl's own imports for an app in a folder whose name has a space",
+    async (vite) => {
+      const { cycles } = await expectStartupWords(vite, undefined, true);
+      expect(cycles).toEqual([]);
+    },
+    120_000,
+  );
+
   // The app's own mistake stays visible: only the warning about typedintl's own imports is dropped.
   it.each(MAJORS)(
     "%s: keeps the bundler's warning when the app's entry imports another language's words statically",

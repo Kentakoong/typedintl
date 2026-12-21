@@ -889,11 +889,13 @@ function rolldownOutput(
 
 /**
  * The bundler's warning that a module is imported both ways: the module, what imports it
- * dynamically and what imports it statically, each as the bundler shows it (a path from the
- * working directory or the root).
+ * dynamically and what imports it statically, each as the bundler shows it. Rolldown shows a
+ * path from the working directory after the warning's code (`[INEFFECTIVE_DYNAMIC_IMPORT] `,
+ * coloured by Vite 8.3); Vite 6 and 7 show the whole id after `[plugin vite:reporter] \n(!) `.
+ * A path may hold spaces, so the module is all that follows those prefixes.
  */
 const INEFFECTIVE_IMPORT_RE =
-  /(?<module>\S+) is dynamically imported by (?<by>.+?) but also statically imported by (?<from>.+?), dynamic import will not move/su;
+  /^\s*(?:(?:\[[^\]\n]*\]|\(!\)|Warning:)\s*)*(?<module>.+?) is dynamically imported by (?<by>.+?) but also statically imported by (?<from>.+?), dynamic import will not move/u;
 // oxlint-disable-next-line no-control-regex -- The colours a logger wraps a warning's code in.
 const ANSI_RE = /\u001B\[[\d;]*m/gu;
 /** A definition or use module of a namespace, as a warning shows its id. */

@@ -359,6 +359,39 @@ describe("the bundler's warning that an import() moves nothing", () => {
     expect(ownImportWarning(`\n(!) ${text.replace(String.raw`\0`, "\0")}\n`, catalogOf)).toBe(true);
   });
 
+  // The text each Vite version gives a plugin's `onLog`, for an app in a folder named `my app`.
+  it.each([
+    [
+      "Vite 6 and 7 (Rollup, from Vite's reporter: whole ids)",
+      "[plugin vite:reporter] \n(!) /work/my app/src/locales/en/page0.ts?typedintl-words is dynamically imported by \0typedintl-def:/work/my app/src/locales/en/page0.ts but also statically imported by /work/my app/src/main.ts, dynamic import will not move module into another chunk.\n",
+    ],
+    [
+      "Vite 8.3 (Rolldown: a coloured code, paths from the working directory)",
+      String.raw`\u001B[33m[INEFFECTIVE_DYNAMIC_IMPORT] \u001B[0mmy app/src/locales/en/page0.ts?typedintl-words is dynamically imported by \0typedintl-def:/work/my app/src/locales/en/page0.ts but also statically imported by my app/src/main.ts, dynamic import will not move module into another chunk.`.replaceAll(
+        String.raw`\u001B`,
+        "\u001B",
+      ),
+    ],
+    [
+      "Vite 8.4 (Rolldown)",
+      String.raw`[INEFFECTIVE_DYNAMIC_IMPORT] my app/src/locales/en/page0.ts?typedintl-words is dynamically imported by \0typedintl-def:/work/my app/src/locales/en/page0.ts but also statically imported by my app/src/main.ts, dynamic import will not move module into another chunk.`,
+    ],
+  ])("is read in a path with a space, as written by %s", (_name, text) => {
+    const shown: string[] = [];
+    const inSpaced = (path: string): { main: boolean } | undefined => {
+      shown.push(path);
+      return /^(?:\/work\/)?my app\/src\/locales\/en\/page0\.ts(?:\?typedintl-words)?$/u.test(path)
+        ? { main: true }
+        : undefined;
+    };
+    expect(ownImportWarning(text, inSpaced)).toBe(true);
+    expect(shown[0]).toMatch(
+      /^(?:\/work\/)?my app\/src\/locales\/en\/page0\.ts\?typedintl-words$/u,
+    );
+    // The same text about another language's words is the app's to see.
+    expect(ownImportWarning(text.replace("en/page0.ts?", "de/page0.ts?"), inSpaced)).toBe(false);
+  });
+
   it("is dropped for words only typedintl's own modules import: a bundled definition, another catalog", () => {
     const module = "src/locales/de/base.ts";
     const from = `${shownDefinition("src/locales/de/bundled.ts")}, src/locales/de/page0.ts?typedintl-words`;
@@ -658,6 +691,11 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
     const holders = await expectOwnHelper("vite");
     expect(holders).toHaveLength(2);
     for (const file of holders) expect(file).toMatch(/^assets\/typedintl-(?:en|de)-/u);
+  }, 120_000);
+
+  it("says nothing of typedintl's own imports for an app in a folder whose name has a space", async () => {
+    const { cycles } = await expectStartupWords("vite", undefined, true);
+    expect(cycles).toEqual([]);
   }, 120_000);
 
   it("keeps the bundler's warning when the app's entry imports another language's words statically", async () => {

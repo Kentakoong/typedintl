@@ -424,9 +424,10 @@ export async function expectPreloadedApp(
 export async function expectStartupWords(
   vite: ViteName,
   output?: Record<string, unknown>,
+  spaced = false,
 ): Promise<{ cycles: string[]; run: AppBuild }> {
   const rolldown = (await loadVite(vite)).version.startsWith("8.");
-  const run = await buildApp(manyNamespaces({ routes: true }), {
+  const run = await buildApp(manyNamespaces({ routes: true, spaced }), {
     name: `startup-words-${vite}`,
     vite,
     minify: true,
