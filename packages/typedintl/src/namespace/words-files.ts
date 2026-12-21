@@ -104,32 +104,37 @@ export function wordsFiles(
     }
     return defineNamespace(id, loaders);
   };
-  define.group = (list: string): object => {
-    const [first = "", ...hashes] = list.split(",");
-    const prefix = first.slice(0, first.lastIndexOf("-") + 1);
-    const stems = first === "" ? [] : [first, ...hashes.map((hash) => prefix + hash)];
-    return makeGroup({
-      open: (locale) =>
-        Promise.all(stems.map((stem) => load(`${stem.replace("*", locale)}.json`))).then((found) =>
-          found.flatMap((words) => Object.keys(words)),
-        ),
-    });
-  };
+  define.load = load;
   return define;
 }
 
 /** What {@link wordsFiles} returns: defines a namespace from its words files. */
 export interface WordsFiles {
   (id: string, stem: string, locales?: readonly string[], rest?: Loaders): Namespace<never>;
-  /**
-   * The words files of namespaces that have one in every locale of the app, for code that loads
-   * them ahead without their definitions (the entry of a build, for its lazy pages).
-   *
-   * @param list - The files' stems, separated by commas: the first whole, the others by what
-   *   follows its last `-` (`"typedintl-*-3fa9c2d1,77b0c4e2"`).
-   * @returns What `preloadNamespaces` and a route's reads take in place of the namespaces.
-   */
-  group: (list: string) => object;
+  /** Reads a words file once: the words of each namespace it holds, by id. */
+  load: (file: string) => Promise<Record<string, unknown>>;
+}
+
+/**
+ * The words files of namespaces that have one in every locale of the app, for code that loads
+ * them ahead without their definitions (the entry of a large app's build, for its lazy pages).
+ * Written by the `typedintl()` plugin, not by hand; a build that names no files drops it.
+ *
+ * @param files - What {@link wordsFiles} returned.
+ * @param list - The files' stems, separated by commas: the first whole, the others by what
+ *   follows its last `-` (`"typedintl-*-3fa9c2d1,77b0c4e2"`).
+ * @returns What `preloadNamespaces` and a route's reads take in place of the namespaces.
+ */
+export function wordsGroup(files: Pick<WordsFiles, "load">, list: string): object {
+  const [first = "", ...hashes] = list.split(",");
+  const prefix = first.slice(0, first.lastIndexOf("-") + 1);
+  const stems = first === "" ? [] : [first, ...hashes.map((hash) => prefix + hash)];
+  return makeGroup({
+    open: (locale) =>
+      Promise.all(stems.map((stem) => files.load(`${stem.replace("*", locale)}.json`))).then(
+        (found) => found.flatMap((words) => Object.keys(words)),
+      ),
+  });
 }
 
 /** Reads a words file of the client build: its text, or the parsed JSON. */

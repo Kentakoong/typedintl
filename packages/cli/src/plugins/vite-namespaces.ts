@@ -295,7 +295,7 @@ const hashOf = (text: string, length: number): string =>
 
 /** What the words grouping reads of the index: its catalog modules, and the namespaces it plans. */
 export type GroupingIndex = Pick<NamespaceIndex, "catalogOf"> &
-  Partial<Pick<NamespaceIndex, "resolvedNamespaces">>;
+  Partial<Pick<NamespaceIndex, "resolvedNamespaces" | "namedFiles">>;
 
 /**
  * The shared chunks of the small groups of one module graph: a file-routed app has a group per
@@ -450,9 +450,9 @@ export function createWordsGrouping(
 export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
 
 /**
- * The fewest namespaces of a build for the descriptors its entry reaches to share a chunk, and
- * the runtime another. A small app keeps its descriptors and its runtime where the bundler puts
- * them, as it always has.
+ * The fewest descriptors an entry reaches for them to share a chunk (the fewest of the whole
+ * build, when its entry names words files). Fewer are a few requests the entry's own chunk holds
+ * as well, and a small app's entry keeps its descriptors (and its runtime) as it always has.
  */
 const MIN_DESCRIPTORS = 24;
 
@@ -475,17 +475,22 @@ const isDescriptorModule = (id: string): boolean =>
 /**
  * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), and of
  * the runtime they import (see {@link DESCRIPTOR_RUNTIME_CHUNK}), for one module graph of a
- * client build with at least {@link MIN_DESCRIPTORS} namespaces; `null` for any other module.
+ * client build, when the entry reaches at least {@link MIN_DESCRIPTORS}; `null` for any other
+ * module.
  */
 export function createDescriptorsGrouping(
-  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf" | "namedFiles">>,
   client = true,
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
   let enough: boolean | undefined;
   let runtime: ReadonlySet<string> | undefined;
   return (id, getModuleInfo) => {
     if (!client) return null;
-    enough ??= definedIn(index, getModuleInfo).length >= MIN_DESCRIPTORS;
+    // An entry that names words files reaches few definitions: the build's count stands in.
+    enough ??=
+      definedIn(index, getModuleInfo).filter(
+        (define) => index.namedFiles?.() === true || reachesEntry(define, getModuleInfo),
+      ).length >= MIN_DESCRIPTORS;
     if (!enough) return null;
     runtime ??= runtimeOf(index, getModuleInfo);
     if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {

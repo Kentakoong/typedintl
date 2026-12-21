@@ -14,9 +14,10 @@ import {
   filesMatching,
   filesWith,
   fixtureCopy,
+  padNamespaces,
+  takeFetched,
   fixtures,
   isRender,
-  takeFetched,
   type Render,
   runBuilt,
   groupOf,
@@ -89,10 +90,9 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
       expect(onlyFileWith(client, words)).toMatch(wordsFileRe("de"));
     }
     expect(onlyFileWith(client, "Your account")).toMatch(wordsFileRe("en"));
-    // The definition names its group's files once, for every locale: in the page's own chunk.
+    // The definition names its group's files once, for every locale.
     const group = groupOf(onlyFileWith(client, GERMAN.checkout));
-    const page = [...client.files].find(([name]) => name.startsWith("assets/checkout-"))?.[1];
-    expect(page).toContain(`(${JSON.stringify(ids.checkout)}, "typedintl-*-${group}")`);
+    expect(entry).toContain(`(${JSON.stringify(ids.checkout)}, "typedintl-*-${group}")`);
 
     const render = await renderer(client, "main.js", "renderPage");
     await expect(render("de", "checkout")).resolves.toBe(
@@ -104,17 +104,20 @@ describe.skipIf(!existsSync(coreDist))("typedintl() namespaces (vite.build)", ()
 
   it("hoists a route's namespaces beside its import(), so its words load with its chunk", () => {
     const entry = client.files.get("main.js") ?? "";
-    for (const route of ["checkout", "account"] as const) {
+    for (const route of ["checkout", "account"]) {
       const call = new RegExp(
-        String.raw`preloadNamespaces\(\[\w+\.group\("typedintl-\*-(\w+)"\)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
+        String.raw`preloadNamespaces\(\[(\w+)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
         "u",
       );
-      // What is preloaded is the words file of the route's namespace, by its name: the entry
-      // holds no definition of a namespace only a lazy page reads.
-      expect(call.exec(entry)?.[1]).toBe(groupOf(onlyFileWith(client, GERMAN[route])));
-      expect(entry).not.toContain(JSON.stringify(idOf(app, route)));
-      const page = [...client.files].find(([name]) => name.startsWith(`assets/${route}-`))?.[1];
-      expect(page).toContain(`(${JSON.stringify(idOf(app, route))}, "typedintl-*-`);
+      const handle = call.exec(entry)?.[1];
+      expect(handle).toBeDefined();
+      // The preloaded handle is the route's namespace definition.
+      expect(entry).toMatch(
+        new RegExp(
+          String.raw`${handle ?? "?"} = /\*[^*]*\*/ \w+\(${JSON.stringify(idOf(app, route))}, "typedintl-`,
+          "u",
+        ),
+      );
     }
     // Only the build hoists, and a build defines no hot updates.
     expect(filesWith(client, "hot.accept")).toEqual([]);
@@ -289,20 +292,8 @@ describe.skipIf(!existsSync(coreDist))(
         // namespace is not hoisted: it is not behind an `import()`).
         expect(Object.keys(pages).toSorted()).toEqual(["account", "checkout", "main"]);
         for (const calls of Object.values(pages)) {
-          for (const call of calls) {
-            expect(call).toMatch(/^\w+ <- \w+\.group\("typedintl-\*-[\da-f]{8}"\)$/u);
-          }
+          for (const call of calls) expect(call).toMatch(/^(\w+) <- \w*\1\w*$/u);
         }
-        // A page's words file is the same wherever it is preloaded, and not the other page's.
-        const groups = new Map<string, Set<string>>();
-        for (const call of Object.values(pages).flat()) {
-          const [page = "", group = ""] = call.split(" <- ");
-          groups.set(page, (groups.get(page) ?? new Set()).add(group));
-        }
-        expect([...groups.values()].map((found) => found.size)).toEqual([1, 1]);
-        const all = new Set<string>();
-        for (const found of groups.values()) for (const group of found) all.add(group);
-        expect(all.size).toBe(2);
         expect(pages["main"]).toHaveLength(2);
         expect(pages["account"]).toHaveLength(1);
         expect(pages["checkout"]).toHaveLength(1);
@@ -539,18 +530,20 @@ describe("the hoisted importer's shape", () => {
         },
       });
       const main = seen.get(normalizePath(path.join(root, "src/main.ts"))) ?? "";
-      // An app's client build names the words files of the namespaces (what stands for their
-      // names until the chunks render), and imports no definition.
-      expect(main.split("\n").slice(0, 2)).toEqual([
+      const define = (namespace: string): string =>
+        JSON.stringify(
+          `\0typedintl-def:${normalizePath(path.join(root, `src/locales/en/${namespace}.ts`))}`,
+        );
+      expect(main.split("\n").slice(0, 3)).toEqual([
         'import { preloadNamespaces as __typedintl_preload } from "@typedintl/core/namespace";',
-        String.raw`import __typedintl_files from "\u0000typedintl-words-files";`,
+        `import __typedintl_ns0 from ${define("checkout")};`,
+        `import __typedintl_ns1 from ${define("account")};`,
       ]);
-      expect(main).not.toContain("typedintl-def:");
-      expect(main).toMatch(
-        /checkout: \(\) => \(__typedintl_preload\(\[__typedintl_files\.group\("__typedintl_words_[\da-f]{12}__"\)\]\), import\("\.\/routes\/checkout"\)\),/u,
+      expect(main).toContain(
+        'checkout: () => (__typedintl_preload([__typedintl_ns0]), import("./routes/checkout")),',
       );
-      expect(main).toMatch(
-        /account: \(\) => \(__typedintl_preload\(\[__typedintl_files\.group\("__typedintl_words_[\da-f]{12}__"\)\]\), import\("\.\/routes\/account"\)\)/u,
+      expect(main).toContain(
+        'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
       );
     },
     TIMEOUT,
@@ -558,56 +551,6 @@ describe("the hoisted importer's shape", () => {
 });
 
 describe("loaderFunctions in a build", () => {
-  it(
-    "a browser reads a lazy page's words right after its import(), from the words file the entry names",
-    async () => {
-      const root = fixtureCopy("vite-ns-app");
-      const main = path.join(root, "src/main.ts");
-      writeFileSync(
-        main,
-        [
-          'import { i18n } from "./i18n";',
-          "const defer = <T>(load: () => Promise<T>): (() => Promise<T>) => load;",
-          'const checkout = defer(() => import("./routes/checkout"));',
-          'Reflect.set(globalThis, "openPage", async (locale: "en" | "de") => {',
-          "  await i18n.intl.setLocale(locale);",
-          "  // Read synchronously: the page's words loaded with its chunk.",
-          "  return (await checkout()).title();",
-          "});",
-          "",
-        ].join("\n"),
-      );
-      const page = path.join(root, "src/routes/checkout.ts");
-      writeFileSync(
-        page,
-        `${readFileSync(page, "utf8")}\nexport const title = (): string => i18n.intl.t.scope(checkout)("title");\n`,
-      );
-      const run = await buildApp(root, { name: "browser", plugin: { loaderFunctions: ["defer"] } });
-      expect(run.warnings).toEqual([]);
-      const entry = run.files.get("main.js") ?? "";
-      expect(entry).not.toContain(JSON.stringify(idOf(root, "checkout")));
-      const warn = vi.spyOn(console, "warn");
-      vi.stubGlobal("window", {});
-      try {
-        const open = await runBuilt(run, "main.js", "openPage");
-        if (!isRender(open)) throw new TypeError("no openPage");
-        takeFetched();
-        await expect(open("de")).resolves.toBe("Zur Kasse gehen");
-        // One request in the page's locale: the page's words file. (An instance an earlier test
-        // left alive reads the file of its own locale.)
-        const group = groupOf(filesWith(run, "Zur Kasse gehen")[0] ?? "?");
-        expect(takeFetched().filter((file) => file.startsWith("typedintl-de-"))).toEqual([
-          `typedintl-de-${group}.json`,
-        ]);
-        expect(warn).not.toHaveBeenCalled();
-      } finally {
-        vi.unstubAllGlobals();
-        warn.mockRestore();
-      }
-    },
-    TIMEOUT,
-  );
-
   it(
     "makes an import() in a listed loader call resolve with its words, and leaves the others",
     async () => {
@@ -650,11 +593,11 @@ describe("loaderFunctions in a build", () => {
       expect(main).toContain(
         'import { preloadNamespaces as __typedintl_preload, loadWithWords as __typedintl_loadWithWords } from "@typedintl/core/namespace";',
       );
-      expect(main).toMatch(
-        /checkout: defer\(\(\) => __typedintl_loadWithWords\(\(\) => \(__typedintl_preload\(\[__typedintl_files\.group\("\w+"\)\]\), import\("\.\/routes\/checkout"\)\)\)\),/u,
+      expect(main).toContain(
+        'checkout: defer(() => __typedintl_loadWithWords(() => (__typedintl_preload([__typedintl_ns0]), import("./routes/checkout")))),',
       );
-      expect(main).toMatch(
-        /account: \(\) => \(__typedintl_preload\(\[__typedintl_files\.group\("\w+"\)\]\), import\("\.\/routes\/account"\)\)/u,
+      expect(main).toContain(
+        'account: () => (__typedintl_preload([__typedintl_ns1]), import("./routes/account"))',
       );
     },
     TIMEOUT,
@@ -807,4 +750,84 @@ describe("typedintl() namespaces (dev server)", () => {
       rmSync(added, { force: true });
     }
   });
+});
+
+describe("a large app: the entry names words files", () => {
+  it(
+    "a large app's entry names the words file of each lazy page, whose namespace stays in its chunk",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const run = await buildApp(root, { name: "named" });
+      expect(run.warnings).toEqual([]);
+      const entry = run.files.get("main.js") ?? "";
+      for (const route of ["checkout", "account"] as const) {
+        const call = new RegExp(
+          String.raw`preloadNamespaces\(\[[\w$]+\("typedintl-\*-(\w+)"\)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
+          "u",
+        );
+        expect(call.exec(entry)?.[1]).toBe(groupOf(filesWith(run, GERMAN[route])[0] ?? "?"));
+        expect(entry).not.toContain(JSON.stringify(idOf(root, route)));
+        const page = [...run.files].find(([name]) => name.startsWith(`assets/${route}-`))?.[1];
+        expect(page).toContain(`(${JSON.stringify(idOf(root, route))}, "typedintl-*-`);
+      }
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a browser reads a lazy page's words right after its import(), from the words file the entry names",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const main = path.join(root, "src/main.ts");
+      writeFileSync(
+        main,
+        [
+          'import { i18n } from "./i18n";',
+          "const defer = <T>(load: () => Promise<T>): (() => Promise<T>) => load;",
+          'const checkout = defer(() => import("./routes/checkout"));',
+          'Reflect.set(globalThis, "openPage", async (locale: "en" | "de") => {',
+          "  await i18n.intl.setLocale(locale);",
+          "  // Read synchronously: the page's words loaded with its chunk.",
+          "  return (await checkout()).title();",
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const page = path.join(root, "src/routes/checkout.ts");
+      writeFileSync(
+        page,
+        `${readFileSync(page, "utf8")}\nexport const title = (): string => i18n.intl.t.scope(checkout)("title");\n`,
+      );
+      const run = await buildApp(root, { name: "browser", plugin: { loaderFunctions: ["defer"] } });
+      expect(run.warnings).toEqual([]);
+      const entry = run.files.get("main.js") ?? "";
+      expect(entry).not.toContain(JSON.stringify(idOf(root, "checkout")));
+      const warn = vi.spyOn(console, "warn");
+      vi.stubGlobal("window", {});
+      try {
+        const open = await runBuilt(run, "main.js", "openPage");
+        if (!isRender(open)) throw new TypeError("no openPage");
+        takeFetched();
+        await expect(open("de")).resolves.toBe("Zur Kasse gehen");
+        // One request in the page's locale: the page's words file. (An instance an earlier test
+        // left alive reads the file of its own locale.)
+        const group = groupOf(filesWith(run, "Zur Kasse gehen")[0] ?? "?");
+        expect(takeFetched().filter((file) => file.startsWith("typedintl-de-"))).toEqual([
+          `typedintl-de-${group}.json`,
+        ]);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        warn.mockRestore();
+      }
+    },
+    TIMEOUT,
+  );
 });

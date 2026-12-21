@@ -146,6 +146,9 @@ export interface Indexed {
 
 type Project = Pick<BuildSetup, "root" | "workspaceRoot" | "config">;
 
+/** The fewest listed namespaces for a client build to name words files (see `namesFiles`). */
+export const MIN_NAMED = 100;
+
 const defaultLocaleOf = (project: Pick<BuildSetup, "config">): string | undefined =>
   project.config.defaultLocale ?? project.config.locales?.[0];
 
@@ -161,6 +164,21 @@ export class NamespaceIndex {
 
   reset(): void {
     this.listing = undefined;
+  }
+
+  /**
+   * Whether a client build names the words files of its lazy pages in place of their namespaces
+   * (see `WordFilesPlugin.listed`): the projects list at least {@link MIN_NAMED} namespaces. A
+   * smaller app's entry holds its few definitions for less than the names and the code that
+   * reads them, and a namespace its pages share stays in the entry, not in a chunk of its own.
+   */
+  async namesFiles(): Promise<boolean> {
+    return (await this.load()).byId.size >= MIN_NAMED;
+  }
+
+  /** {@link namesFiles} of the last listing (`false` before the first). */
+  namedFiles(): boolean {
+    return (this.indexed?.byId.size ?? 0) >= MIN_NAMED;
   }
 
   load(): Promise<Indexed> {

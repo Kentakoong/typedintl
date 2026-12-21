@@ -81,12 +81,8 @@ export async function expectRoutedBuild(vite: ViteName): Promise<{ files: number
     expect(descriptors).toHaveLength(1);
     expect(startup.files).toContain(descriptors[0]);
     // Descriptors only: each of its modules is the namespace's id and the stem of its words.
-    // Those the entry's own code reads: a lazy page's stay in the page's chunk, and the entry
-    // names their words files.
     const chunk = run.files.get(descriptors[0] ?? "") ?? "";
-    const held = chunk.match(new RegExp(DESCRIPTOR_RE, "gu"))?.length ?? 0;
-    expect(held).toBeGreaterThanOrEqual(1);
-    expect(held).toBeLessThan(ROUTED_PAGES.length);
+    expect(chunk.match(new RegExp(DESCRIPTOR_RE, "gu"))?.length ?? 0).toBeGreaterThanOrEqual(2);
   } else {
     expect(descriptors).toEqual([]);
   }

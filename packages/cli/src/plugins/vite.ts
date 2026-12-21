@@ -445,6 +445,7 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
   const wordFiles = wordFilesPlugin({
     options,
     ready: namespaceHost.ready,
+    namesFiles: () => index.namesFiles(),
     registers: async (environment) => precompilesIn(state, await ready(state), environment),
     entryPointsOf,
   });

@@ -676,9 +676,9 @@ const BUDGETS: readonly SizeBudget[] = [
     forbidCode: SERVER_CODE,
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["wordsFiles"],
-    // +~140 B: `group`, the files of the namespaces a lazy page reads, which the entry holds in
-    // place of their definitions. Measured 1065 B, no margin.
-    maxGzipBytes: 1065,
+    // +2 B: `load`, which `wordsGroup` reads the files through (an export of its own, ~130 B,
+    // only in a build that names words files). Measured 937 B, no margin.
+    maxGzipBytes: 937,
   },
   {
     // What a browser bundle gets for an isomorphic `head` that renders the hints: a stub.

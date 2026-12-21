@@ -8,6 +8,7 @@ import {
   namespaces,
   preloadNamespaces,
   wordsFiles,
+  wordsGroup,
 } from "../../src/namespace/index.js";
 import { flush, inBrowser } from "../helpers/namespaces.js";
 
@@ -68,15 +69,15 @@ describe("a words-files group", () => {
   it("reads each of its files once, in the page's locale, without a definition", async () => {
     const { define, i18n, reads } = browserApp("g1");
     await i18n.intl.setLocale("th");
-    preloadNamespaces([define.group("typedintl-*-aa,bb")]);
-    preloadNamespaces([define.group("typedintl-*-aa")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa,bb")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
     await flush();
     expect(reads.toSorted()).toEqual(["typedintl-th-aa.json", "typedintl-th-bb.json"]);
   });
 
   it("waits for the page's locale, so a visitor of another locale reads no default file", async () => {
     const { define, i18n, reads } = browserApp("g2");
-    preloadNamespaces([define.group("typedintl-*-aa")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
     await flush();
     expect(reads).toEqual([]);
     await i18n.intl.setLocale("th");
@@ -87,7 +88,7 @@ describe("a words-files group", () => {
   it("loads a namespace as soon as its page defines it, with no second read", async () => {
     const { define, i18n, reads } = browserApp("g3");
     await i18n.intl.setLocale("th");
-    preloadNamespaces([define.group("typedintl-*-aa")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
     await flush();
     // The page's chunk evaluates: its definition.
     const chart = define("g3:chart", "typedintl-*-aa");
@@ -100,11 +101,11 @@ describe("a words-files group", () => {
     const { define, i18n, reads } = browserApp("g4");
     await i18n.intl.setLocale("th");
     const chart = define("g4:chart", "typedintl-*-aa");
-    preloadNamespaces([define.group("typedintl-*-aa")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
     await flush();
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
     const load = vi.spyOn(i18n.intl, "loadNamespace");
-    preloadNamespaces([define.group("typedintl-*-aa")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
     await flush();
     expect(load).not.toHaveBeenCalled();
     expect(reads).toEqual(["typedintl-th-aa.json"]);
@@ -114,7 +115,7 @@ describe("a words-files group", () => {
     const { define, i18n, reads } = browserApp("g5");
     vi.unstubAllGlobals();
     await i18n.intl.setLocale("th");
-    preloadNamespaces([define.group("typedintl-*-aa")]);
+    preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
     await flush();
     expect(reads).toEqual([]);
   });
@@ -122,7 +123,7 @@ describe("a words-files group", () => {
   it("an empty list names no file", async () => {
     const { define, i18n, reads } = browserApp("g6");
     await i18n.intl.setLocale("th");
-    preloadNamespaces([define.group("")]);
+    preloadNamespaces([wordsGroup(define, "")]);
     await flush();
     expect(reads).toEqual([]);
   });
@@ -135,7 +136,7 @@ describe("a words-files group", () => {
     let chart: ReturnType<typeof define> | undefined;
     // What the plugin makes of `import("./chart")`: the files beside it, the definition in it.
     const module = loadWithWords(() => {
-      preloadNamespaces([define.group("typedintl-*-aa")]);
+      preloadNamespaces([wordsGroup(define, "typedintl-*-aa")]);
       return Promise.resolve().then(() => {
         chart = define("g7:chart", "typedintl-*-aa");
         return { draw: "chart" };
@@ -158,7 +159,7 @@ describe("a words-files group", () => {
     const { define, i18n } = browserApp("g8");
     await i18n.intl.setLocale("th");
     const module = loadWithWords(() => {
-      preloadNamespaces([define.group("typedintl-*-zz")]);
+      preloadNamespaces([wordsGroup(define, "typedintl-*-zz")]);
       return Promise.resolve({ draw: "chart" });
     });
     await expect(module).rejects.toThrow("no typedintl-th-zz.json");
@@ -170,7 +171,7 @@ describe("a words-files group", () => {
     const route = routeReads<FakeRoute>(
       { id: "/$locale/table", options: { loader: () => "rows" } },
       { loader: [] },
-      [define.group("typedintl-*-bb")],
+      [wordsGroup(define, "typedintl-*-bb")],
     );
     const context = { matches: [{ routeId: route.id, params: { locale: "th" } }] };
     await route.options.beforeLoad?.(context);

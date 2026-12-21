@@ -211,7 +211,7 @@ function fileOf(members: readonly Member[], locale: string): string | undefined 
 /** The loader module of a client build: the browser fetches a file beside the chunks. */
 function clientLoaderCode(locales: readonly string[], registers: boolean): string {
   return [
-    `import { wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `import { wordsFiles, wordsGroup } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(registers
       ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`]
@@ -219,7 +219,10 @@ function clientLoaderCode(locales: readonly string[], registers: boolean): strin
     "const read = (file) =>",
     `  fetch(new URL(${JSON.stringify(DIR_TOKEN)} + file, import.meta.url)).then((response) =>`,
     '    response.ok ? response.json() : Promise.reject(new Error("[typedintl] " + file + ": " + response.status)));',
-    `export default /*#__PURE__*/ wordsFiles(read, ${JSON.stringify(locales)}, trustedCatalog${registers ? ", registerCompiled" : ""});`,
+    `const files = /*#__PURE__*/ wordsFiles(read, ${JSON.stringify(locales)}, trustedCatalog${registers ? ", registerCompiled" : ""});`,
+    "export default files;",
+    // Only the entry of a build that names words files imports it: any other build drops it.
+    "export const group = (list) => wordsGroup(files, list);",
   ].join("\n");
 }
 
@@ -542,6 +545,8 @@ export function renderTokens(
 /** What the words files read of the main plugin. */
 export interface WordFilesHost extends ServerWordsHost {
   readonly ready: () => Promise<BuildSetup>;
+  /** Whether a client build names words files (see `NamespaceIndex.namesFiles`). */
+  readonly namesFiles: () => Promise<boolean>;
   /** Whether an environment's words register compiled messages. */
   readonly registers: (environment: Pick<Environment, "config">) => Promise<boolean>;
   /** The entry points whose code uses a definition (see `entryPointsOf` in vite-namespaces.ts). */
@@ -678,10 +683,13 @@ function resolveLoader(
 /** {@link WordFilesPlugin.listed}, of the words files `files`. */
 async function listedIn(
   files: WordFiles,
+  host: Pick<WordFilesHost, "namesFiles">,
   context: LoadContext & { readonly environment: Environment },
   defines: readonly string[],
 ): ReturnType<WordFilesPlugin["listed"]> {
-  if (!isClientApp(context.environment)) return { token: undefined, others: defines };
+  if (!isClientApp(context.environment) || !(await host.namesFiles())) {
+    return { token: undefined, others: defines };
+  }
   // A definition says where its words are once it loaded.
   await Promise.all(defines.map((id) => context.load({ id })));
   return files.list(defines);
@@ -704,7 +712,7 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
       files.forget(define);
     },
 
-    listed: (context, defines) => listedIn(files, context, defines),
+    listed: (context, defines) => listedIn(files, host, context, defines),
 
     async definition(context, define, namespace, loaded) {
       const { environment } = context;

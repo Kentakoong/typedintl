@@ -52,12 +52,16 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * the param check. Measured locally 12519 on Vite 8, 13143 on Vite 6, 12874 on Vite 7.
  * 0.6.0, +~40 B: `t()` keeps up to twice as many keys per scope (a second generation). Measured
  * locally 12559 on Vite 8, 13179 on Vite 6, 12918 on Vite 7.
+ * +~220 B: the runtime loads namespaces named by their words files (what a large app's entry
+ * holds of its lazy pages, in place of their definitions). This app is below that size and names
+ * none: it pays for the code, not the names. Measured locally 12798 on Vite 8, 13413 on Vite 6,
+ * 13131 on Vite 7 (12580, 13192 and 12915 before).
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 12_590,
-  vite6: 13_215,
-  vite7: 12_950,
-  vite83: 12_590,
+  vite: 12_830,
+  vite6: 13_445,
+  vite7: 13_165,
+  vite83: 12_830,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;

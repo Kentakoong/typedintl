@@ -839,7 +839,7 @@ function createEdits(code: string, importsAt: number) {
     const items = files.map((file) => nameOf(file));
     if (token !== undefined) {
       grouped = true;
-      items.push(`__typedintl_files.group(${JSON.stringify(token)})`);
+      items.push(`__typedintl_group(${JSON.stringify(token)})`);
     }
     return `[${items.join(", ")}]`;
   };
@@ -861,7 +861,9 @@ function createEdits(code: string, importsAt: number) {
         : [`import { ${internal.join(", ")} } from ${JSON.stringify(INTERNAL_SPECIFIER)};\n`]),
     ];
     if (grouped)
-      imports.push(`import __typedintl_files from ${JSON.stringify(FILES_LOADER_ID)};\n`);
+      imports.push(
+        `import { group as __typedintl_group } from ${JSON.stringify(FILES_LOADER_ID)};\n`,
+      );
     const added = `${lines.join("")}${imports.join("")}`;
     if (importsAt === 0) output.prepend(added);
     else output.appendLeft(importsAt, `\n${added}`);

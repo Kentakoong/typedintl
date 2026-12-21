@@ -29,6 +29,7 @@ export {
   type WordsAssets,
   type WordsFiles,
   wordsFiles,
+  wordsGroup,
   wordsFromAssets,
   wordsFromDirectory,
   type WordsReader,

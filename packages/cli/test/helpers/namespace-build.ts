@@ -74,6 +74,20 @@ export function fixtureCopy(name: string): string {
 }
 
 /**
+ * Makes a fixture a large app: 100 more namespaces (`src/locales/en/pad<n>.ts`) that nothing
+ * imports. A client build of an app that lists that many names the words files of its lazy pages
+ * in its entry, in place of their namespaces.
+ */
+export function padNamespaces(root: string): void {
+  for (let at = 0; at < 100; at++) {
+    writeFileSync(
+      path.join(root, `src/locales/en/pad${at}.ts`),
+      'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ pad: "Pad" });\n',
+    );
+  }
+}
+
+/**
  * Links a workspace package into an app's `node_modules`, as a package manager links a workspace
  * dependency (a junction on Windows: no privilege needed).
  */
