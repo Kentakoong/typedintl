@@ -11,9 +11,10 @@ const (
 	ContractVersion = "1.0.0"
 	// TypeBase prefixes every problem type: type = TypeBase + code.
 	TypeBase = "https://errors.example.com/"
+	// ContractHeader is the Typedintl-Contract response header value (name@version), or
+	// empty when that is not a valid header value.
+	ContractHeader = "shop-api@1.0.0"
 )
-
-const contractHeader = "shop-api@1.0.0"
 
 // Code is an error code of the contract.
 type Code string
@@ -84,11 +85,12 @@ const (
 // MarshalJSON refuses a value that is not one of LengthUnit's.
 func (v LengthUnit) MarshalJSON() ([]byte, error) {
 	switch v {
-	case LengthUnitCharacters, LengthUnitItems:
-		return encodeEnum("length_unit", string(v), true)
-	default:
-		return encodeEnum("length_unit", string(v), false)
+	case LengthUnitCharacters:
+		return []byte(`"characters"`), nil
+	case LengthUnitItems:
+		return []byte(`"items"`), nil
 	}
+	return nil, enumError("length_unit", string(v))
 }
 
 // AuthEmailTakenParams are the params of auth.email_taken.
@@ -350,25 +352,29 @@ func FieldValidationType(field string, p ValidationTypeParams) FieldError {
 	return FieldError{Field: field, Code: CodeValidationType, Params: p}
 }
 
-// Registry is the metadata of every code of the contract.
+// Registry is the metadata of every code of the contract. It is read-only: it is read from
+// every goroutine (the runtime's too), so do not modify it or the slices and maps in it.
 var Registry = map[Code]Meta{
 	CodeAuthEmailTaken: {
 		Origin:  "server",
 		Status:  409,
 		Surface: "field",
 		Title:   "Email already registered",
+		Params:  []ParamSpec{{Name: "email", Type: "string"}},
 	},
 	CodeCreditsInsufficient: {
 		Origin:  "server",
 		Status:  402,
 		Surface: "toast",
 		Title:   "Not enough credits",
+		Params:  []ParamSpec{{Name: "balance", Type: "integer"}, {Name: "required", Type: "integer"}},
 	},
 	CodeCreditsNotFound: {
 		Origin:  "server",
 		Status:  404,
 		Surface: "toast",
 		Title:   "Credit account not found",
+		Params:  []ParamSpec{{Name: "id", Type: "string"}},
 	},
 	CodeInternalUnexpected: {
 		Origin:  "server",
@@ -398,6 +404,7 @@ var Registry = map[Code]Meta{
 		Status:  413,
 		Surface: "toast",
 		Title:   "Request body too large",
+		Params:  []ParamSpec{{Name: "limit", Type: "bytes", Optional: true}},
 	},
 	CodeRequestMalformed: {
 		Origin:  "server",
@@ -428,66 +435,77 @@ var Registry = map[Code]Meta{
 		Status:  422,
 		Surface: "field",
 		Title:   "Invalid format",
+		Params:  []ParamSpec{{Name: "format", Type: "string"}},
 	},
 	CodeValidationGreaterThan: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Value too small",
+		Params:  []ParamSpec{{Name: "min", Type: "number"}},
 	},
 	CodeValidationLength: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Wrong length",
+		Params:  []ParamSpec{{Name: "length", Type: "integer"}, {Name: "unit", Type: "enum", Enum: "length_unit", Optional: true}},
 	},
 	CodeValidationLessThan: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Value too large",
+		Params:  []ParamSpec{{Name: "max", Type: "number"}},
 	},
 	CodeValidationMax: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Value too large",
+		Params:  []ParamSpec{{Name: "max", Type: "number"}},
 	},
 	CodeValidationMaxDate: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Date too late",
+		Params:  []ParamSpec{{Name: "max", Type: "datetime"}},
 	},
 	CodeValidationMaxLength: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Too long",
+		Params:  []ParamSpec{{Name: "max", Type: "integer"}, {Name: "unit", Type: "enum", Enum: "length_unit", Optional: true}},
 	},
 	CodeValidationMin: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Value too small",
+		Params:  []ParamSpec{{Name: "min", Type: "number"}},
 	},
 	CodeValidationMinDate: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Date too early",
+		Params:  []ParamSpec{{Name: "min", Type: "datetime"}},
 	},
 	CodeValidationMinLength: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Too short",
+		Params:  []ParamSpec{{Name: "min", Type: "integer"}, {Name: "unit", Type: "enum", Enum: "length_unit", Optional: true}},
 	},
 	CodeValidationOneOf: {
 		Origin:  "both",
 		Status:  422,
 		Surface: "field",
 		Title:   "Value not allowed",
+		Params:  []ParamSpec{{Name: "values", Type: "list", Of: &ParamSpec{Type: "string"}}},
 	},
 	CodeValidationRequired: {
 		Origin:  "both",
@@ -500,5 +518,13 @@ var Registry = map[Code]Meta{
 		Status:  422,
 		Surface: "field",
 		Title:   "Wrong type",
+		Params:  []ParamSpec{{Name: "expected", Type: "string"}},
 	},
+}
+
+// Enums are the values of every enum of the contract (what ParamSpec.Enum names), by
+// registry name, in the contract's order. They are read-only: do not modify the map or its
+// slices.
+var Enums = map[string][]string{
+	"length_unit": {"characters", "items"},
 }

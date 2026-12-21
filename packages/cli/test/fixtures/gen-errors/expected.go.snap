@@ -4,6 +4,8 @@
 
 package apierrors
 
+import "encoding/json"
+
 const (
 	// ContractName is the contract id.
 	ContractName = "codegen-api"
@@ -11,9 +13,10 @@ const (
 	ContractVersion = "2.1.0"
 	// TypeBase prefixes every problem type: type = TypeBase + code.
 	TypeBase = "https://errors.example.com/"
+	// ContractHeader is the Typedintl-Contract response header value (name@version), or
+	// empty when that is not a valid header value.
+	ContractHeader = "codegen-api@2.1.0"
 )
-
-const contractHeader = "codegen-api@2.1.0"
 
 // Code is an error code of the contract.
 type Code string
@@ -68,11 +71,12 @@ const (
 // MarshalJSON refuses a value that is not one of LengthUnit's.
 func (v LengthUnit) MarshalJSON() ([]byte, error) {
 	switch v {
-	case LengthUnitCharacters, LengthUnitItems:
-		return encodeEnum("length_unit", string(v), true)
-	default:
-		return encodeEnum("length_unit", string(v), false)
+	case LengthUnitCharacters:
+		return []byte(`"characters"`), nil
+	case LengthUnitItems:
+		return []byte(`"items"`), nil
 	}
+	return nil, enumError("length_unit", string(v))
 }
 
 // PlanTier is the plan_tier enum.
@@ -88,11 +92,14 @@ const (
 // MarshalJSON refuses a value that is not one of PlanTier's.
 func (v PlanTier) MarshalJSON() ([]byte, error) {
 	switch v {
-	case PlanTierEnterprise, PlanTierFree, PlanTierPro:
-		return encodeEnum("plan_tier", string(v), true)
-	default:
-		return encodeEnum("plan_tier", string(v), false)
+	case PlanTierEnterprise:
+		return []byte(`"enterprise"`), nil
+	case PlanTierFree:
+		return []byte(`"free"`), nil
+	case PlanTierPro:
+		return []byte(`"pro"`), nil
 	}
+	return nil, enumError("plan_tier", string(v))
 }
 
 // AuthEmailTakenParams are the params of auth.email_taken.
@@ -219,13 +226,16 @@ func FieldValidationMinLength(field string, p ValidationMinLengthParams) FieldEr
 	return FieldError{Field: field, Code: CodeValidationMinLength, Params: p}
 }
 
-// Registry is the metadata of every code of the contract.
+// Registry is the metadata of every code of the contract. It is read-only: it is read from
+// every goroutine (the runtime's too), so do not modify it or the slices and maps in it.
 var Registry = map[Code]Meta{
 	CodeAuthEmailTaken: {
-		Origin:  "server",
-		Status:  409,
-		Surface: "field",
-		Title:   "Email already registered",
+		Origin:     "server",
+		Status:     409,
+		Surface:    "field",
+		Title:      "Email already registered",
+		Params:     []ParamSpec{{Name: "email", Type: "string"}},
+		Extensions: map[string]json.RawMessage{"x-acme": []byte("{\"aliases\":[\"EMAIL_TAKEN\",\"<dup>\"],\"legacyCode\":1001,\"public\":false,\"replaced\":null,\"weight\":0.5}")},
 	},
 	CodeAuthSessionLost: {
 		Origin:  "client",
@@ -238,6 +248,7 @@ var Registry = map[Code]Meta{
 		Surface:   "toast",
 		Title:     "Price changed",
 		Retryable: true,
+		Params:    []ParamSpec{{Name: "currency", Type: "currency"}, {Name: "tier", Type: "enum", Enum: "plan_tier"}, {Name: "total", Type: "money"}, {Name: "changedAt", Type: "datetime", Optional: true}, {Name: "renewsOn", Type: "date", Optional: true}},
 	},
 	CodeBillingProviderDown: {
 		Origin:      "server",
@@ -254,6 +265,7 @@ var Registry = map[Code]Meta{
 		Title:       "Quota exceeded",
 		Retryable:   true,
 		SafeDetails: true,
+		Params:      []ParamSpec{{Name: "limit", Type: "integer"}, {Name: "overLimit", Type: "boolean"}, {Name: "retryIn", Type: "duration_seconds"}, {Name: "used", Type: "number"}},
 	},
 	CodeInternalUnexpected: {
 		Origin:  "server",
@@ -288,12 +300,14 @@ var Registry = map[Code]Meta{
 		Origin:  "server",
 		Status:  409,
 		Surface: "toast",
+		Params:  []ParamSpec{{Name: "from", Type: "string"}, {Name: "userId", Type: "string"}},
 	},
 	CodeOrdersUnavailable: {
 		Origin:  "server",
 		Status:  409,
 		Surface: "toast",
 		Title:   "Items unavailable",
+		Params:  []ParamSpec{{Name: "items", Type: "list", Of: &ParamSpec{Type: "object", Fields: []ParamSpec{{Name: "quantity", Type: "integer"}, {Name: "sku", Type: "string"}, {Name: "kind", Type: "enum", Enum: "plan_tier", Optional: true}, {Name: "price", Type: "money", Optional: true}, {Name: "until", Type: "datetime", Optional: true}}}}, {Name: "tiers", Type: "list", Of: &ParamSpec{Type: "enum", Enum: "plan_tier"}}, {Name: "tags", Type: "list", Optional: true, Of: &ParamSpec{Type: "string"}}},
 	},
 	CodeResponseInvalid: {
 		Origin:    "client",
@@ -306,6 +320,7 @@ var Registry = map[Code]Meta{
 		Status:  413,
 		Surface: "toast",
 		Title:   "Upload too large",
+		Params:  []ParamSpec{{Name: "size", Type: "bytes"}, {Name: "max", Type: "bytes", Optional: true}},
 	},
 	CodeValidationFailed: {
 		Origin:  "both",
@@ -318,5 +333,14 @@ var Registry = map[Code]Meta{
 		Status:  422,
 		Surface: "field",
 		Title:   "Too short",
+		Params:  []ParamSpec{{Name: "min", Type: "integer"}, {Name: "unit", Type: "enum", Enum: "length_unit", Optional: true}},
 	},
+}
+
+// Enums are the values of every enum of the contract (what ParamSpec.Enum names), by
+// registry name, in the contract's order. They are read-only: do not modify the map or its
+// slices.
+var Enums = map[string][]string{
+	"length_unit": {"characters", "items"},
+	"plan_tier":   {"enterprise", "free", "pro"},
 }

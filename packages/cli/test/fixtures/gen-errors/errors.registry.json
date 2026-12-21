@@ -12,6 +12,7 @@
   "codes": {
     "auth.email_taken": {
       "status": 409,
+      "x-acme": { "legacyCode": 4020 },
       "surface": "field",
       "params": { "email": { "type": "string", "description": "The address" } },
       "since": "1.0.0",

@@ -112,19 +112,18 @@ describe("the code-list conversion keeps the source as it is", () => {
     expect(canonical.codes).toBe(1);
   });
 
-  it("warns once about unknown code fields it carries into extensions", () => {
+  it("warns once about unknown code fields it carries into each code's x-code-list", () => {
     const { registry, warnings } = importRegistry(codeList(), {
       from: "code-list-v3",
       version: "1.0.0",
     });
     expect(warnings).toEqual([
-      'kept unknown code fields in extensions["x-code-list"].fields: sessionEffect (2 codes)',
+      'kept unknown code fields in each code\'s "x-code-list": sessionEffect (2 codes)',
     ]);
-    const extension = obj(obj(registry["extensions"])["x-code-list"]);
-    expect(extension["fields"]).toEqual({
-      "team.denied": { sessionEffect: "refused" },
-      "team.expired": { sessionEffect: "none" },
-    });
+    const codes = obj(registry["codes"]);
+    expect(obj(codes["team.denied"])["x-code-list"]).toEqual({ sessionEffect: "refused" });
+    expect(obj(codes["team.expired"])["x-code-list"]).toEqual({ sessionEffect: "none" });
+    expect(obj(obj(registry["extensions"])["x-code-list"])["fields"]).toBeUndefined();
   });
 
   it("explains what a registry file looks like when the JSON is not one", async () => {
@@ -150,7 +149,7 @@ describe("contract pull: hashes of the source and of the vendored file", () => {
     });
     // One warning for the unknown field, none for the version (it is derived).
     expect(run.stderr).toEqual([
-      expect.stringContaining('kept unknown code fields in extensions["x-code-list"].fields'),
+      expect.stringContaining('kept unknown code fields in each code\'s "x-code-list"'),
     ]);
   });
 
@@ -255,8 +254,7 @@ describe("contract check: the whole vendored file is pinned", () => {
         obj(extension["legacyNumericCodes"])["team.denied"] = [3999];
       },
       (registry: Json) => {
-        const extension = obj(obj(registry["extensions"])["x-code-list"]);
-        obj(obj(extension["fields"])["team.denied"])["sessionEffect"] = "logout";
+        obj(obj(obj(registry["codes"])["team.denied"])["x-code-list"])["sessionEffect"] = "logout";
       },
     ]) {
       // oxlint-disable-next-line no-await-in-loop -- One project per edit.
@@ -331,7 +329,7 @@ describe("contract check: the whole vendored file is pinned", () => {
       "extensions.x-code-list.legacyNumericCodes.team.denied: changed from [3000] to [3002]",
     );
     expect(output).toContain(
-      'extensions.x-code-list.fields.team.denied.sessionEffect: changed from "refused" to "logout"',
+      'codes.team.denied.x-code-list.sessionEffect: changed from "refused" to "logout"',
     );
   });
 });
@@ -469,6 +467,46 @@ describe("contract versions of code lists without contractVersion", () => {
     expect(await pull()).toBe("1.1.1");
     await sources.writeFile(UPSTREAM, text(codeList()));
     expect(await pull()).toBe("2.0.0");
+  });
+
+  it("keeps the version when only vendor fields change, as the upgrade re-pull does", async () => {
+    const sources = createMemorySourceProvider({ [UPSTREAM]: text(codeList()) });
+    const pull = async () => (await pullContract(sources, { from: UPSTREAM })).lock?.version;
+    expect(await pull()).toBe("1.0.0");
+    // The layout an older pull vendored: the leftover fields under extensions, by code.
+    const vendored = obj(JSON.parse(await sources.readFile("errors.registry.json")));
+    const fields: Record<string, unknown> = {};
+    for (const [code, value] of Object.entries(obj(vendored["codes"]))) {
+      const def = obj(value);
+      fields[code] = def["x-code-list"];
+      delete def["x-code-list"];
+    }
+    const extensions = obj(vendored["extensions"]);
+    extensions["x-code-list"] = { ...obj(extensions["x-code-list"]), fields };
+    await sources.writeFile("errors.registry.json", `${JSON.stringify(vendored, null, 2)}\n`);
+    expect(await pull()).toBe("1.0.0");
+    // An upstream change to a field typedintl keeps as vendor data: no bump either.
+    await sources.writeFile(
+      UPSTREAM,
+      text(
+        codeList((list) => {
+          const [denied] = list;
+          if (denied !== undefined) denied["sessionEffect"] = "ended";
+        }),
+      ),
+    );
+    expect(await pull()).toBe("1.0.0");
+    // A title is on the wire: a patch.
+    await sources.writeFile(
+      UPSTREAM,
+      text(
+        codeList((list) => {
+          const [denied] = list;
+          if (denied !== undefined) denied["title"] = "Refused";
+        }),
+      ),
+    );
+    expect(await pull()).toBe("1.0.1");
   });
 
   it("keeps a derived version out of sha256 and falls back to the lock's version", async () => {
@@ -656,11 +694,6 @@ describe("contract diff: extensions field by field", () => {
     expect(diffRegistries(before, after).changes).toEqual([
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.expired.sessionEffect",
-        message: 'removed (was "none")',
-      },
-      {
-        class: "patch",
         path: "extensions.x-code-list.legacyNumericCodes.team.denied",
         message: "changed from [3000] to [3000,3005]",
       },
@@ -668,6 +701,11 @@ describe("contract diff: extensions field by field", () => {
         class: "patch",
         path: "extensions.x-code-list.origin.team.expired",
         message: 'added "auth"',
+      },
+      {
+        class: "patch",
+        path: "codes.team.expired.x-code-list.sessionEffect",
+        message: 'removed (was "none")',
       },
     ]);
   });
@@ -684,12 +722,12 @@ describe("contract diff: added and removed maps", () => {
     expect(diffRegistries(plain, withEffects).changes).toEqual([
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.denied.sessionEffect",
+        path: "codes.team.denied.x-code-list.sessionEffect",
         message: 'added "refused"',
       },
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.expired.sessionEffect",
+        path: "codes.team.expired.x-code-list.sessionEffect",
         message: 'added "none"',
       },
     ]);

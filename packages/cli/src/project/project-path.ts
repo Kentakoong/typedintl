@@ -188,6 +188,29 @@ async function checkWrite(
 }
 
 /**
+ * Delete a project file, on stricter terms than {@link writeProjectFile} writes one: never through
+ * a symlink (the file's or a directory's on the way), never outside the boundary, whatever
+ * `allowOutsideRoot` lets writes do. A missing file is not an error.
+ *
+ * @param root - Project root.
+ * @param file - Path relative to the root.
+ * @throws When the path is refused.
+ */
+export async function deleteProjectFile(root: string, file: string): Promise<void> {
+  const target = await checkWrite(root, file, {});
+  let dir = path.resolve(root);
+  for (const part of path.relative(dir, target).split(path.sep).slice(0, -1)) {
+    dir = path.join(dir, part);
+    // oxlint-disable-next-line no-await-in-loop -- Each directory on the way, in order.
+    const info = await lstat(dir).catch(() => undefined);
+    if (info?.isSymbolicLink() === true) {
+      throw new Error(`Refusing to delete "${file}": ${part} on the way is a symlink.`);
+    }
+  }
+  await rm(target, { force: true });
+}
+
+/**
  * Check, without writing, that {@link writeProjectFile} would accept `file` (so a command can
  * refuse before writing any of its outputs). In-memory providers accept every path.
  *

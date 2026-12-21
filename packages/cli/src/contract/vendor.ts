@@ -1,10 +1,21 @@
 import { toRegistryJson, validateRegistry, type RegistryIssue } from "@typedintl/core/errors";
 import { isObj } from "@typedintl/shared";
 import { generateErrors, type GenErrorsLang } from "../codegen/generate.js";
-import { isGoPackageName } from "../codegen/go/generate.js";
+import {
+  GENERATED_HEADER,
+  GO_RUNTIME_FILES,
+  isGoIdentifier,
+  isGoPackageName,
+  parseGoTypes,
+} from "../codegen/go/generate.js";
 import { checkProjectOutput, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
-import { diffRegistries, type ChangeClass, type RegistryDiff } from "./diff.js";
+import {
+  diffRegistries,
+  type ChangeClass,
+  type RegistryChange,
+  type RegistryDiff,
+} from "./diff.js";
 import { legacyNumberIssues } from "./import-registry.js";
 import {
   DERIVED_VERSION_HASH_BASE,
@@ -83,6 +94,14 @@ export interface LockTarget {
   readonly package?: string | undefined;
   /** `false`: the generated module holds no code titles (`ts` only). Absent: it keeps them. */
   readonly titles?: false | undefined;
+  /** `"none"`: contract data only, no problem runtime (`go` and `py`). Absent: the full runtime. */
+  readonly runtime?: "none" | undefined;
+  /** Existing type of the code constants (`go` with `runtime: "none"` only). */
+  readonly codeType?: string | undefined;
+  /** `"none"`: no params structs (`go` with `runtime: "none"` only). Absent: params structs. */
+  readonly params?: "none" | undefined;
+  /** Go types of params struct fields by registry param type (`go` with `runtime: "none"`). */
+  readonly goTypes?: Readonly<Record<string, string>> | undefined;
 }
 
 /** Default vendored registry path. */
@@ -132,25 +151,59 @@ function parseLock(text: string, file: string): ContractLock {
   };
 }
 
-/** Whether a lock target's `package` and `titles` fit its language. */
-function validOptions(lang: unknown, packageName: unknown, titles: unknown): boolean {
+/** Whether a lock target's options fit its language. */
+function validOptions(lang: unknown, raw: Readonly<Record<string, unknown>>): boolean {
+  const { package: packageName, titles, runtime, codeType } = raw;
   const validPackage =
     packageName === undefined ||
     (lang === "go" && typeof packageName === "string" && isGoPackageName(packageName));
   // `true` is what an earlier version recorded for the now default; it is read as the default.
-  return validPackage && (titles === undefined || (lang === "ts" && typeof titles === "boolean"));
+  return (
+    validPackage &&
+    validRuntimeOptions(lang, runtime, codeType) &&
+    validParamsOptions(lang, raw) &&
+    (titles === undefined || (lang === "ts" && typeof titles === "boolean"))
+  );
+}
+
+/** Whether a lock target's `params` and `goTypes` fit its language and runtime. */
+function validParamsOptions(lang: unknown, raw: Readonly<Record<string, unknown>>): boolean {
+  const { runtime, params, goTypes } = raw;
+  if (params === undefined && goTypes === undefined) return true;
+  if (lang !== "go" || runtime !== "none") return false;
+  if (goTypes === undefined) return params === "none";
+  return params === undefined && goTypesOf(goTypes) !== undefined;
+}
+
+/** A recorded `goTypes` object, or undefined when it is not a valid mapping. */
+function goTypesOf(raw: unknown): Readonly<Record<string, string>> | undefined {
+  if (!isObj(raw)) return undefined;
+  const entries = Object.entries(raw);
+  if (entries.length === 0 || entries.some(([, type]) => typeof type !== "string")) {
+    return undefined;
+  }
+  const parsed = parseGoTypes(entries.map(([key, type]) => `${key}=${String(type)}`));
+  return "error" in parsed ? undefined : parsed.goTypes;
+}
+
+/** Whether a lock target's `runtime` and `codeType` fit its language. */
+function validRuntimeOptions(lang: unknown, runtime: unknown, codeType: unknown): boolean {
+  if (runtime === undefined) return codeType === undefined;
+  if (runtime !== "none" || (lang !== "go" && lang !== "py")) return false;
+  return (
+    codeType === undefined ||
+    (lang === "go" && typeof codeType === "string" && isGoIdentifier(codeType))
+  );
 }
 
 function parseLockTarget(raw: unknown, file: string): LockTarget {
-  const lang = isObj(raw) ? raw["lang"] : undefined;
-  const out = isObj(raw) ? raw["out"] : undefined;
-  const packageName = isObj(raw) ? raw["package"] : undefined;
-  const titles = isObj(raw) ? raw["titles"] : undefined;
+  const entry = isObj(raw) ? raw : {};
+  const { lang, out, package: packageName, titles, runtime, codeType, params } = entry;
   if (
     typeof lang !== "string" ||
     !isGenLang(lang) ||
     typeof out !== "string" ||
-    !validOptions(lang, packageName, titles)
+    !validOptions(lang, entry)
   ) {
     throw new Error(`Invalid lock ${file}: bad targets entry ${JSON.stringify(raw)}.`);
   }
@@ -159,6 +212,10 @@ function parseLockTarget(raw: unknown, file: string): LockTarget {
     out,
     ...(typeof packageName === "string" ? { package: packageName } : {}),
     ...(titles === false ? { titles } : {}),
+    ...(runtime === "none" ? { runtime } : {}),
+    ...(typeof codeType === "string" ? { codeType } : {}),
+    ...(params === "none" ? { params } : {}),
+    ...(entry["goTypes"] === undefined ? {} : { goTypes: goTypesOf(entry["goTypes"]) }),
   };
 }
 
@@ -185,11 +242,19 @@ export interface GenTarget {
   readonly package?: string | undefined;
   /** `false`: leave the code titles out of the generated module (`ts:<file>,no-titles`). */
   readonly titles?: false | undefined;
+  /** `"none"`: contract data only (`go:<file>,runtime=none`, `py:<file>,runtime=none`). */
+  readonly runtime?: "none" | undefined;
+  /** Existing code type (`go:<file>,runtime=none,code-type=<Name>`). */
+  readonly codeType?: string | undefined;
+  /** `"none"`: no params structs (`go:<file>,runtime=none,params=none`). */
+  readonly params?: "none" | undefined;
+  /** Go types by param type (`go:<file>,runtime=none,go-type=datetime=time.Time;money=int64`). */
+  readonly goTypes?: Readonly<Record<string, string>> | undefined;
 }
 
 const GEN_LANGS: ReadonlySet<string> = new Set<GenErrorsLang>(["ts", "json", "go", "py"]);
 const GEN_USAGE =
-  "Expected ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>] or py:<file>.";
+  "Expected ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>][,runtime=none[,code-type=<Name>][,params=none|,go-type=<type>=<Go type>[;...]]] or py:<file>[,runtime=none].";
 
 function isGenLang(lang: string): lang is GenErrorsLang {
   return GEN_LANGS.has(lang);
@@ -197,7 +262,10 @@ function isGenLang(lang: string): lang is GenErrorsLang {
 
 /**
  * Parse `--gen ts:src/errors.registry.ts` (or `json:<file>`, `go:<file>[,package=<name>]`,
- * `py:<file>`; `ts:<file>,no-titles` leaves the code titles out).
+ * `py:<file>`; `ts:<file>,no-titles` leaves the code titles out; `runtime=none` on `go` and `py`
+ * generates the contract data only, and on `go` with it `code-type=<Name>` types the code
+ * constants with an existing type, `params=none` leaves the params structs out and
+ * `go-type=datetime=time.Time;money=int64` (`;`-separated, or repeated) maps param types).
  *
  * @param spec - The flag value.
  * @returns The target.
@@ -210,22 +278,79 @@ export function parseGenTarget(spec: string): GenTarget {
   if (colon < 0 || !isGenLang(lang) || file.length === 0) {
     throw new Error(`Invalid --gen "${spec}". ${GEN_USAGE}`);
   }
-  let packageName: string | undefined;
-  let titles = true;
-  for (const option of options) {
-    const name = option.startsWith("package=") ? option.slice("package=".length) : undefined;
-    if (lang === "ts" && option === "no-titles") titles = false;
-    else if (lang !== "go" || name === undefined || !isGoPackageName(name)) {
-      throw new Error(`Invalid --gen "${spec}": unsupported option "${option}". ${GEN_USAGE}`);
-    } else packageName = name;
+  const goTypeSpecs = options.filter((option) => option.startsWith("go-type="));
+  const set = genOptions(
+    spec,
+    lang,
+    options.filter((option) => !goTypeSpecs.includes(option)),
+  );
+  const packageName = set.get("package");
+  const codeType = set.get("code-type");
+  // Each needs the runtime-less data file; the generator checks the rest.
+  for (const key of ["code-type", "params"]) {
+    if (set.has(key) && !set.has("runtime")) throw genOptionError(spec, `${key}=${set.get(key)}`);
   }
+  const goTypes = genGoTypes(spec, lang, goTypeSpecs, set.has("runtime") && !set.has("params"));
   return {
     lang,
     file,
     ...(packageName === undefined ? {} : { package: packageName }),
-    ...(titles ? {} : { titles: false as const }),
+    ...(set.has("no-titles") ? { titles: false as const } : {}),
+    ...(set.has("runtime") ? { runtime: "none" as const } : {}),
+    ...(codeType === undefined ? {} : { codeType }),
+    ...(set.has("params") ? { params: "none" as const } : {}),
+    ...(goTypes === undefined ? {} : { goTypes }),
   };
 }
+
+/** The `go-type=` options of a `--gen` target (`;`-separated mappings, or repeated). */
+function genGoTypes(
+  spec: string,
+  lang: GenErrorsLang,
+  options: readonly string[],
+  allowed: boolean,
+): Readonly<Record<string, string>> | undefined {
+  if (options.length === 0) return undefined;
+  const [first = ""] = options;
+  if (lang !== "go" || !allowed) throw genOptionError(spec, first);
+  const parsed = parseGoTypes(
+    options.flatMap((option) => option.slice("go-type=".length).split(";")),
+  );
+  if ("error" in parsed) throw new Error(`Invalid --gen "${spec}": ${parsed.error}`);
+  return parsed.goTypes;
+}
+
+const genOptionError = (spec: string, option: string): Error =>
+  new Error(`Invalid --gen "${spec}": unsupported option "${option}". ${GEN_USAGE}`);
+
+/** The options of a `--gen` target (`key=value` or a bare flag), checked against its language. */
+function genOptions(
+  spec: string,
+  lang: GenErrorsLang,
+  options: readonly string[],
+): Map<string, string | undefined> {
+  const set = new Map<string, string | undefined>();
+  for (const option of options) {
+    const eq = option.indexOf("=");
+    const key = eq < 0 ? option : option.slice(0, eq);
+    const value = eq < 0 ? undefined : option.slice(eq + 1);
+    const check = Object.hasOwn(GEN_OPTIONS, key) ? GEN_OPTIONS[key] : undefined;
+    if (check?.(lang, value) !== true) throw genOptionError(spec, option);
+    set.set(key, value);
+  }
+  return set;
+}
+
+/** The options of a `--gen` target, by name: whether the language and value fit. */
+const GEN_OPTIONS: Readonly<
+  Record<string, (lang: GenErrorsLang, value: string | undefined) => boolean>
+> = {
+  "no-titles": (lang, value) => lang === "ts" && value === undefined,
+  package: (lang, value) => lang === "go" && value !== undefined && isGoPackageName(value),
+  runtime: (lang, value) => (lang === "go" || lang === "py") && value === "none",
+  "code-type": (lang, value) => lang === "go" && value !== undefined && isGoIdentifier(value),
+  params: (lang, value) => lang === "go" && value === "none",
+};
 
 /**
  * A target's files (the Go runtime files too) with their content, generated from the vendored
@@ -251,6 +376,10 @@ async function generate(
     out: target.out,
     package: target.package,
     titles: target.titles,
+    runtime: target.runtime,
+    codeType: target.codeType,
+    params: target.params,
+    goTypes: target.goTypes,
   });
   if (result.issues.length > 0)
     throw new Error(`Cannot generate ${target.out}: the registry is invalid.`);
@@ -301,6 +430,13 @@ export interface PullResult {
   readonly codes: number;
   /** Every file written. */
   readonly written: readonly string[];
+  /**
+   * Files the previous lock listed that this pull no longer generates (a target dropped, moved
+   * or switched to `runtime=none`), deleted as they were unchanged.
+   */
+  readonly removed?: readonly string[] | undefined;
+  /** Such files left in place: changed since they were generated, or not deletable here. */
+  readonly leftover?: readonly string[] | undefined;
 }
 
 function resolveFrom(
@@ -456,13 +592,22 @@ function changeSinceLock(
   return lock.fileSha256 === undefined || files.includes(lock.fileSha256) ? "none" : "patch";
 }
 
+/** A change to vendor data only: top-level `extensions`, or a code's `x-*` fields. */
+const isVendorChange = (change: RegistryChange): boolean =>
+  change.path === "extensions" ||
+  change.path.startsWith("extensions.") ||
+  // Code ids never hold a hyphen, so the first `.x-` starts a vendor field.
+  /^codes\.[^-]*\.x-/u.test(change.path);
+
 /**
  * A converted code list without a contract version of its own gets one derived from the vendored
  * copy it replaces: that copy's version, raised by the class of the changes since, and marked
- * derived (see {@link isVersionDerived}). Without a vendored copy, the lock's version: as is when
- * the lock's hashes match, a patch above when only the file changed, and a major above when the
- * contract changed (nothing is left to classify it against; `onWarning` says so). Else `1.0.0`.
- * Pulling the same source again keeps the version.
+ * derived (see {@link isVersionDerived}); a change to vendor data alone (`x-*` fields and
+ * `extensions`, where a conversion keeps the fields it has no place for) keeps the version, so a
+ * re-pull never moves `ContractVersion` or the contract header for it. Without a vendored copy,
+ * the lock's version: as is when the lock's hashes match, a patch above when only the file
+ * changed, and a major above when the contract changed (nothing is left to classify it against;
+ * `onWarning` says so). Else `1.0.0`. Pulling the same source again keeps the version.
  */
 function withDerivedVersion(
   loaded: LoadedRegistrySource,
@@ -481,7 +626,8 @@ function withDerivedVersion(
   if (isObj(previous) && typeof prior === "string" && SEMVER_RE.test(prior)) {
     // Both sides marked: the mark alone (a copy vendored at an explicit version) is no change.
     const before = markedDerived(previous, prior);
-    version = bumpVersion(prior, diffRegistries(before, markedDerived(loaded.raw, prior)).level);
+    const diff = diffRegistries(before, markedDerived(loaded.raw, prior));
+    version = diff.changes.every(isVendorChange) ? prior : bumpVersion(prior, diff.level);
   } else if (lock !== undefined && SEMVER_RE.test(lock.version)) {
     const change = changeSinceLock(loaded.raw, lock);
     version = bumpVersion(lock.version, change === "unknown" ? "major" : change);
@@ -556,11 +702,23 @@ function lockTargets(
       file: target.out,
       package: target.package,
       titles: target.titles,
+      runtime: target.runtime,
+      codeType: target.codeType,
+      params: target.params,
+      goTypes: target.goTypes,
     }));
   return targets.map((target): LockTarget => {
+    const data = {
+      ...(target.runtime === "none" ? { runtime: "none" as const } : {}),
+      ...(target.codeType === undefined ? {} : { codeType: target.codeType }),
+      ...(target.params === "none" ? { params: "none" as const } : {}),
+      ...(target.goTypes === undefined ? {} : { goTypes: target.goTypes }),
+    };
     if (target.lang === "go") {
-      return { lang: target.lang, out: target.file, package: target.package ?? "apierrors" };
+      const base = { lang: target.lang, out: target.file, package: target.package ?? "apierrors" };
+      return Object.assign(base, data);
     }
+    if (target.lang === "py") return Object.assign({ lang: target.lang, out: target.file }, data);
     return target.lang === "ts" && target.titles === false
       ? { lang: target.lang, out: target.file, titles: false }
       : { lang: target.lang, out: target.file };
@@ -645,8 +803,125 @@ export async function pullContract(
     ),
   };
   await sources.writeFile(lockFile, `${JSON.stringify(lock, null, 2)}\n`);
+  const { removed, leftover } = await removeStale(sources, previous, written);
   const codes = codeCount(loaded.raw);
-  return { issues, lock, codes, written: [out, ...kept, ...Object.keys(generated), lockFile] };
+  const files = [out, ...kept, ...Object.keys(generated), lockFile];
+  return { issues, lock, codes, written: files, removed, leftover };
+}
+
+/**
+ * The files a lock's targets generate: each target's `out`, and the runtime files beside a Go
+ * target with the full runtime. Never the free-form `generated` keys, which a hand-edited lock
+ * could point anywhere.
+ */
+function targetFiles(targets: readonly LockTarget[]): Map<string, LockTarget["lang"]> {
+  const files = new Map<string, LockTarget["lang"]>();
+  for (const target of targets) {
+    files.set(lockPath(target.out), target.lang);
+    if (target.lang !== "go" || target.runtime === "none") continue;
+    const dir = target.out.slice(0, target.out.lastIndexOf("/") + 1);
+    for (const name of GO_RUNTIME_FILES) files.set(lockPath(`${dir}${name}`), "go");
+  }
+  return files;
+}
+
+/** First line of what each language's target generates. */
+const GENERATED_FIRST_LINE: Readonly<Record<string, string>> = {
+  go: GENERATED_HEADER,
+  py: "# Code generated by typedintl gen errors. DO NOT EDIT.",
+  ts: "// Generated by `typedintl gen errors`",
+};
+
+/** Whether `content` is what a target of `lang` generates: its header, or a valid registry. */
+function looksGenerated(lang: LockTarget["lang"], content: string): boolean {
+  const header = GENERATED_FIRST_LINE[lang];
+  if (header !== undefined) return content.startsWith(header);
+  try {
+    return validateRegistry(JSON.parse(content)).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A path as a lock compares it: POSIX separators, empty and `.` segments dropped and `..` applied
+ * (a leading `/` and leading `..` segments kept).
+ */
+function lockPath(file: string): string {
+  const unix = file.replaceAll("\\", "/");
+  const parts: string[] = [];
+  for (const part of unix.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === ".." && parts.length > 0 && parts.at(-1) !== "..") parts.pop();
+    else parts.push(part);
+  }
+  return `${unix.startsWith("/") ? "/" : ""}${parts.join("/")}`;
+}
+
+/** `file` as a case-insensitive, normalization-insensitive filesystem tells names apart. */
+const sameName = (file: string): string => file.normalize("NFC").toLowerCase();
+
+/**
+ * Whether a pull may delete `file`: relative, inside the project root (whatever
+ * --allow-outside-root says) and not under `.git`.
+ */
+function deletable(file: string): boolean {
+  if (file.startsWith("/") || /^[A-Za-z]:/u.test(file)) return false;
+  const parts = file.split("/");
+  return parts[0] !== ".." && !parts.some((part) => part.toLowerCase() === ".git");
+}
+
+/**
+ * Delete what the previous lock's targets generated and this pull no longer does (a target
+ * dropped, moved or switched to `runtime=none`), when the file still holds what was generated
+ * (its hash in that lock, and the generated header or a registry). A path outside the root or
+ * under `.git`, a symlink and a changed file are never deleted: they are returned as left over,
+ * never thrown. Nor is a file this pull writes, compared case-folded and NFC-normalized, as macOS
+ * and Windows name files: there a target that only changed case is the same file.
+ */
+async function removeStale(
+  sources: SourceProvider,
+  previous: ContractLock | undefined,
+  writes: readonly string[],
+): Promise<{ readonly removed: string[]; readonly leftover: string[] }> {
+  const hashes = new Map(
+    Object.entries(previous?.generated ?? {}).map(([file, hash]) => [lockPath(file), hash]),
+  );
+  const written = new Set(writes.map((file) => sameName(lockPath(file))));
+  const stale = [...targetFiles(previous?.targets ?? [])].filter(
+    ([file]) => !written.has(sameName(file)) && hashes.has(file),
+  );
+  const removed: string[] = [];
+  const leftover: string[] = [];
+  for (const [file, lang] of stale) {
+    // oxlint-disable-next-line no-await-in-loop -- Few files, each checked before it goes.
+    const outcome = await removeOne(sources, file, { lang, hash: hashes.get(file) });
+    if (outcome === "removed") removed.push(file);
+    else if (outcome === "kept") leftover.push(file);
+  }
+  return { removed, leftover };
+}
+
+/** Delete one stale file if it may go and is unchanged; never throws. */
+async function removeOne(
+  sources: SourceProvider,
+  file: string,
+  expected: { readonly lang: LockTarget["lang"]; readonly hash: string | undefined },
+): Promise<"removed" | "kept" | "missing"> {
+  if (!deletable(file) || sources.deleteFile === undefined) return "kept";
+  try {
+    const content = await readOptional(sources, file, "Generated file");
+    if (content === undefined) return "missing";
+    if (fileHash(content) !== expected.hash || !looksGenerated(expected.lang, content)) {
+      return "kept";
+    }
+    // Refuses a symlink, and a path that resolves outside the root through one.
+    await checkProjectOutput(sources, file);
+    await sources.deleteFile(file);
+    return "removed";
+  } catch {
+    return "kept";
+  }
 }
 
 /** SHA-256 of the source file, line endings normalized; `undefined` for a registry module. */
@@ -725,6 +1000,7 @@ export type ContractRule =
   | "contract-generated-missing"
   | "contract-generated-stale"
   | "contract-generated-modified"
+  | "contract-generated-stray"
   | "contract-drift";
 
 /** One `typedintl contract check` finding. */
@@ -817,6 +1093,35 @@ async function checkGenerated(
       message: `${lockFile} lists ${file}, which no target in it generates. Run "typedintl contract pull".`,
     });
   }
+  for (const file of await strayRuntimeFiles(sources, lock.targets, expected)) {
+    report({
+      rule: "contract-generated-stray",
+      file,
+      message: `${file} is a generated Go runtime file that no target generates any more (the package will not compile with it). Delete it, or run "typedintl contract pull".`,
+    });
+  }
+}
+
+/**
+ * Go runtime files (`problem.go`, ...) next to a Go target that does not generate them, as a
+ * switch to `runtime=none` leaves them: they still carry the generated header.
+ */
+async function strayRuntimeFiles(
+  sources: SourceProvider,
+  targets: readonly LockTarget[],
+  expected: ReadonlyMap<string, string>,
+): Promise<string[]> {
+  const candidates = targets
+    .filter((target) => target.lang === "go")
+    .flatMap((target) => {
+      const dir = target.out.slice(0, target.out.lastIndexOf("/") + 1);
+      return GO_RUNTIME_FILES.map((name) => `${dir}${name}`);
+    })
+    .filter((file, index, all) => !expected.has(file) && all.indexOf(file) === index);
+  const contents = await Promise.all(
+    candidates.map((file) => readOptional(sources, file, "Generated file")),
+  );
+  return candidates.filter((_, index) => contents[index]?.startsWith(GENERATED_HEADER) === true);
 }
 
 /**

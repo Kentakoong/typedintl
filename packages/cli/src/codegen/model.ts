@@ -36,6 +36,16 @@ export interface DeprecationModel {
   readonly reason: string | undefined;
 }
 
+/** A vendor field (`x-*`) of a code. */
+export interface ExtensionModel {
+  /** Field name, e.g. `x-acme`. */
+  readonly name: string;
+  /** Its value, as the canonical registry has it. */
+  readonly value: JsonValue;
+  /** Its value as compact JSON text (keys sorted, as in the canonical registry). */
+  readonly json: string;
+}
+
 /** One code of the registry, defaults filled in. */
 export interface CodeModel {
   /** Dotted code, e.g. `auth.email_taken`. */
@@ -58,6 +68,8 @@ export interface CodeModel {
   readonly deprecated: DeprecationModel | undefined;
   /** Params, required ones first, each group in wire-name order. */
   readonly params: readonly ParamModel[];
+  /** Vendor fields (`x-*`), by name. */
+  readonly extensions: readonly ExtensionModel[];
 }
 
 /** A typed view of the canonical registry JSON. */
@@ -157,6 +169,14 @@ function codeModel(code: string, raw: JsonValue | undefined): CodeModel {
     description: asString(def["description"]),
     deprecated: deprecationModel(def["deprecated"]),
     params: paramList(def["params"]),
+    extensions: Object.keys(def)
+      .filter((name) => name.startsWith("x-") && name.length > 2)
+      .toSorted()
+      .map((name) => ({
+        name,
+        value: def[name] ?? null,
+        json: JSON.stringify(def[name] ?? null),
+      })),
   };
 }
 
@@ -271,15 +291,26 @@ export function nameWords(name: string): string[] {
     .filter((word) => word.length > 0);
 }
 
-/** Go initialisms kept upper case (`id` gives `ID`), after the Go code review comments. */
+/**
+ * Go initialisms kept upper case (`id` gives `ID`, `otp` gives `OTP`): the lists of the Go code
+ * review comments and staticcheck (ST1003), plus common API words (AI, CSV, CVC, FX, MFA, OS, OTP,
+ * PDF, QR, SMS, TOTP, VAT).
+ */
 const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "ACL",
+  "AI",
+  "AMQP",
   "API",
   "ASCII",
   "CPU",
   "CSS",
+  "CSV",
+  "CVC",
+  "DB",
   "DNS",
   "EOF",
+  "FX",
+  "GID",
   "GUID",
   "HTML",
   "HTTP",
@@ -287,16 +318,28 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "ID",
   "IP",
   "JSON",
+  "LHS",
+  "MFA",
+  "OS",
+  "OTP",
+  "PDF",
   "QPS",
+  "QR",
   "RAM",
+  "RHS",
   "RPC",
+  "RTP",
+  "SIP",
   "SKU",
   "SLA",
+  "SMS",
   "SMTP",
   "SQL",
   "SSH",
   "TCP",
   "TLS",
+  "TOTP",
+  "TS",
   "TTL",
   "UDP",
   "UI",
@@ -305,13 +348,27 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "URL",
   "UTF8",
   "UUID",
+  "VAT",
   "VM",
   "XML",
+  "XMPP",
   "XSRF",
   "XSS",
 ]);
 
 const capitalize = (word: string): string => word.charAt(0).toUpperCase() + word.slice(1);
+
+/**
+ * A word of a Go name: an initialism in upper case (`id` gives `ID`), the plural of one as the
+ * initialism and a lower-case `s` (`ids` gives `IDs`, `Urls` gives `URLs`; a word that is an
+ * initialism itself, such as `os` or `ts`, stays one), else capitalized.
+ */
+function goWord(word: string): string {
+  const upper = word.toUpperCase();
+  if (GO_INITIALISMS.has(upper)) return upper;
+  const single = upper.slice(0, -1);
+  return word.endsWith("s") && GO_INITIALISMS.has(single) ? `${single}s` : capitalize(word);
+}
 
 /** Prefix for names that would otherwise be empty or start with a digit. */
 function guardStart(name: string, prefix: string): string {
@@ -319,14 +376,15 @@ function guardStart(name: string, prefix: string): string {
 }
 
 /**
- * Exported Go name: `auth.email_taken` gives `AuthEmailTaken`, `userId` gives `UserID`.
+ * Exported Go name: `auth.email_taken` gives `AuthEmailTaken`, `userId` gives `UserID`,
+ * `user_ids` gives `UserIDs`.
  *
  * @param name - Registry name.
  * @returns A Go identifier starting with an upper-case letter.
  */
 export function goName(name: string): string {
   const pascal = nameWords(name)
-    .map((word) => (GO_INITIALISMS.has(word.toUpperCase()) ? word.toUpperCase() : capitalize(word)))
+    .map((word) => goWord(word))
     .join("");
   return guardStart(pascal, "P");
 }

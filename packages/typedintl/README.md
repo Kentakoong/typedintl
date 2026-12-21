@@ -512,15 +512,15 @@ export const apiErrors = defineErrors({
   domains: ["auth"],
   enums: { plan: ["free", "pro"] },
   codes: {
-    "auth.denied": { status: 403, surface: "screen" },
+    "auth.denied": {
+      status: 403,
+      surface: "screen",
+      "x-code-list": { sessionEffect: "refused" },
+    },
     "auth.busy": { status: 503, retryable: true },
   },
   extensions: {
-    "x-code-list": {
-      schemaVersion: 3,
-      legacyNumericCodes: { "auth.denied": [3000] },
-      fields: { "auth.denied": { sessionEffect: "refused" } },
-    },
+    "x-code-list": { schemaVersion: 3, legacyNumericCodes: { "auth.denied": [3000] } },
   },
 } as const);
 // facts.ts
@@ -539,7 +539,32 @@ codeFromLegacyNumber(apiErrors, 3000); // "auth.denied"
 apiErrors.enums.plan; // ["free", "pro"]
 ```
 
-`errorFacts(registry, code)` answers `{ code, status, retryable, surface, origin, params, extensions }`, or `undefined` for a code the registry does not list (its own, its `extends`, and the transport codes such as `network.offline`). `status` is `undefined` for a code the client alone produces; `retryable` is `false`, `surface` `"toast"` and `origin` `"server"` unless the code says otherwise; `params` holds the definitions (`type`, `enum`, `of`, `fields`), `{}` for a code without any; `extensions` holds the `extensions["x-code-list"]` fields kept for the code (`fields[code]` and the per-code maps such as `legacyNumericCodes`), as `codeListField` reads them. Each field is typed per code from a registry defined `as const`, and the facts of a code are made on its first call and returned as the same object after. Messages, titles and domains are not part of the facts: they come from the catalog and the error client.
+`errorFacts(registry, code)` answers `{ code, status, retryable, surface, origin, params, extensions }`, or `undefined` for a code the registry does not list (its own, its `extends`, and the transport codes such as `network.offline`). `status` is `undefined` for a code the client alone produces; `retryable` is `false`, `surface` `"toast"` and `origin` `"server"` unless the code says otherwise; `params` holds the definitions (`type`, `enum`, `of`, `fields`), `{}` for a code without any; `extensions` holds the code-list fields kept for the code (its own `"x-code-list"`, the older `extensions["x-code-list"].fields[code]`, and the per-code maps such as `legacyNumericCodes`), as `codeListField` reads them. Each field is typed per code from a registry defined `as const`, and the facts of a code are made on its first call and returned as the same object after. Messages, titles and domains are not part of the facts: they come from the catalog and the error client.
+
+### A problem profile of your own
+
+`createProblems` renders RFC 9457 problem documents in typedintl's profile. A service whose clients already expect a profile of their own can keep it, with the options the generated Go (`WriteOptions`) and Python (`problem_response`) writers take too:
+
+```ts
+import { createProblems, defineErrors } from "@typedintl/core/errors";
+
+const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["auth"],
+  codes: { "auth.denied": { status: 403 } },
+} as const);
+const legacy: Record<string, number> = { "auth.denied": 3000 };
+export const problems = createProblems(apiErrors, {
+  instancePrefix: "urn:acme:request:", // instance: the prefix and the request id
+  emptyMembers: true, // params {}, errors [] and retryAfter null on every response
+  contentType: "application/problem+json; charset=utf-8",
+  members: (problem) => ({ legacyCode: legacy[problem.code] ?? null }),
+  fieldMembers: (field) => ({ legacyCode: legacy[field.code] ?? null }),
+});
+```
+
+Extension members follow the standard ones in name order. A name that is a standard member (`type`, `code`, `params`...) or not 3 or more ASCII letters, digits and underscores starting with a letter is never sent, so an extension cannot change the profile. Values must be JSON: `null`, booleans, strings, finite numbers, arrays and plain objects (a property set to `undefined` is left out). A hook that throws or returns anything else (`NaN`, a `Date`, a function) gives `internal.unexpected` without extensions, and `onInternal` hears of it once. On a 5xx the hooks see the whole problem, `detail` and `cause` included, which the body withholds. An empty `instancePrefix` or `contentType` is the default. Without these options the output is the same as before. `contractHeader(registry)` is the `Typedintl-Contract` header value (`name@version`) for a server that writes responses itself.
 
 ## Testing
 
@@ -593,8 +618,8 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files                                            | 11.7 KB with `defineI18n`      |
 | `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                                                                                                                                                             | 0.1 KB                         |
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                                                            | 4.2 KB                         |
-| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.5 KB), `createProblems` (5.6 KB with the contract), `createErrorClient` (8.4 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.5 to 8.4 KB                  |
-| `@typedintl/core/errors/registry`          | `defineErrors`, `p`, `validationCodes`, `errorFacts`, `isKnownCode` and the code-list readers, without the error client or problem factory (1.4 KB for `defineErrors` with the facts API): what a generated registry module imports                                                                                                                    | 2.0 KB                         |
+| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.5 KB), `createProblems` (6.2 KB with the contract), `createErrorClient` (8.4 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.5 to 8.4 KB                  |
+| `@typedintl/core/errors/registry`          | `defineErrors`, `p`, `validationCodes`, `errorFacts`, `isKnownCode` and the code-list readers, without the error client or problem factory (1.4 KB for `defineErrors` with the facts API): what a generated registry module imports                                                                                                                    | 2.1 KB                         |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                                                                        | 2.2 KB                         |
 | `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.9 KB), an instance that records misses; `failOnMisses`, a test set-up that fails on a read before its namespace loaded                                                 | 2.1 KB                         |
 | `@typedintl/core/schema/*`                 | JSON Schema for error registry files (`errors-registry-1.json`), for editors                                                                                                                                                                                                                                                                           | –                              |

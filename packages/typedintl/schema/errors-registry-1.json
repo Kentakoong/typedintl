@@ -126,6 +126,11 @@
     "code": {
       "type": "object",
       "additionalProperties": false,
+      "patternProperties": {
+        "^x-.": {
+          "description": "Vendor field of the code (`x-acme`), passed through like `extensions` and never interpreted: left out of the contract hash and of the public projection, and a change to it is a patch. `__proto__`, `constructor` and `prototype` are not allowed as keys at any depth."
+        }
+      },
       "properties": {
         "origin": {
           "enum": ["server", "client", "both"],

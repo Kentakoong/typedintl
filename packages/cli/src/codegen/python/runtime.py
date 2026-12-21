@@ -1,9 +1,10 @@
 """Static runtime of `typedintl gen errors --lang py` (stdlib only, Python 3.11+).
 
-The generator copies the lines between the two `typedintl:runtime` markers into every
-generated module, after its codes and enums. The imports and stand-ins outside the markers
-only make this file valid on its own, so it can be linted and type-checked directly; each
-generated module declares its own imports and defines the real values.
+The generator copies the lines between the `typedintl:types` markers (the contract data types)
+into every generated module, after its codes and enums, then those between the
+`typedintl:runtime` markers unless it runs with --runtime none. The imports and stand-ins
+outside the markers only make this file valid on its own, so it can be linted and type-checked
+directly; each generated module declares its own imports and defines the real values.
 """
 
 from __future__ import annotations
@@ -21,11 +22,11 @@ from urllib.parse import quote
 # Stand-ins for names the generated module defines before the runtime.
 CONTRACT_NAME: Final = "example"
 TYPE_BASE: Final = "https://example.com/problems/"
-_CONTRACT_HEADER: Final = "example@1.0.0 sha256:0"
+CONTRACT_HEADER: Final = "example@1.0.0"
 Code = Literal["internal.unexpected"]
 _ENUM_VALUES: Final[dict[str, frozenset[str]]] = {}
 
-# typedintl:runtime:start
+# typedintl:types:start
 @dataclasses.dataclass(frozen=True)
 class Deprecation:
     """Deprecation notice of a code."""
@@ -36,8 +37,30 @@ class Deprecation:
 
 
 @dataclasses.dataclass(frozen=True)
+class ParamSpec:
+    """A param as the registry declares it.
+
+    `name` is its wire name ("" for a list item), `type` its registry type ("string", "enum",
+    "list", "object", ...), `enum` the enum of an enum param, `of` the item of a list and
+    `fields` the fields of an object (in `Meta.params` order).
+    """
+
+    name: str
+    type: str
+    enum: str | None = None
+    optional: bool = False
+    of: ParamSpec | None = None
+    fields: tuple[ParamSpec, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
 class Meta:
-    """Registry metadata of one code."""
+    """Registry metadata of one code.
+
+    `params` are its declared params (required ones first, then optional ones, each by wire
+    name); `extensions` are its vendor fields (x-*) as JSON values, by name. Read-only: the
+    `extensions` mapping is shared with `REGISTRY`, so do not modify it.
+    """
 
     origin: str
     surface: str
@@ -46,20 +69,24 @@ class Meta:
     retryable: bool = False
     safe_details: bool = False
     deprecated: Deprecation | None = None
-
-
-@dataclasses.dataclass(frozen=True)
-class Money:
-    """A money param: an integer amount in minor units plus an ISO 4217 currency."""
-
-    amount_minor: int
-    currency: str
+    params: tuple[ParamSpec, ...] = ()
+    extensions: Mapping[str, object] = dataclasses.field(default_factory=dict)
 
 
 class MoneyWire(TypedDict):
     """Wire form of a money param."""
 
     amountMinor: int
+    currency: str
+# typedintl:types:end
+
+
+# typedintl:runtime:start
+@dataclasses.dataclass(frozen=True)
+class Money:
+    """A money param: an integer amount in minor units plus an ISO 4217 currency."""
+
+    amount_minor: int
     currency: str
 
 
@@ -283,8 +310,90 @@ def _wire_params(params: Mapping[str, object], path: str) -> dict[str, object]:
     return out
 
 
+# Standard members: extension members never replace them.
+_PROBLEM_MEMBERS: Final = frozenset(
+    (
+        "type",
+        "title",
+        "status",
+        "instance",
+        "code",
+        "params",
+        "errors",
+        "requestId",
+        "retryable",
+        "retryAfter",
+        "detail",
+    )
+)
+_FIELD_MEMBERS: Final = frozenset(("field", "code", "params"))
+# The form RFC 9457 section 3.2 recommends for extension member names.
+_MEMBER_NAME: Final = re.compile("[A-Za-z][A-Za-z0-9_]{2,}")
+
+
+class _MembersError(Exception):
+    """A members or field_members call failed: the response is sent without extensions."""
+
+
+@dataclasses.dataclass(frozen=True)
+class _Profile:
+    """The wire profile options of problem_response."""
+
+    type_base: str
+    instance_prefix: str | None
+    empty_members: bool
+    members: Callable[[Problem], Mapping[str, object] | None] | None
+    field_members: Callable[[FieldError], Mapping[str, object] | None] | None
+
+
+def _member_value(value: object, path: str) -> object:
+    """A JSON-native copy of an extension member value (None is null).
+
+    Keys of a mapping are sorted, as Go sends map keys, so nested members match in every language.
+    """
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{path}: {value} is not finite")
+        return value
+    if isinstance(value, Mapping):
+        if not all(isinstance(key, str) for key in value):
+            raise TypeError(f"{path}: member names must be strings")
+        return {key: _member_value(value[key], f"{path}.{key}") for key in sorted(value)}
+    if isinstance(value, (list, tuple)):
+        return [_member_value(item, f"{path}.{index}") for index, item in enumerate(value)]
+    raise TypeError(f"{path}: {type(value).__name__} is not a JSON value")
+
+
+def _members(
+    hook: Callable[[_T], Mapping[str, object] | None] | None,
+    arg: _T,
+    standard: frozenset[str],
+) -> list[tuple[str, object]]:
+    """The extension members hook returns for arg, in name order, standard members left out."""
+    if hook is None:
+        return []
+    try:
+        values = hook(arg)
+        if not isinstance(values, Mapping):
+            return []
+        names = sorted(
+            name
+            for name in values
+            if isinstance(name, str)
+            and name not in standard
+            and _MEMBER_NAME.fullmatch(name) is not None
+        )
+        return [(name, _member_value(values[name], name)) for name in names]
+    except Exception as failed:
+        raise _MembersError(str(failed)) from failed
+
+
 def _problem_document(
-    problem: Problem, request_id: str | None, type_base: str
+    problem: Problem, request_id: str | None, profile: _Profile
 ) -> tuple[int, dict[str, object]]:
     meta = REGISTRY.get(problem.code)
     if meta is None or meta.status is None or not 200 <= meta.status <= 599:
@@ -296,11 +405,12 @@ def _problem_document(
             raise ValueError(f"field {item.field!r} has unknown code {item.code!r}")
         entry: dict[str, object] = {"field": item.field, "code": item.code}
         field_params = _wire_params(item.params, item.code)
-        if field_params:
+        if field_params or profile.empty_members:
             entry["params"] = field_params
+        entry.update(_members(profile.field_members, item, _FIELD_MEMBERS))
         errors.append(entry)
     body: dict[str, object] = {
-        "type": type_base + problem.code,
+        "type": profile.type_base + problem.code,
         "title": meta.title or problem.code,
         "status": meta.status,
     }
@@ -308,11 +418,11 @@ def _problem_document(
         # Every 5xx carries a request id, like internal.unexpected.
         request_id = _new_request_id()
     if request_id:
-        body["instance"] = _instance_uri(request_id)
+        body["instance"] = _instance_uri(request_id, profile.instance_prefix)
     body["code"] = problem.code
-    if params:
+    if params or profile.empty_members:
         body["params"] = params
-    if errors:
+    if errors or profile.empty_members:
         body["errors"] = errors
     if request_id:
         body["requestId"] = request_id
@@ -324,8 +434,11 @@ def _problem_document(
         and 0 <= retry_after <= _MAX_SAFE_INTEGER
     ):
         body["retryAfter"] = retry_after
+    elif profile.empty_members:
+        body["retryAfter"] = None
     if meta.safe_details and meta.status < 500 and problem.detail:
         body["detail"] = problem.detail
+    body.update(_members(profile.members, problem, _PROBLEM_MEMBERS))
     return meta.status, body
 
 
@@ -337,27 +450,39 @@ def _new_request_id() -> str:
     return f"req_{secrets.token_hex(6)}"
 
 
-def _instance_uri(request_id: str) -> str:
-    """urn:typedintl:<contract>:request:<request id>, a valid URN.
+def _instance_uri(request_id: str, prefix: str | None) -> str:
+    """prefix followed by the request id, percent-encoded like encodeURIComponent.
 
-    Both parts are percent-encoded like JavaScript's encodeURIComponent.
+    The default prefix, urn:typedintl:<contract>:request:, makes it a valid URN.
     """
-    name = quote(CONTRACT_NAME, safe=_URN_SAFE, errors="replace")
-    return f"urn:typedintl:{name}:request:{quote(request_id, safe=_URN_SAFE, errors='replace')}"
+    if prefix is None:
+        prefix = f"urn:typedintl:{quote(CONTRACT_NAME, safe=_URN_SAFE, errors='replace')}:request:"
+    return prefix + quote(request_id, safe=_URN_SAFE, errors="replace")
 
 
-def _internal_document(request_id: str | None, type_base: str) -> dict[str, object]:
+def _internal_document(
+    request_id: str | None, profile: _Profile, *, extend: bool = True
+) -> dict[str, object]:
     request_id = request_id or _new_request_id()
     meta = REGISTRY.get(_INTERNAL)
-    return {
-        "type": type_base + _INTERNAL,
+    body: dict[str, object] = {
+        "type": profile.type_base + _INTERNAL,
         "title": (meta.title if meta is not None else None) or _INTERNAL,
         "status": 500,
-        "instance": _instance_uri(request_id),
+        "instance": _instance_uri(request_id, profile.instance_prefix),
         "code": _INTERNAL,
-        "requestId": request_id,
-        "retryable": meta is not None and meta.retryable,
     }
+    if profile.empty_members:
+        body["params"] = {}
+        body["errors"] = []
+    body["requestId"] = request_id
+    body["retryable"] = meta is not None and meta.retryable
+    if profile.empty_members:
+        body["retryAfter"] = None
+    if extend:
+        with contextlib.suppress(_MembersError):
+            body.update(_members(profile.members, Problem(code=_INTERNAL), _PROBLEM_MEMBERS))
+    return body
 
 
 def problem_response(
@@ -367,37 +492,63 @@ def problem_response(
     type_base: str = TYPE_BASE,
     on_internal: Callable[[BaseException, str], None] | None = None,
     contract_header: bool = True,
+    instance_prefix: str | None = None,
+    empty_members: bool = False,
+    content_type: str | None = None,
+    members: Callable[[Problem], Mapping[str, object] | None] | None = None,
+    field_members: Callable[[FieldError], Mapping[str, object] | None] | None = None,
 ) -> tuple[int, dict[str, str], dict[str, object]]:
     """Status, headers and JSON body of a problem response (profile typedintl-problem/1).
 
     A Problem is rendered from the registry. Anything else, and a problem whose params are not
     valid wire values, becomes internal.unexpected: the cause goes to on_internal (with the
     request id) and is never sent. 5xx problems pass their cause to on_internal too. Never raises.
+
+    The other options adapt the profile to an established RFC 9457 one, like createProblems
+    (TypeScript) and WriteOptions (Go): instance_prefix precedes the request id in instance
+    (default urn:typedintl:<contract>:request:); empty_members always sends params ({}), errors
+    ([]) and retryAfter (None when unknown), and params on every errors[] entry; content_type
+    replaces application/problem+json; members and field_members return extension members of
+    the document and of each errors[] entry, sent after the standard members in name order.
+    Names that are not 3+ letters, digits and underscores starting with a letter, or that name a
+    standard member, are never sent. members is called for internal.unexpected too; a hook that
+    raises, or returns a value that is not JSON, makes the response internal.unexpected without
+    extensions.
     """
     # Checked up front, so the internal.unexpected fallback is built from valid values only.
     if not isinstance(request_id, str):
         request_id = None
     if not isinstance(type_base, str):
         type_base = TYPE_BASE
+    # An empty prefix or content type is unset, as in Go and TypeScript.
+    if not isinstance(instance_prefix, str) or not instance_prefix:
+        instance_prefix = None
+    profile = _Profile(type_base, instance_prefix, empty_members is True, members, field_members)
     cause: BaseException | None = None
     if isinstance(error, Problem):
         try:
-            status, body = _problem_document(error, request_id, type_base)
+            status, body = _problem_document(error, request_id, profile)
             if status >= 500:
                 cause = error.cause or error
+        except _MembersError as failed:
+            failed.__cause__ = error
+            status, body = 500, _internal_document(request_id, profile, extend=False)
+            cause = failed
         # Anything a Problem's values raise (RecursionError too): never raises.
         except Exception as invalid:  # noqa: BLE001
             invalid.__cause__ = error
-            status, body, cause = 500, _internal_document(request_id, type_base), invalid
+            status, body, cause = 500, _internal_document(request_id, profile), invalid
     else:
-        status, body, cause = 500, _internal_document(request_id, type_base), error
+        status, body, cause = 500, _internal_document(request_id, profile), error
     if cause is not None and on_internal is not None:
         logged_id = body.get("requestId")
         with contextlib.suppress(Exception):  # logging is best effort
             on_internal(cause, logged_id if isinstance(logged_id, str) else "")
-    headers = {"Content-Type": _PROBLEM_JSON}
-    if contract_header and _CONTRACT_HEADER:
-        headers["Typedintl-Contract"] = _CONTRACT_HEADER
+    if not isinstance(content_type, str) or not content_type:
+        content_type = _PROBLEM_JSON
+    headers = {"Content-Type": content_type}
+    if contract_header and CONTRACT_HEADER:
+        headers["Typedintl-Contract"] = CONTRACT_HEADER
     retry_after = body.get("retryAfter")
     if isinstance(retry_after, int):
         headers["Retry-After"] = str(retry_after)
@@ -410,10 +561,21 @@ def to_problem_document(
     request_id: str | None = None,
     type_base: str = TYPE_BASE,
     on_internal: Callable[[BaseException, str], None] | None = None,
+    instance_prefix: str | None = None,
+    empty_members: bool = False,
+    members: Callable[[Problem], Mapping[str, object] | None] | None = None,
+    field_members: Callable[[FieldError], Mapping[str, object] | None] | None = None,
 ) -> dict[str, object]:
     """The JSON body of problem_response."""
     return problem_response(
-        error, request_id=request_id, type_base=type_base, on_internal=on_internal
+        error,
+        request_id=request_id,
+        type_base=type_base,
+        on_internal=on_internal,
+        instance_prefix=instance_prefix,
+        empty_members=empty_members,
+        members=members,
+        field_members=field_members,
     )[2]
 # typedintl:runtime:end
 

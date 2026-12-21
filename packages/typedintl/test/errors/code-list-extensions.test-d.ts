@@ -78,6 +78,28 @@ describe("code-list extension types", () => {
   });
 });
 
+describe("per-code x-code-list fields", () => {
+  const perCode = defineErrors({
+    name: "errors",
+    version: "1.0.0",
+    domains: ["team"],
+    codes: {
+      "team.denied": { status: 403, "x-code-list": { sessionEffect: "refused" } },
+      "team.gone": { status: 410 },
+    },
+  } as const);
+
+  it("infer a code's own fields and their values", () => {
+    expectTypeOf<CodeListFieldName<typeof perCode>>().toEqualTypeOf<"sessionEffect">();
+    expectTypeOf<CodeListFieldName<typeof perCode, "team.gone">>().toEqualTypeOf<never>();
+    expectTypeOf(codeListField(perCode, "team.denied", "sessionEffect")).toEqualTypeOf<
+      "refused" | undefined
+    >();
+    // @ts-expect-error -- team.gone keeps no sessionEffect
+    codeListField(perCode, "team.gone", "sessionEffect");
+  });
+});
+
 describe("a client registry that wraps one pulled registry", () => {
   it("keeps the base's literal extensions, so the readers still infer codes", () => {
     const clientErrors = defineErrors({

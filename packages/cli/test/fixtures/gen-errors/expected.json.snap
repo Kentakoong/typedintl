@@ -15,7 +15,10 @@
       "since": "1.0.0",
       "status": 409,
       "surface": "field",
-      "title": "Email already registered"
+      "title": "Email already registered",
+      "x-acme": {
+        "legacyCode": 4020
+      }
     },
     "checkout.card_declined": {
       "origin": "server",

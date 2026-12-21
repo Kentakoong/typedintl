@@ -182,6 +182,14 @@ export interface SourceProvider {
    * @param files - Paths relative to the root, and their contents.
    */
   writeFiles?(files: readonly { readonly path: string; readonly content: string }[]): Promise<void>;
+  /**
+   * Deletes a file; a missing one is not an error. Never outside the root (even when writes may
+   * go there) and never through a symlink. Providers without it delete nothing (and say so where
+   * a command would).
+   *
+   * @param path - Path relative to the root.
+   */
+  deleteFile?(path: string): Promise<void>;
 }
 
 /** Options for {@link DiagnosticFormatter.render}. */

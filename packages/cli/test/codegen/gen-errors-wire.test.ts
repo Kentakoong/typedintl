@@ -7,6 +7,7 @@ import {
   createProblems,
   toRegistryJson,
   validateRegistry,
+  type CreateProblemsOptions,
   type ErrorRegistry,
 } from "@typedintl/core/errors";
 import { afterAll, describe, expect, it } from "vitest";
@@ -63,6 +64,10 @@ async function goModule(registry: string, main: string): Promise<string> {
   writeFileSync(join(dir, "main.go"), main);
   return dir;
 }
+
+/** Names a Go file declares at the top level (methods by their receiver type). */
+const declared = (content: string): string[] =>
+  [...content.matchAll(/^(?:func|type|var) (?:\(\w+ \*?)?(\w+)/gmu)].map((match) => match[1] ?? "");
 
 /** A directory with the generated module as `apierrors.py` and `main.py`. */
 async function pyModule(registry: string, main: string): Promise<string> {
@@ -297,7 +302,15 @@ const CASES: readonly WireCase[] = [
   },
 ];
 
-const GO_MAIN = `package main
+/** Extra declarations and WriteOptions fields of a Go main (a wire profile). */
+interface GoProfile {
+  readonly decls: string;
+  readonly options: string;
+}
+
+const NO_GO_PROFILE: GoProfile = { decls: "", options: "" };
+
+const goMain = (profile = NO_GO_PROFILE): string => `package main
 
 import (
 	"encoding/json"
@@ -312,7 +325,7 @@ import (
 var _ = errors.New
 
 func ptr[T any](v T) *T { return &v }
-
+${profile.decls}
 type result struct {
 	Status   int               \`json:"status"\`
 	Headers  map[string]string \`json:"headers"\`
@@ -329,7 +342,7 @@ func main() {
 	out := []result{}
 	for _, err := range cases {
 		notified := 0
-		opts := e.WriteOptions{OnInternal: func(error, string) { notified++ }}
+		opts := e.WriteOptions{OnInternal: func(error, string) { notified++ }${profile.options}}
 		status, header, body := e.RenderProblem(err, "${REQUEST_ID}", opts)
 		headers := map[string]string{}
 		for key := range header {
@@ -341,13 +354,21 @@ func main() {
 }
 `;
 
-const PY_MAIN = `import json
+/** Extra definitions and problem_response keyword arguments of a Python main (a wire profile). */
+interface PyProfile {
+  readonly defs: string;
+  readonly kwargs: string;
+}
+
+const NO_PY_PROFILE: PyProfile = { defs: "", kwargs: "" };
+
+const pyMain = (profile = NO_PY_PROFILE): string => `import json
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import apierrors as e
 
 ICT = timezone(timedelta(hours=7))
-
+${profile.defs}
 
 def make(build):
     """The problem, or the error a constructor raised for an invalid value."""
@@ -364,11 +385,333 @@ out = []
 for error in cases:
     calls = []
     status, headers, body = e.problem_response(
-        error, request_id="${REQUEST_ID}", on_internal=lambda cause, rid: calls.append(rid))
+        error, request_id="${REQUEST_ID}", on_internal=lambda cause, rid: calls.append(rid)${profile.kwargs})
     out.append({"status": status, "headers": {k.lower(): v for k, v in headers.items()}, "body": body,
                 "notified": len(calls)})
 print(json.dumps(out))
 `;
+
+/** The vendor field `x-acme.legacyCode` of a code of the fixture, or null. */
+function legacyCode(code: string): unknown {
+  const registry: unknown = JSON.parse(FIXTURE);
+  const codes = isObject(registry) ? registry["codes"] : undefined;
+  const def = isObject(codes) ? codes[code] : undefined;
+  const acme = isObject(def) ? def["x-acme"] : undefined;
+  return isObject(acme) ? (acme["legacyCode"] ?? null) : null;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const TS_PROFILE: CreateProblemsOptions<ErrorRegistry> = {
+  instancePrefix: "urn:acme:request:",
+  emptyMembers: true,
+  contentType: "application/problem+json; charset=utf-8",
+  members: (problem) => {
+    if (problem.code === "upload.too_large") throw new Error("members failed");
+    return { legacyCode: legacyCode(problem.code), type: "spoof", ab: 1, zz_top: "x" };
+  },
+  fieldMembers: (field) => ({ legacyCode: legacyCode(field.code), code: "spoof" }),
+};
+
+const GO_PROFILE: GoProfile = {
+  decls: `
+func legacy(code e.Code) any {
+	var acme struct {
+		LegacyCode *int \`json:"legacyCode"\`
+	}
+	raw, ok := e.Registry[code].Extensions["x-acme"]
+	if ok && json.Unmarshal(raw, &acme) == nil && acme.LegacyCode != nil {
+		return *acme.LegacyCode
+	}
+	return nil
+}
+
+func members(p *e.Problem) map[string]any {
+	if p.Code == e.CodeUploadTooLarge {
+		panic("members failed")
+	}
+	return map[string]any{"legacyCode": legacy(p.Code), "type": "spoof", "ab": 1, "zz_top": "x"}
+}
+
+func fieldMembers(f e.FieldError) map[string]any {
+	return map[string]any{"legacyCode": legacy(f.Code), "code": "spoof"}
+}
+`,
+  options: `, InstancePrefix: "urn:acme:request:", EmptyMembers: true,
+			ContentType: "application/problem+json; charset=utf-8", Members: members, FieldMembers: fieldMembers`,
+};
+
+const PY_PROFILE: PyProfile = {
+  defs: `
+
+def legacy(code):
+    meta = e.REGISTRY.get(code)
+    acme = meta.extensions.get("x-acme") if meta is not None else None
+    return acme.get("legacyCode") if isinstance(acme, dict) else None
+
+
+def members(problem):
+    if problem.code == "upload.too_large":
+        raise RuntimeError("members failed")
+    return {"legacyCode": legacy(problem.code), "type": "spoof", "ab": 1, "zz_top": "x"}
+
+
+def field_members(field):
+    return {"legacyCode": legacy(field.code), "code": "spoof"}
+`,
+  kwargs: `,
+        instance_prefix="urn:acme:request:", empty_members=True,
+        content_type="application/problem+json; charset=utf-8", members=members,
+        field_members=field_members`,
+};
+
+/** A service package with its own Code, FieldError, constructors and problem writer. */
+const OWN_GO = `package apierr
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// Code is the service's own error code type.
+type Code string
+
+// FieldError is the service's own field error.
+type FieldError struct {
+	Field string
+	Code  Code
+}
+
+// Problem is the service's own problem.
+type Problem struct {
+	Code   Code
+	Params any
+}
+
+func (p *Problem) Error() string { return string(p.Code) }
+
+// NewAuthEmailTaken is the service's own constructor.
+func NewAuthEmailTaken(p AuthEmailTakenParams) *Problem {
+	return &Problem{Code: CodeAuthEmailTaken, Params: p}
+}
+
+// Write renders a problem with the service's own profile, from the generated Registry.
+func Write(p *Problem) ([]byte, error) {
+	meta, ok := Registry[p.Code]
+	if !ok {
+		return nil, fmt.Errorf("unknown code %q", p.Code)
+	}
+	var acme struct {
+		LegacyCode int \`json:"legacyCode"\`
+	}
+	if err := json.Unmarshal(meta.Extensions["x-acme"], &acme); err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{
+		"type": TypeBase + string(p.Code), "title": meta.Title, "status": meta.Status,
+		"code": p.Code, "legacyCode": acme.LegacyCode,
+	})
+}
+`;
+
+const OWN_GO_MAIN = `package main
+
+import (
+	"encoding/json"
+	"os"
+
+	e "owntest/apierr"
+)
+
+func main() {
+	written, err := e.Write(e.NewAuthEmailTaken(e.AuthEmailTakenParams{Email: "taken@example.com"}))
+	if err != nil {
+		panic(err)
+	}
+	params, err := json.Marshal(e.AuthEmailTakenParams{Email: "taken@example.com"})
+	if err != nil {
+		panic(err)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"header":   e.ContractHeader,
+		"typeBase": e.TypeBase,
+		"codes":    len(e.Registry),
+		"acme":     e.Registry[e.CodeAuthEmailTaken].Extensions["x-acme"],
+		"items":    e.Registry[e.CodeOrdersUnavailable].Params[0],
+		"params":   json.RawMessage(params),
+		"written":  json.RawMessage(written),
+	})
+}
+`;
+
+/** The service's own params types, next to OWN_GO, for a registry file without params structs. */
+const OWN_GO_PARAMS = `package apierr
+
+// AuthEmailTakenParams is the service's own params type.
+type AuthEmailTakenParams struct {
+	Email string \`json:"email"\`
+}
+
+// Money and DateTime are the service's own types of the same names as typedintl's.
+type Money struct{ Minor int64 }
+
+// DateTime is an instant, as the service sends it.
+type DateTime string
+`;
+
+/** A service package of its own types, imported by the mapped registry file. */
+const ACME_TYPES_GO = `package types
+
+// MoneyMinor is an amount in minor units.
+type MoneyMinor struct {
+	Amount   int64  \`json:"amount"\`
+	Currency string \`json:"currency"\`
+}
+`;
+
+const MAPPED_GO_MAIN = `package main
+
+import (
+	"encoding/json"
+	"os"
+	"time"
+
+	e "example.com/acme/apierr"
+	"example.com/acme/types"
+)
+
+func main() {
+	changed := time.Date(2026, 9, 30, 12, 0, 0, 0, time.UTC)
+	price := e.BillingPriceChangedParams{
+		Currency:  "EUR",
+		Tier:      e.PlanTierPro,
+		Total:     types.MoneyMinor{Amount: 1999, Currency: "EUR"},
+		ChangedAt: &changed,
+	}
+	quota := e.BillingQuotaExceededParams{Limit: 10, RetryIn: 90 * time.Second, Used: 10.5}
+	upload := e.UploadTooLargeParams{Size: 2048}
+	_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"price": price, "quota": quota, "upload": upload})
+}
+`;
+
+/**
+ * Allocations of RenderProblem without profile options, pinned at what the writer took before
+ * the options existed: setting none must cost nothing. testing.AllocsPerRun, so no timing.
+ */
+const GO_ALLOCS_TEST = `package apierrors
+
+import (
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+)
+
+func TestEnumMarshalJSON(t *testing.T) {
+	values := map[string][]json.Marshaler{
+		"length_unit": {LengthUnitCharacters, LengthUnitItems},
+		"plan_tier":   {PlanTierEnterprise, PlanTierFree, PlanTierPro},
+	}
+	if len(Enums) != len(values) {
+		t.Fatalf("Enums has %d enums, want %d", len(Enums), len(values))
+	}
+	for name, marshalers := range values {
+		if len(Enums[name]) != len(marshalers) {
+			t.Fatalf("Enums[%q] = %v", name, Enums[name])
+		}
+		for index, value := range marshalers {
+			got, err := value.MarshalJSON()
+			want, _ := json.Marshal(Enums[name][index])
+			if err != nil || string(got) != string(want) || cap(got) != len(got) {
+				t.Errorf("%s %d: %s (cap %d), %v; want %s", name, index, got, cap(got), err, want)
+			}
+			if allocs := testing.AllocsPerRun(200, func() { _, _ = value.MarshalJSON() }); allocs != 1 {
+				t.Errorf("%s %d: MarshalJSON allocates %.0f times, want 1", name, index, allocs)
+			}
+		}
+	}
+	if _, err := json.Marshal(struct{ Tier PlanTier }{"gold"}); err == nil {
+		t.Error("an unknown value was encoded")
+	}
+	out, err := json.Marshal(struct {
+		Tier PlanTier \`json:"tier"\`
+	}{PlanTierPro})
+	if err != nil || string(out) != \`{"tier":"pro"}\` {
+		t.Errorf("%s, %v", out, err)
+	}
+}
+
+// A caller may write to what MarshalJSON returns: no later marshal, here or in another
+// goroutine, sees it. Run with -race.
+func TestEnumMarshalJSONOwned(t *testing.T) {
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 500 {
+				got, err := LengthUnitCharacters.MarshalJSON()
+				if err != nil || string(got) != \`"characters"\` {
+					t.Errorf("worker %d: %s, %v", worker, got, err)
+					return
+				}
+				got[1] = 'C'
+				got = append(got[:0], "overwritten"...)
+				out, err := json.Marshal(map[string]any{"u": LengthUnitCharacters, "t": PlanTierPro})
+				if err != nil || string(out) != \`{"t":"pro","u":"characters"}\` {
+					t.Errorf("worker %d: %s, %v (after writing %s)", worker, out, err, got)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func BenchmarkEnumMarshalJSON(b *testing.B) {
+	value := PlanTierEnterprise
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := value.MarshalJSON(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestRenderAllocations(t *testing.T) {
+	fields := NewValidationFailed().WithFields(
+		FieldValidationMinLength("name", ValidationMinLengthParams{Min: 3}),
+		FieldValidationMinLength("email", ValidationMinLengthParams{Min: 5}),
+		FieldAuthEmailTaken("email", AuthEmailTakenParams{Email: "a@example.com"}),
+	)
+	cases := []struct {
+		name string
+		err  error
+		max  float64
+	}{
+		{"3 field errors", fields, 60},
+		{"simple", NewAuthEmailTaken(AuthEmailTakenParams{Email: "a@example.com"}), 29},
+		{"unknown error", errors.New("boom"), 15},
+	}
+	for _, c := range cases {
+		allocs := testing.AllocsPerRun(200, func() { RenderProblem(c.err, "req_fixed", WriteOptions{}) })
+		t.Logf("%s: %.0f allocs", c.name, allocs)
+		if allocs > c.max {
+			t.Errorf("%s: %.0f allocs, more than %.0f", c.name, allocs, c.max)
+		}
+	}
+}
+`;
+
+const obj = (value: unknown): Record<string, unknown> => (isObject(value) ? value : {});
+
+/** Member order of a document and of each errors[] entry (params keep their own order). */
+function order(rendered: Rendered | undefined): unknown {
+  const body = obj(rendered?.body);
+  const errors: unknown[] = Array.isArray(body["errors"]) ? body["errors"] : [];
+  return [Object.keys(body), errors.map((entry) => Object.keys(obj(entry)))];
+}
 
 interface Rendered {
   readonly status: number;
@@ -406,11 +749,12 @@ function tsRenderedFrom(registryText: string, cases: readonly TsCase[]): Rendere
   });
 }
 
-function tsRendered(): Rendered[] {
+function tsRendered(profile: CreateProblemsOptions<ErrorRegistry> = {}): Rendered[] {
   const registry = toRegistryJson(JSON.parse(FIXTURE));
   if (!isErrorRegistry(registry)) throw new TypeError("invalid fixture");
   let notified = 0;
   const problems = createProblems(registry, {
+    ...profile,
     requestId: () => REQUEST_ID,
     onInternal: () => {
       notified += 1;
@@ -711,12 +1055,12 @@ function runTool(tool: "mypy" | "ruff", args: readonly string[], cwd: string): v
 
 describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3)", () => {
   it("render the same problem documents as createProblems for every param type", async () => {
-    const goDir = await goModule(FIXTURE, GO_MAIN);
+    const goDir = await goModule(FIXTURE, goMain());
     expect(run("gofmt", ["-l", "apierrors"], goDir)).toBe("");
     run("go", ["vet", "./apierrors"], goDir);
     run("go", ["build", "-tags", "release", "./apierrors"], goDir);
     const go = parseRendered(run("go", ["run", "."], goDir));
-    const pyDir = await pyModule(FIXTURE, PY_MAIN);
+    const pyDir = await pyModule(FIXTURE, pyMain());
     const py = parseRendered(run("python3", ["main.py"], pyDir));
     const ts = tsRendered();
     expect(ts).toHaveLength(CASES.length);
@@ -728,6 +1072,329 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
       text.includes("hunter2"),
     );
     expect(leaked).toBe(false);
+  }, 180_000);
+
+  it("apply the same wire profile options as createProblems, member order included", async () => {
+    // An established profile: its own instance prefix, always-present empty members, a charset
+    // and an extension member read from the code's vendor field. Hooks that name a standard
+    // member or an invalid name are ignored; a failing hook gives internal.unexpected.
+    const goDir = await goModule(FIXTURE, goMain(GO_PROFILE));
+    run("go", ["vet", "."], goDir);
+    const go = parseRendered(run("go", ["run", "."], goDir));
+    const py = parseRendered(
+      run("python3", ["main.py"], await pyModule(FIXTURE, pyMain(PY_PROFILE))),
+    );
+    const ts = tsRendered(TS_PROFILE);
+    CASES.forEach((wireCase, index) => {
+      const expected = { case: wireCase.name, ...ts[index], order: order(ts[index]) };
+      expect({ case: wireCase.name, ...go[index], order: order(go[index]) }).toEqual(expected);
+      expect({ case: wireCase.name, ...py[index], order: order(py[index]) }).toEqual(expected);
+    });
+    const taken = ts[0]?.body;
+    expect(taken).toMatchObject({
+      instance: `urn:acme:request:${REQUEST_ID}`,
+      params: { email: "taken@example.com" },
+      errors: [],
+      retryAfter: null,
+      legacyCode: 1001,
+      zz_top: "x",
+    });
+    expect(Object.keys(taken ?? {}).slice(-2)).toEqual(["legacyCode", "zz_top"]);
+    expect(ts[0]?.headers["content-type"]).toBe("application/problem+json; charset=utf-8");
+    // The failing hook (upload.too_large) leaves internal.unexpected without extensions.
+    const failed = ts[CASES.findIndex((wireCase) => wireCase.name.startsWith("bytes"))]?.body;
+    expect(failed).toMatchObject({ code: "internal.unexpected", params: {}, errors: [] });
+    expect(failed).not.toHaveProperty("legacyCode");
+  }, 180_000);
+
+  it("--runtime none --code-type compiles in a package with its own Code, FieldError and New*", async () => {
+    const dir = tempDir();
+    const sources = createMemorySourceProvider({ "r.json": FIXTURE });
+    const result = await generateErrors(sources, {
+      lang: "go",
+      registry: "r.json",
+      out: "apierr/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      codeType: "Code",
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.files).toEqual([]);
+    expect(result.content).not.toMatch(/^func New|^type (Code|FieldError|Problem|WriteOptions) /mu);
+    mkdirSync(join(dir, "apierr"));
+    writeFileSync(join(dir, "apierr/contract_gen.go"), result.content);
+    writeFileSync(join(dir, "apierr/own.go"), OWN_GO);
+    writeFileSync(join(dir, "go.mod"), "module owntest\n\ngo 1.24\n");
+    writeFileSync(join(dir, "main.go"), OWN_GO_MAIN);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    run("go", ["vet", "./..."], dir);
+    const out: unknown = JSON.parse(run("go", ["run", "."], dir));
+    expect(out).toEqual({
+      header: "codegen-api@2.1.0",
+      typeBase: "https://errors.example.com/",
+      codes: Object.keys(obj(toRegistryJson(JSON.parse(FIXTURE))["codes"])).length,
+      acme: {
+        aliases: ["EMAIL_TAKEN", "<dup>"],
+        legacyCode: 1001,
+        public: false,
+        replaced: null,
+        weight: 0.5,
+      },
+      items: {
+        Name: "items",
+        Type: "list",
+        Enum: "",
+        Optional: false,
+        Of: {
+          Name: "",
+          Type: "object",
+          Enum: "",
+          Optional: false,
+          Of: null,
+          Fields: [
+            {
+              Name: "quantity",
+              Type: "integer",
+              Enum: "",
+              Optional: false,
+              Of: null,
+              Fields: null,
+            },
+            { Name: "sku", Type: "string", Enum: "", Optional: false, Of: null, Fields: null },
+            {
+              Name: "kind",
+              Type: "enum",
+              Enum: "plan_tier",
+              Optional: true,
+              Of: null,
+              Fields: null,
+            },
+            { Name: "price", Type: "money", Enum: "", Optional: true, Of: null, Fields: null },
+            { Name: "until", Type: "datetime", Enum: "", Optional: true, Of: null, Fields: null },
+          ],
+        },
+        Fields: null,
+      },
+      params: { email: "taken@example.com" },
+      written: {
+        type: "https://errors.example.com/auth.email_taken",
+        title: "Email already registered",
+        status: 409,
+        code: "auth.email_taken",
+        legacyCode: 1001,
+      },
+    });
+  }, 180_000);
+
+  it("RenderProblem without options allocates no more than before the options, and enum values encode in one allocation, owned by the caller", async () => {
+    const dir = await goModule(FIXTURE, "package main\n\nfunc main() {}\n");
+    writeFileSync(join(dir, "apierrors/alloc_test.go"), GO_ALLOCS_TEST);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    const out = run(
+      "go",
+      [
+        "test",
+        "-count=1",
+        "-run",
+        "TestRenderAllocations|TestEnumMarshalJSON$",
+        "-bench",
+        "BenchmarkEnumMarshalJSON",
+        "-benchtime",
+        "1000x",
+        "-v",
+        "./apierrors",
+      ],
+      dir,
+    );
+    expect(out).toMatch(/3 field errors: \d+ allocs/u);
+    expect(out).toMatch(/--- PASS: TestEnumMarshalJSON/u);
+    expect(out).toMatch(
+      /BenchmarkEnumMarshalJSON\S*\s+1000\s+\S+ ns\/op\s+16 B\/op\s+1 allocs\/op/u,
+    );
+    const raced = run(
+      "go",
+      ["test", "-race", "-run", "TestEnumMarshalJSONOwned", "-v", "./apierrors"],
+      dir,
+    );
+    expect(raced).toMatch(/--- PASS: TestEnumMarshalJSONOwned/u);
+  }, 240_000);
+
+  it("--params none compiles in a package with its own New<Code> and params types", async () => {
+    const dir = tempDir();
+    const sources = createMemorySourceProvider({ "r.json": FIXTURE });
+    const result = await generateErrors(sources, {
+      lang: "go",
+      registry: "r.json",
+      out: "apierr/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      codeType: "Code",
+      params: "none",
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.content).not.toMatch(/Params struct|^type (DateTime|Money) /mu);
+    mkdirSync(join(dir, "apierr"));
+    writeFileSync(join(dir, "apierr/contract_gen.go"), result.content);
+    writeFileSync(join(dir, "apierr/own.go"), OWN_GO);
+    writeFileSync(join(dir, "apierr/own_params.go"), OWN_GO_PARAMS);
+    writeFileSync(join(dir, "go.mod"), "module owntest\n\ngo 1.24\n");
+    writeFileSync(join(dir, "main.go"), OWN_GO_MAIN);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    run("go", ["vet", "./..."], dir);
+    const out: unknown = JSON.parse(run("go", ["run", "."], dir));
+    expect(out).toMatchObject({
+      header: "codegen-api@2.1.0",
+      // The registry metadata still describes every param.
+      items: { Name: "items", Type: "list", Of: { Type: "object" } },
+      params: { email: "taken@example.com" },
+      written: { code: "auth.email_taken", legacyCode: 1001, status: 409 },
+    });
+  }, 180_000);
+
+  it("--go-type compiles with time.Time, time.Duration and a type of the service", async () => {
+    const dir = tempDir();
+    const sources = createMemorySourceProvider({ "r.json": FIXTURE });
+    const result = await generateErrors(sources, {
+      lang: "go",
+      registry: "r.json",
+      out: "apierr/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      goTypes: {
+        datetime: "time.Time",
+        duration_seconds: "time.Duration",
+        money: "example.com/acme/types.MoneyMinor",
+        bytes: "int64",
+        currency: "string",
+      },
+    });
+    expect(result.issues).toEqual([]);
+    for (const sub of ["apierr", "types"]) mkdirSync(join(dir, sub));
+    writeFileSync(join(dir, "apierr/contract_gen.go"), result.content);
+    writeFileSync(join(dir, "types/types.go"), ACME_TYPES_GO);
+    writeFileSync(join(dir, "go.mod"), "module example.com/acme\n\ngo 1.24\n");
+    writeFileSync(join(dir, "main.go"), MAPPED_GO_MAIN);
+    expect(run("gofmt", ["-l", "."], dir)).toBe("");
+    run("go", ["vet", "./..."], dir);
+    const out: unknown = JSON.parse(run("go", ["run", "."], dir));
+    // The service's types encode themselves (time.Duration in nanoseconds: a service converts it
+    // to the seconds of the wire when it writes the problem); the generated file only names them.
+    expect(out).toEqual({
+      price: {
+        currency: "EUR",
+        tier: "pro",
+        total: { amount: 1999, currency: "EUR" },
+        changedAt: "2026-09-30T12:00:00Z",
+      },
+      quota: { limit: 10, overLimit: false, retryIn: 90_000_000_000, used: 10.5 },
+      upload: { size: 2048 },
+    });
+  }, 180_000);
+
+  it("--runtime none gives a Python data module that type-checks and runs", async () => {
+    const sources = createMemorySourceProvider({ "r.json": FIXTURE });
+    const full = await generateErrors(sources, { lang: "py", registry: "r.json" });
+    const result = await generateErrors(sources, {
+      lang: "py",
+      registry: "r.json",
+      runtime: "none",
+    });
+    expect(result.issues).toEqual([]);
+    expect(result.content).not.toMatch(/^def |^class (Problem|FieldError|Money)\b|_ENUM_VALUES/mu);
+    expect(result.content.length).toBeLessThan(full.content.length / 2);
+    const dir = tempDir();
+    writeFileSync(join(dir, "apierrors.py"), result.content);
+    writeFileSync(
+      join(dir, "main.py"),
+      `import json
+
+import apierrors as e
+
+meta = e.REGISTRY["auth.email_taken"]
+items = e.REGISTRY["orders.unavailable"].params[0]
+params: e.AuthEmailTakenParams = {"email": "taken@example.com"}
+print(json.dumps({
+    "header": e.CONTRACT_HEADER,
+    "acme": meta.extensions["x-acme"],
+    "items": [items.name, items.type, items.of.type if items.of else None,
+              [field.name for field in items.of.fields] if items.of else None],
+    "params": params,
+    "runtime": hasattr(e, "problem_response") or hasattr(e, "auth_email_taken"),
+    "enums": e.ENUMS,
+}))
+`,
+    );
+    runTool("mypy", ["--strict", "--python-version", "3.11", "apierrors.py", "main.py"], dir);
+    runTool("ruff", ["check", "--no-cache", "apierrors.py"], dir);
+    expect(JSON.parse(run("python3", ["main.py"], dir))).toEqual({
+      header: "codegen-api@2.1.0",
+      acme: {
+        aliases: ["EMAIL_TAKEN", "<dup>"],
+        legacyCode: 1001,
+        public: false,
+        replaced: null,
+        weight: 0.5,
+      },
+      items: ["items", "list", "object", ["quantity", "sku", "kind", "price", "until"]],
+      params: { email: "taken@example.com" },
+      runtime: false,
+      enums: { length_unit: ["characters", "items"], plan_tier: ["enterprise", "free", "pro"] },
+    });
+  }, 180_000);
+
+  it("runtime-less output declares only the wire types its params use", async () => {
+    // A money param and nothing else: Money keeps its currency check, no other wire type is
+    // declared, and a registry without enums or money declares none of their helpers either.
+    const lean = JSON.stringify({
+      name: "lean-api",
+      version: "1.0.0",
+      typeBase: "https://errors.example.com/",
+      domains: ["billing"],
+      codes: {
+        "billing.charge_failed": { status: 402, params: { total: { type: "money" } } },
+        "billing.down": { status: 503 },
+      },
+    });
+    const bare = JSON.stringify({
+      name: "bare-api",
+      version: "1.0.0",
+      typeBase: "https://errors.example.com/",
+      domains: ["billing"],
+      codes: { "billing.down": { status: 503 } },
+    });
+    const sources = createMemorySourceProvider({ "lean.json": lean, "bare.json": bare });
+    const wire = ["DateTime", "Date", "DateOf", "DurationSeconds", "Money", "Bytes", "Currency"];
+    const helpers = ["typedintlIsCurrency", "typedintlEnumError", "typedintlMarshalJSON"];
+    const cases = [
+      ["lean.json", ["Money", "typedintlIsCurrency"]],
+      ["bare.json", []],
+    ] as const;
+    const check = async ([registry, wanted]: (typeof cases)[number]): Promise<void> => {
+      const go = await generateErrors(sources, {
+        lang: "go",
+        registry,
+        out: "lean/lean_gen.go",
+        package: "lean",
+        runtime: "none",
+      });
+      expect(go.issues).toEqual([]);
+      const names = new Set(declared(go.content));
+      expect([...wire, ...helpers].filter((name) => names.has(name))).toEqual(wanted);
+      expect(go.content).toContain("var Enums = map[string][]string{}");
+      const dir = tempDir();
+      mkdirSync(join(dir, "lean"));
+      writeFileSync(join(dir, "lean/lean_gen.go"), go.content);
+      writeFileSync(join(dir, "go.mod"), "module leantest\n\ngo 1.24\n");
+      expect(run("gofmt", ["-l", "."], dir)).toBe("");
+      run("go", ["vet", "./..."], dir);
+      const py = await generateErrors(sources, { lang: "py", registry, runtime: "none" });
+      expect(py.content.includes("class MoneyWire")).toBe(wanted.length > 0);
+      writeFileSync(join(dir, "lean.py"), py.content);
+      runTool("mypy", ["--strict", "--python-version", "3.11", "lean.py"], dir);
+      runTool("ruff", ["check", "--no-cache", "lean.py"], dir);
+      expect(run("python3", ["-c", "import lean; print(dict(lean.ENUMS))"], dir).trim()).toBe("{}");
+    };
+    await Promise.all(cases.map((item) => check(item)));
   }, 180_000);
 
   it("round-trip hostile registry strings unchanged and compile", async () => {

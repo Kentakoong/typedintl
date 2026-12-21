@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -87,6 +87,14 @@ const tempDirs: string[] = [];
 afterAll(async () => {
   await Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true })));
 });
+/** One target per language, for a pull that only renames their paths. */
+const caseTargets = (go: string, json: string, py: string) =>
+  [
+    { lang: "go", file: `internal/${go}/c.go`, package: "apierr" },
+    { lang: "json", file: json },
+    { lang: "py", file: `${py}/c.py` },
+  ] as const;
+
 async function tempProject(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "typedintl-contract-test-"));
   tempDirs.push(dir);
@@ -759,9 +767,274 @@ describe("contract pull --gen go: / py:", () => {
       lang: "py",
       file: "app/api_errors.py",
     });
-    for (const bad of ["ts:x.ts,package=a", "go:x.go,package=func", "go:x.go,pkg=a", "go:"]) {
+    expect(
+      parseGenTarget("go:x/contract_gen.go,package=apierr,runtime=none,code-type=Code"),
+    ).toEqual({
+      lang: "go",
+      file: "x/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      codeType: "Code",
+    });
+    expect(parseGenTarget("go:x.go,runtime=none,params=none")).toEqual({
+      lang: "go",
+      file: "x.go",
+      runtime: "none",
+      params: "none",
+    });
+    // go-type mappings: ;-separated, or the option repeated; recorded by param type.
+    const mapped = {
+      lang: "go",
+      file: "x.go",
+      runtime: "none",
+      goTypes: {
+        datetime: "time.Time",
+        duration_seconds: "time.Duration",
+        money: "example.com/acme/types.MoneyMinor",
+      },
+    };
+    expect(
+      parseGenTarget(
+        "go:x.go,runtime=none,go-type=money=example.com/acme/types.MoneyMinor;datetime=time.Time;duration_seconds=time.Duration",
+      ),
+    ).toEqual(mapped);
+    expect(
+      parseGenTarget(
+        "go:x.go,go-type=duration_seconds=time.Duration,runtime=none,go-type=datetime=time.Time;money=example.com/acme/types.MoneyMinor",
+      ),
+    ).toEqual(mapped);
+    expect(parseGenTarget("py:app/contract.py,runtime=none")).toEqual({
+      lang: "py",
+      file: "app/contract.py",
+      runtime: "none",
+    });
+    for (const bad of [
+      "ts:x.ts,package=a",
+      "go:x.go,package=func",
+      "go:x.go,pkg=a",
+      "go:",
+      "ts:x.ts,runtime=none",
+      "go:x.go,runtime=lean",
+      "go:x.go,code-type=Code",
+      "go:x.go,runtime=none,code-type=func",
+      "py:x.py,runtime=none,code-type=Code",
+      "go:x.go,params=none",
+      "go:x.go,runtime=none,params=full",
+      "py:x.py,runtime=none,params=none",
+      "go:x.go,go-type=datetime=time.Time",
+      "py:x.py,runtime=none,go-type=datetime=time.Time",
+      "go:x.go,runtime=none,params=none,go-type=datetime=time.Time",
+      "go:x.go,runtime=none,go-type=enum=string",
+      "go:x.go,runtime=none,go-type=datetime=func",
+      "go:x.go,runtime=none,go-type=datetime=time.Time;datetime=string",
+    ]) {
       expect(() => parseGenTarget(bad)).toThrow(/Invalid --gen/u);
     }
+  });
+
+  it("a runtime=none target generates and locks one file, and regenerates the same way", async () => {
+    const { sources, run, stdout } = memory();
+    const go = "internal/apierr/contract_gen.go";
+    expect(
+      await run(
+        "contract",
+        "pull",
+        "--from",
+        "upstream/errors.registry.json",
+        "--gen",
+        `go:${go},package=apierr,runtime=none,code-type=Code`,
+        "--gen",
+        "py:app/contract.py,runtime=none",
+      ),
+    ).toBe(0);
+    const lock = await readLock(sources);
+    expect(lock.targets).toEqual([
+      { lang: "go", out: go, package: "apierr", runtime: "none", codeType: "Code" },
+      { lang: "py", out: "app/contract.py", runtime: "none" },
+    ]);
+    expect(Object.keys(lock.generated).toSorted()).toEqual(["app/contract.py", go]);
+    expect(await read(sources, go)).not.toContain("func New");
+    expect(await read(sources, "app/contract.py")).not.toContain("def problem_response");
+    await expect(sources.readFile("internal/apierr/problem.go")).rejects.toThrow(/not found/u);
+    stdout.length = 0;
+    expect(await run("contract", "check")).toBe(0);
+    // A later pull without --gen keeps the recorded options.
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    expect(await read(sources, go)).not.toContain("func New");
+    expect(await run("contract", "check")).toBe(0);
+  });
+
+  it("a switch to runtime=none removes the runtime files, and check flags any left", async () => {
+    const { sources, run, stdout, stderr } = memory();
+    const go = "internal/apierr/contract_gen.go";
+    const from = ["contract", "pull", "--from", "upstream/errors.registry.json"] as const;
+    expect(await run(...from, "--gen", `go:${go},package=apierr`)).toBe(0);
+    const runtime = ["problem.go", "problem_strict.go", "problem_release.go"].map(
+      (name) => `internal/apierr/${name}`,
+    );
+    const original = await read(sources, runtime[0] ?? "");
+    // A changed runtime file is its owner's: it stays, with a warning.
+    await sources.writeFile(runtime[2] ?? "", `${original}// kept\n`);
+    stdout.length = 0;
+    expect(await run(...from, "--gen", `go:${go},package=apierr,runtime=none`)).toBe(0);
+    expect(stdout.at(-1)).toBe(`Removed ${runtime[0]}, ${runtime[1]} (no longer generated)`);
+    expect(stderr.join("\n")).toContain(
+      `left in place (changed since, or not a file a pull deletes): ${runtime[2]}`,
+    );
+    await expect(sources.readFile(runtime[0] ?? "")).rejects.toThrow(/not found/u);
+    expect(await read(sources, runtime[2] ?? "")).toContain("// kept");
+    // The package would not compile with it: check says so.
+    stdout.length = 0;
+    expect(await run("contract", "check")).toBe(1);
+    expect(stdout.join("\n")).toContain(`[contract-generated-stray] ${runtime[2]}`);
+    await sources.deleteFile?.(runtime[2] ?? "");
+    expect(await run("contract", "check")).toBe(0);
+    // A file of the service's own next to it is not the contract's business.
+    await sources.writeFile(runtime[0] ?? "", "package apierr\n");
+    expect(await run("contract", "check")).toBe(0);
+  });
+
+  it("deletes only what the previous lock's targets generated, inside the root", async () => {
+    const dir = await tempProject();
+    const outside = await tempProject();
+    const precious = "precious\n";
+    await writeFile(path.join(dir, "r.json"), TEXT);
+    await mkdir(path.join(dir, ".git"));
+    await mkdir(path.join(dir, "real"));
+    await writeFile(path.join(outside, "precious.txt"), precious);
+    for (const file of ["notes.txt", "own.txt", ".git/HEAD", "real/precious.txt"]) {
+      // oxlint-disable-next-line no-await-in-loop -- Setup, in order.
+      await writeFile(path.join(dir, file), precious);
+    }
+    await symlink(path.join(dir, "own.txt"), path.join(dir, "link.txt"));
+    await symlink(path.join(dir, "real"), path.join(dir, "od"));
+    const trusted = createDiskSourceProvider(dir, { allowOutsideRoot: true });
+    const gen = [
+      { lang: "go", file: "internal/apierr/c.go", package: "apierr", runtime: "none" },
+    ] as const;
+    const options = { from: "r.json", gen };
+    expect((await pullContract(trusted, options)).issues).toEqual([]);
+    // A hand-made lock: targets and generated entries that name files a pull must never delete,
+    // each with the file's right hash.
+    const lockFile = path.join(dir, "errors.registry.lock.json");
+    const lock: unknown = JSON.parse(await readFile(lockFile, "utf8"));
+    if (!isLockJson(lock)) throw new TypeError("not a lock");
+    const traps = [
+      "notes.txt",
+      ".git/HEAD",
+      "../" + path.basename(outside) + "/precious.txt",
+      path.join(outside, "precious.txt"),
+      "link.txt",
+      "od/precious.txt",
+      "errors.registry.json",
+      "errors.registry.lock.json",
+    ];
+    const hash = fileHash(precious);
+    const crafted = {
+      ...lock,
+      targets: [
+        ...(Array.isArray(lock.targets) ? (lock.targets as unknown[]) : []),
+        ...traps.map((out) => ({ lang: "json", out })),
+      ],
+      generated: {
+        ...lock.generated,
+        ...Object.fromEntries([...traps, "own.txt"].map((file) => [file, hash])),
+      },
+    };
+    await writeFile(lockFile, `${JSON.stringify(crafted, null, 2)}\n`);
+    const result = await pullContract(trusted, options);
+    expect(result.issues).toEqual([]);
+    expect(result.removed).toEqual([]);
+    for (const file of ["notes.txt", "own.txt", ".git/HEAD", "real/precious.txt"]) {
+      // oxlint-disable-next-line no-await-in-loop -- One file at a time.
+      expect(await readFile(path.join(dir, file), "utf8")).toBe(precious);
+    }
+    expect(await readFile(path.join(outside, "precious.txt"), "utf8")).toBe(precious);
+    expect(await readFile(path.join(dir, "errors.registry.json"), "utf8")).toBe(TEXT);
+    // A free-form generated entry is never a candidate; the others are left over, not thrown.
+    expect(result.leftover).not.toContain("own.txt");
+    expect(result.leftover).toEqual(
+      expect.arrayContaining(["notes.txt", ".git/HEAD", "link.txt", "od/precious.txt"]),
+    );
+  });
+
+  it("keeps what it writes when a target changes only case or Unicode normalization", async () => {
+    const dir = await tempProject();
+    await writeFile(path.join(dir, "r.json"), TEXT);
+    const sources = createDiskSourceProvider(dir);
+    const nfc = "caf\u00E9";
+    const pull = (go: string, json: string, py: string) =>
+      pullContract(sources, { from: "r.json", gen: caseTargets(go, json, py) });
+    expect((await pull("ApiErr", "Pub.json", nfc)).issues).toEqual([]);
+    // On macOS and Windows each new path names the file just written over the old one.
+    const result = await pull("apierr", "pub.json", nfc.normalize("NFD"));
+    expect(result.issues).toEqual([]);
+    expect(result.removed).toEqual([]);
+    const kept = ["c.go", "problem.go", "problem_strict.go", "problem_release.go"].map(
+      (name) => `internal/apierr/${name}`,
+    );
+    for (const file of [...kept, "pub.json", `${nfc.normalize("NFD")}/c.py`]) {
+      // oxlint-disable-next-line no-await-in-loop -- One file at a time.
+      await expect(sources.readFile(file)).resolves.toMatch(/\S/u);
+    }
+    expect((await checkContract(sources)).findings).toEqual([]);
+  });
+
+  it("never deletes the registry a pull writes, though a previous target generated it", async () => {
+    const sources = createMemorySourceProvider({ "upstream/errors.registry.json": TEXT });
+    const from = "upstream/errors.registry.json";
+    const json = [{ lang: "json", file: "errors.registry.json" }] as const;
+    expect(
+      (await pullContract(sources, { from, out: "vendor/old.json", gen: json })).issues,
+    ).toEqual([]);
+    const go = [{ lang: "go", file: "internal/apierr/c.go", package: "apierr" }] as const;
+    const result = await pullContract(sources, { from, gen: go });
+    expect(result.removed).toEqual([]);
+    expect(await sources.readFile("errors.registry.json")).toBe(TEXT);
+    expect((await checkContract(sources)).findings).toEqual([]);
+  });
+
+  it("records params=none and go-type in the lock, and regenerates the same way", async () => {
+    const { sources, run, stderr } = memory();
+    const lean = "internal/apierr/contract_gen.go";
+    const mapped = "internal/billing/contract_gen.go";
+    expect(
+      await run(
+        "contract",
+        "pull",
+        "--from",
+        "upstream/errors.registry.json",
+        "--gen",
+        `go:${lean},package=apierr,runtime=none,params=none`,
+        "--gen",
+        `go:${mapped},package=billing,runtime=none,go-type=money=example.com/acme/types.MoneyMinor;datetime=time.Time`,
+      ),
+    ).toBe(0);
+    const goTypes = { datetime: "time.Time", money: "example.com/acme/types.MoneyMinor" };
+    const lock = await readLock(sources);
+    expect(lock.targets).toEqual([
+      { lang: "go", out: lean, package: "apierr", runtime: "none", params: "none" },
+      { lang: "go", out: mapped, package: "billing", runtime: "none", goTypes },
+    ]);
+    expect(await read(sources, lean)).not.toMatch(/Params struct|^type (DateTime|Money) /mu);
+    expect(await run("contract", "check")).toBe(0);
+    // A later pull without --gen keeps the recorded options.
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    expect((await readLock(sources)).targets).toEqual(lock.targets);
+    expect(await run("contract", "check")).toBe(0);
+    // A lock whose options do not fit is refused, not regenerated another way.
+    const text = await read(sources, "errors.registry.lock.json");
+    const refused = async (bad: string): Promise<string> => {
+      await sources.writeFile(
+        "errors.registry.lock.json",
+        text.replace('"datetime": "time.Time"', bad),
+      );
+      stderr.length = 0;
+      expect(await run("contract", "check")).not.toBe(0);
+      return stderr.join("\n");
+    };
+    expect(await refused('"datetime": "func"')).toContain("bad targets entry");
+    expect(await refused('"enum": "string"')).toContain("bad targets entry");
   });
 
   it("records the Go package (runtime included) and the Python module in the lock", async () => {

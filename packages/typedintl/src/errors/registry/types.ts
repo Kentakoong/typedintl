@@ -79,6 +79,11 @@ export interface CodeDef {
   readonly visibility?: "public" | "internal" | undefined;
   /** Deprecation notice. */
   readonly deprecated?: CodeDeprecation | undefined;
+  /**
+   * Vendor fields (`"x-acme": { ... }`), passed through like the registry `extensions` and never
+   * interpreted: not part of the contract hash nor of the public projection.
+   */
+  readonly [vendor: `x-${string}`]: unknown;
 }
 
 /** A declared domain (first code segment). */

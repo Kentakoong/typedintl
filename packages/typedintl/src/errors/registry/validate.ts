@@ -1,5 +1,6 @@
 import { isObj } from "@typedintl/shared";
 import { DEFAULT_SURFACES, definitionOf } from "../define.js";
+import { isVendorKey } from "./canonical.js";
 import { isTransportCode } from "./transport.js";
 import type { RegistryInput } from "./types.js";
 
@@ -439,7 +440,11 @@ function checkCodeDef(code: string, def: unknown, ctx: CodeContext): void {
     ctx.report(path, "must be an object");
     return;
   }
-  checkKeys(path, def, CODE_KEYS, ctx.report);
+  // Known fields, plus `x-*` vendor fields holding JSON data.
+  for (const [key, value] of Object.entries(def)) {
+    if (isVendorKey(key)) checkVendorJson(join(path, key), value, ctx.report);
+    else if (!CODE_KEYS.has(key)) ctx.report(join(path, key), `unknown field "${key}"`);
+  }
   for (const key of ["since", "title", "description"]) checkString(path, def, key, ctx.report);
   checkStatus(path, def, ctx);
   checkFlags(path, def, ctx);
@@ -462,7 +467,12 @@ function checkExtensions(extensions: unknown, report: Report): void {
     report("extensions", "must be an object");
     return;
   }
-  const pending: (readonly [path: string, value: unknown])[] = [["extensions", extensions]];
+  checkVendorJson("extensions", extensions, report);
+}
+
+/** Vendor data (`extensions`, a code's `x-*` fields): no unsafe name at any depth. */
+function checkVendorJson(root: string, data: unknown, report: Report): void {
+  const pending: (readonly [path: string, value: unknown])[] = [[root, data]];
   for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
     const [path, value] = entry;
     if (Array.isArray(value)) {

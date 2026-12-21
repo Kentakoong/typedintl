@@ -9,7 +9,8 @@ export const REGISTRY_SCHEMA_URL =
 /** Options for {@link toRegistryJson}. */
 export interface RegistryJsonOptions {
   /**
-   * Public projection: strips `description`, domain `owner`, `extensions`, codes with
+   * Public projection: strips `description`, domain `owner`, `extensions`, the codes' vendor
+   * fields (`x-*`), codes with
    * `visibility: "internal"` (and the domains and enums only they use), deprecation and
    * retirement `reason`s, and `deprecated.replacedBy` pointing at a code it strips. The result
    * still validates.
@@ -28,6 +29,18 @@ export type JsonValue =
 type Json = JsonValue;
 /** The canonical registry JSON document. */
 export type RegistryJson = { readonly [key: string]: JsonValue };
+
+/** A vendor field of a code: `x-` and at least one more character (`x-acme`). */
+const VENDOR_KEY_RE = /^x-./u;
+
+/**
+ * Whether `key` is a code's vendor field (`x-*`): passed through like the top-level
+ * `extensions`, never interpreted, left out of the contract hash and of the public projection.
+ *
+ * @param key - A code field name.
+ * @returns `true` for `x-` followed by at least one character.
+ */
+export const isVendorKey = (key: string): boolean => VENDOR_KEY_RE.test(key);
 
 const CODE_DEFAULTS = { origin: "server", retryable: false, safeDetails: false, surface: "toast" };
 
@@ -182,7 +195,7 @@ function normalizeCodes(raw: unknown, isPublic: boolean): Record<string, unknown
     const full = { ...CODE_DEFAULTS, params: {}, ...def };
     out[code] = isPublic
       ? {
-          ...omit(full, ["description"]),
+          ...omit(full, ["description", ...Object.keys(full).filter((key) => isVendorKey(key))]),
           params: stripParams(isObj(full.params) ? full.params : {}),
         }
       : full;

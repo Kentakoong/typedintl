@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { toRegistryJson } from "@typedintl/core/errors";
+import { isVendorKey } from "@typedintl/core/internal";
 import { isObj } from "@typedintl/shared";
 
 /**
@@ -8,6 +9,8 @@ import { isObj } from "@typedintl/shared";
  */
 
 type Json = Record<string, unknown>;
+
+const obj = (value: unknown): Json => (isObj(value) ? value : {});
 
 const omit = (value: unknown, keys: readonly string[]): Json =>
   Object.fromEntries(
@@ -28,8 +31,8 @@ function stripParam(def: unknown): unknown {
 
 /**
  * The part of a registry its hash covers: the canonical projection without documentation
- * (`title`, `description`, domain `owner`, `extensions`) and without the client's context params.
- * Documentation edits and context params do not change it.
+ * (`title`, `description`, domain `owner`), vendor fields (`extensions`, a code's `x-*` fields)
+ * and the client's context params. Edits to those do not change it.
  */
 function hashProjection(raw: unknown): Json {
   const json = toRegistryJson(raw);
@@ -46,7 +49,11 @@ function hashProjection(raw: unknown): Json {
         return [
           code,
           {
-            ...omit(def, ["title", "description"]),
+            ...omit(def, [
+              "title",
+              "description",
+              ...Object.keys(obj(def)).filter((key) => isVendorKey(key)),
+            ]),
             params: Object.fromEntries(
               Object.entries(params).map(([name, param]) => [name, stripParam(param)]),
             ),
@@ -108,7 +115,8 @@ export function isVersionDerived(raw: unknown): boolean {
 
 /**
  * SHA-256 (hex) of a registry's canonical JSON (sorted keys, defaults filled in) without
- * documentation fields (`title`, `description`, domain `owner`, `extensions`): two registries hash
+ * documentation and vendor fields (`title`, `description`, domain `owner`, `extensions`, a code's
+ * `x-*` fields): two registries hash
  * the same exactly when their wire contract is the same. A derived version
  * ({@link isVersionDerived}) is hashed as `1.0.0`, so the lock, the headers of generated files and
  * `--expect-sha256` agree on one value that depends on the source alone.

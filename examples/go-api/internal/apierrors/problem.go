@@ -13,12 +13,15 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Meta is the registry metadata of one code.
+// Meta is the registry metadata of one code. Params are its declared params (required ones first,
+// then optional ones, each by wire name); Extensions are its vendor fields (x-*) as JSON, by name.
+// Both are shared with Registry and read-only: do not modify them.
 type Meta struct {
 	Origin      string
 	Status      int
@@ -27,6 +30,20 @@ type Meta struct {
 	Retryable   bool
 	SafeDetails bool
 	Deprecated  *Deprecation
+	Params      []ParamSpec
+	Extensions  map[string]json.RawMessage
+}
+
+// ParamSpec is a param as the registry declares it. Name is its wire name ("" for a list item),
+// Type its registry type ("string", "integer", "enum", "list", "object", ...), Enum the enum of an
+// enum param, Of the item of a list and Fields the fields of an object (in Params order).
+type ParamSpec struct {
+	Name     string
+	Type     string
+	Enum     string
+	Optional bool
+	Of       *ParamSpec
+	Fields   []ParamSpec
 }
 
 // Deprecation is the deprecation notice of a code.
@@ -34,84 +51,6 @@ type Deprecation struct {
 	Since      string
 	ReplacedBy Code
 	Reason     string
-}
-
-// Problem is a typed API error. Build it with a generated New* constructor, return it as an
-// error and render it with WriteProblem. Status, retryable, title and type come from Registry.
-type Problem struct {
-	// Code is the registry code.
-	Code Code
-	// Params is the generated <Code>Params value of the code, or nil when it has no params.
-	Params any
-	// Fields are the field-level errors, sent as errors[].
-	Fields []FieldError
-	// Detail is server text, sent only when non-empty and the code has safeDetails and a status
-	// below 500.
-	Detail string
-	// RetryAfter, when set, is sent as retryAfter (whole seconds) and as the Retry-After header.
-	RetryAfter *time.Duration
-	// Cause is the underlying error. It is passed to WriteOptions.OnInternal and never sent.
-	Cause error
-}
-
-// Error describes the problem for logs: code, status and cause.
-func (p *Problem) Error() string {
-	if p.Cause != nil {
-		return fmt.Sprintf("%s (%d): %v", p.Code, p.Status(), p.Cause)
-	}
-	return fmt.Sprintf("%s (%d)", p.Code, p.Status())
-}
-
-// Unwrap returns the cause, for errors.Is and errors.As.
-func (p *Problem) Unwrap() error { return p.Cause }
-
-// Status is the HTTP status of the code (500 for codes outside the registry).
-func (p *Problem) Status() int {
-	if meta, ok := Registry[p.Code]; ok && meta.Status != 0 {
-		return meta.Status
-	}
-	return http.StatusInternalServerError
-}
-
-// Retryable reports whether retrying the same request may succeed.
-func (p *Problem) Retryable() bool { return Registry[p.Code].Retryable }
-
-// WithFields returns a copy with field-level errors appended.
-func (p *Problem) WithFields(fields ...FieldError) *Problem {
-	cp := *p
-	cp.Fields = append(append([]FieldError(nil), p.Fields...), fields...)
-	return &cp
-}
-
-// WithRetryAfter returns a copy that tells the client to retry after d (whole seconds).
-func (p *Problem) WithRetryAfter(d time.Duration) *Problem {
-	cp := *p
-	cp.RetryAfter = &d
-	return &cp
-}
-
-// WithDetail returns a copy carrying server text (sent only for safeDetails codes below 500).
-func (p *Problem) WithDetail(detail string) *Problem {
-	cp := *p
-	cp.Detail = detail
-	return &cp
-}
-
-// WithCause returns a copy wrapping cause. The cause is logged, never sent.
-func (p *Problem) WithCause(cause error) *Problem {
-	cp := *p
-	cp.Cause = cause
-	return &cp
-}
-
-// FieldError is a field-level error, built with a generated Field* constructor.
-type FieldError struct {
-	// Field is the client dot path, e.g. "items.0.quantity".
-	Field string
-	// Code is a registry code whose surface is "field".
-	Code Code
-	// Params is the generated <Code>Params value, or nil.
-	Params any
 }
 
 // DateTime is a datetime param: an instant, sent as RFC 3339 UTC ("2026-09-30T16:59:59Z", with
@@ -261,7 +200,104 @@ func isCurrency(s string) bool {
 	return true
 }
 
-// WriteOptions configures WriteProblem and RenderProblem.
+// enumError is the error of a generated enum type's MarshalJSON for a value that is not one of
+// the enum's: it is refused before it ships.
+func enumError(enum string, value string) error {
+	return fmt.Errorf("%q is not a value of the %s enum", value, enum)
+}
+
+// marshalJSON encodes v as JSON without escaping <, > and & (as JSON.stringify does).
+func marshalJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// Problem is a typed API error. Build it with a generated New* constructor, return it as an
+// error and render it with WriteProblem. Status, retryable, title and type come from Registry.
+type Problem struct {
+	// Code is the registry code.
+	Code Code
+	// Params is the generated <Code>Params value of the code, or nil when it has no params.
+	Params any
+	// Fields are the field-level errors, sent as errors[].
+	Fields []FieldError
+	// Detail is server text, sent only when non-empty and the code has safeDetails and a status
+	// below 500.
+	Detail string
+	// RetryAfter, when set, is sent as retryAfter (whole seconds) and as the Retry-After header.
+	RetryAfter *time.Duration
+	// Cause is the underlying error. It is passed to WriteOptions.OnInternal and never sent.
+	Cause error
+}
+
+// Error describes the problem for logs: code, status and cause.
+func (p *Problem) Error() string {
+	if p.Cause != nil {
+		return fmt.Sprintf("%s (%d): %v", p.Code, p.Status(), p.Cause)
+	}
+	return fmt.Sprintf("%s (%d)", p.Code, p.Status())
+}
+
+// Unwrap returns the cause, for errors.Is and errors.As.
+func (p *Problem) Unwrap() error { return p.Cause }
+
+// Status is the HTTP status of the code (500 for codes outside the registry).
+func (p *Problem) Status() int {
+	if meta, ok := Registry[p.Code]; ok && meta.Status != 0 {
+		return meta.Status
+	}
+	return http.StatusInternalServerError
+}
+
+// Retryable reports whether retrying the same request may succeed.
+func (p *Problem) Retryable() bool { return Registry[p.Code].Retryable }
+
+// WithFields returns a copy with field-level errors appended.
+func (p *Problem) WithFields(fields ...FieldError) *Problem {
+	cp := *p
+	cp.Fields = append(append([]FieldError(nil), p.Fields...), fields...)
+	return &cp
+}
+
+// WithRetryAfter returns a copy that tells the client to retry after d (whole seconds).
+func (p *Problem) WithRetryAfter(d time.Duration) *Problem {
+	cp := *p
+	cp.RetryAfter = &d
+	return &cp
+}
+
+// WithDetail returns a copy carrying server text (sent only for safeDetails codes below 500).
+func (p *Problem) WithDetail(detail string) *Problem {
+	cp := *p
+	cp.Detail = detail
+	return &cp
+}
+
+// WithCause returns a copy wrapping cause. The cause is logged, never sent.
+func (p *Problem) WithCause(cause error) *Problem {
+	cp := *p
+	cp.Cause = cause
+	return &cp
+}
+
+// FieldError is a field-level error, built with a generated Field* constructor.
+type FieldError struct {
+	// Field is the client dot path, e.g. "items.0.quantity".
+	Field string
+	// Code is a registry code whose surface is "field".
+	Code Code
+	// Params is the generated <Code>Params value, or nil.
+	Params any
+}
+
+// WriteOptions configures WriteProblem and RenderProblem. The zero value is the typedintl-problem/1
+// profile; the other fields adapt it to an established RFC 9457 profile, with the same options as
+// the TypeScript (createProblems) and Python (problem_response) runtimes.
 type WriteOptions struct {
 	// TypeBase is the problem type prefix. Default: the contract's TypeBase.
 	TypeBase string
@@ -273,6 +309,23 @@ type WriteOptions struct {
 	OnInternal func(err error, requestID string)
 	// OmitContractHeader drops the Typedintl-Contract header.
 	OmitContractHeader bool
+	// InstancePrefix precedes the request id (percent-encoded) in instance, e.g.
+	// "urn:acme:request:". Default: "urn:typedintl:<ContractName, percent-encoded>:request:".
+	InstancePrefix string
+	// EmptyMembers always sends params ({} when empty), errors ([]) and retryAfter (null when
+	// unknown), and params on every errors[] entry.
+	EmptyMembers bool
+	// ContentType is the Content-Type of the response. Default: "application/problem+json".
+	ContentType string
+	// Members returns extension members of the problem document, sent after the standard members
+	// in name order. Names that are not 3+ letters, digits and underscores starting with a letter
+	// (RFC 9457 section 3.2), or that name a standard member, are never sent, so an extension
+	// cannot change the profile. Called with internal.unexpected too; a panic, or a value that
+	// does not encode, makes the response internal.unexpected without extensions.
+	Members func(p *Problem) map[string]any
+	// FieldMembers returns extension members of an errors[] entry, after field, code and params
+	// (which they never replace), on the same terms as Members.
+	FieldMembers func(field FieldError) map[string]any
 }
 
 const (
@@ -281,10 +334,60 @@ const (
 	maxSafeInteger     = 1<<53 - 1
 )
 
+// problemMembers and fieldMembers are the standard members: extension members never replace them.
+var (
+	problemMembers = map[string]bool{
+		"type": true, "title": true, "status": true, "instance": true, "code": true, "params": true,
+		"errors": true, "requestId": true, "retryable": true, "retryAfter": true, "detail": true,
+	}
+	fieldMembers = map[string]bool{"field": true, "code": true, "params": true}
+)
+
+// member is an extension member and its encoded value.
+type member struct {
+	name  string
+	value json.RawMessage
+}
+
+// errMembers marks a failed Members or FieldMembers call: the response is sent without extensions.
+var errMembers = errors.New("typedintl: extension members failed")
+
 type wireFieldError struct {
 	Field  string          `json:"field"`
 	Code   Code            `json:"code"`
 	Params json.RawMessage `json:"params,omitempty"`
+}
+
+// profileFieldError is an errors[] entry under a profile option: params always sent with
+// EmptyMembers, and the extension members.
+type profileFieldError struct {
+	wireFieldError
+	always  bool
+	members []member
+}
+
+// MarshalJSON writes field, code, params (omitted when empty unless EmptyMembers is set) and the
+// extension members.
+func (f profileFieldError) MarshalJSON() ([]byte, error) {
+	var body []byte
+	var err error
+	if f.always {
+		params := f.Params
+		if params == nil {
+			params = json.RawMessage("{}")
+		}
+		body, err = marshalJSON(struct {
+			Field  string          `json:"field"`
+			Code   Code            `json:"code"`
+			Params json.RawMessage `json:"params"`
+		}{f.Field, f.Code, params})
+	} else {
+		body, err = marshalJSON(f.wireFieldError)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return appendMembers(body, f.members), nil
 }
 
 type problemDocument struct {
@@ -299,6 +402,143 @@ type problemDocument struct {
 	Retryable  bool             `json:"retryable"`
 	RetryAfter *int64           `json:"retryAfter,omitempty"`
 	Detail     string           `json:"detail,omitempty"`
+	// always (EmptyMembers), members and fieldMembers (per Errors entry) are the profile; without
+	// them the document encodes as is, with no per-field encoder.
+	always       bool
+	members      []member
+	fieldMembers [][]member
+}
+
+// profileDocument is problemDocument under a profile option, with its errors[] entries.
+type profileDocument struct {
+	Type       string              `json:"type"`
+	Title      string              `json:"title"`
+	Status     int                 `json:"status"`
+	Instance   string              `json:"instance,omitempty"`
+	Code       Code                `json:"code"`
+	Params     json.RawMessage     `json:"params,omitempty"`
+	Errors     []profileFieldError `json:"errors,omitempty"`
+	RequestID  string              `json:"requestId,omitempty"`
+	Retryable  bool                `json:"retryable"`
+	RetryAfter *int64              `json:"retryAfter,omitempty"`
+	Detail     string              `json:"detail,omitempty"`
+}
+
+// alwaysDocument is profileDocument with params, errors and retryAfter always sent.
+type alwaysDocument struct {
+	Type       string              `json:"type"`
+	Title      string              `json:"title"`
+	Status     int                 `json:"status"`
+	Instance   string              `json:"instance,omitempty"`
+	Code       Code                `json:"code"`
+	Params     json.RawMessage     `json:"params"`
+	Errors     []profileFieldError `json:"errors"`
+	RequestID  string              `json:"requestId,omitempty"`
+	Retryable  bool                `json:"retryable"`
+	RetryAfter *int64              `json:"retryAfter"`
+	Detail     string              `json:"detail,omitempty"`
+}
+
+func encodeDocument(doc *problemDocument) ([]byte, error) {
+	if !doc.always && doc.members == nil && doc.fieldMembers == nil {
+		return marshalJSON(doc)
+	}
+	fields := make([]profileFieldError, len(doc.Errors))
+	for i, field := range doc.Errors {
+		fields[i] = profileFieldError{wireFieldError: field, always: doc.always}
+		if doc.fieldMembers != nil {
+			fields[i].members = doc.fieldMembers[i]
+		}
+	}
+	var body []byte
+	var err error
+	if doc.always {
+		full := alwaysDocument{
+			doc.Type, doc.Title, doc.Status, doc.Instance, doc.Code, doc.Params, fields,
+			doc.RequestID, doc.Retryable, doc.RetryAfter, doc.Detail,
+		}
+		if full.Params == nil {
+			full.Params = json.RawMessage("{}")
+		}
+		body, err = marshalJSON(full)
+	} else {
+		body, err = marshalJSON(profileDocument{
+			doc.Type, doc.Title, doc.Status, doc.Instance, doc.Code, doc.Params, fields,
+			doc.RequestID, doc.Retryable, doc.RetryAfter, doc.Detail,
+		})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return appendMembers(body, doc.members), nil
+}
+
+// encodeMembers encodes the extension members of values in name order, leaving out the standard
+// members and names outside RFC 9457's recommended form.
+func encodeMembers(values map[string]any, standard map[string]bool) ([]member, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		if !standard[name] && isMemberName(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	out := make([]member, 0, len(names))
+	for _, name := range names {
+		value, err := marshalJSON(values[name])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errMembers, name, err)
+		}
+		out = append(out, member{name, value})
+	}
+	return out, nil
+}
+
+// isMemberName reports whether name is 3+ ASCII letters, digits and underscores starting with a
+// letter, the form RFC 9457 section 3.2 recommends for extension members.
+func isMemberName(name string) bool {
+	if len(name) < 3 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z'
+		if !letter && (i == 0 || c != '_' && (c < '0' || c > '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// appendMembers appends members to body, a JSON object.
+func appendMembers(body []byte, members []member) []byte {
+	if len(members) == 0 {
+		return body
+	}
+	out := body[:len(body)-1]
+	for _, m := range members {
+		out = append(out, ',', '"')
+		out = append(out, m.name...)
+		out = append(out, '"', ':')
+		out = append(out, m.value...)
+	}
+	return append(out, '}')
+}
+
+// callMembers calls a members hook, turning a panic into an error.
+func callMembers[T any](hook func(T) map[string]any, arg T, standard map[string]bool) (out []member, err error) {
+	if hook == nil {
+		return nil, nil
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			out, err = nil, fmt.Errorf("%w: panic: %v", errMembers, recovered)
+		}
+	}()
+	return encodeMembers(hook(arg), standard)
 }
 
 // WriteProblem writes err as an application/problem+json response (profile typedintl-problem/1).
@@ -321,27 +561,30 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, err error, opts WriteO
 // RenderProblem returns the status, headers and JSON body WriteProblem would write, for
 // frameworks that write responses themselves. It never fails: see WriteProblem.
 func RenderProblem(err error, requestID string, opts WriteOptions) (int, http.Header, []byte) {
-	typeBase := opts.TypeBase
-	if typeBase == "" {
-		typeBase = TypeBase
+	if opts.TypeBase == "" {
+		opts.TypeBase = TypeBase
 	}
-	doc, cause := buildDocument(err, requestID, typeBase)
+	doc, cause := buildDocument(err, requestID, opts)
 	if cause != nil {
-		doc = internalDocument(requestID, typeBase)
+		doc = internalDocument(requestID, opts, !errors.Is(cause, errMembers))
 		notify(opts, cause, doc.RequestID)
 	} else if doc.Status >= http.StatusInternalServerError {
 		notify(opts, err, doc.RequestID)
 	}
-	body, marshalErr := marshalJSON(doc)
+	body, marshalErr := encodeDocument(doc)
 	if marshalErr != nil {
-		doc = internalDocument(requestID, typeBase)
+		doc = internalDocument(requestID, opts, false)
 		notify(opts, marshalErr, doc.RequestID)
-		body, _ = marshalJSON(doc)
+		body, _ = encodeDocument(doc)
 	}
 	header := http.Header{}
-	header.Set("Content-Type", problemJSON)
-	if contractHeader != "" && !opts.OmitContractHeader {
-		header.Set("Typedintl-Contract", contractHeader)
+	contentType := opts.ContentType
+	if contentType == "" {
+		contentType = problemJSON
+	}
+	header.Set("Content-Type", contentType)
+	if ContractHeader != "" && !opts.OmitContractHeader {
+		header.Set("Typedintl-Contract", ContractHeader)
 	}
 	if doc.RetryAfter != nil {
 		header.Set("Retry-After", strconv.FormatInt(*doc.RetryAfter, 10))
@@ -349,7 +592,7 @@ func RenderProblem(err error, requestID string, opts WriteOptions) (int, http.He
 	return doc.Status, header, body
 }
 
-func buildDocument(err error, requestID, typeBase string) (*problemDocument, error) {
+func buildDocument(err error, requestID string, opts WriteOptions) (*problemDocument, error) {
 	var p *Problem
 	if !errors.As(err, &p) || p == nil {
 		if err == nil {
@@ -365,24 +608,32 @@ func buildDocument(err error, requestID, typeBase string) (*problemDocument, err
 	if paramsErr != nil {
 		return nil, fmt.Errorf("typedintl: invalid params of %s: %w", p.Code, paramsErr)
 	}
-	fields, fieldsErr := encodeFields(p.Fields)
+	fields, extensions, fieldsErr := encodeFields(p.Fields, opts)
 	if fieldsErr != nil {
 		return nil, fieldsErr
 	}
+	members, membersErr := callMembers(opts.Members, p, problemMembers)
+	if membersErr != nil {
+		return nil, membersErr
+	}
 	doc := &problemDocument{
-		Type:      typeBase + string(p.Code),
+		Type:      opts.TypeBase + string(p.Code),
 		Title:     titleOf(p.Code, meta),
 		Status:    meta.Status,
 		Code:      p.Code,
 		Params:    params,
 		Errors:    fields,
 		Retryable: meta.Retryable,
+		always:    opts.EmptyMembers,
+		members:   members,
+		// Set with a FieldMembers hook only, so the plain path stays without one.
+		fieldMembers: extensions,
 	}
 	if requestID == "" && meta.Status >= http.StatusInternalServerError {
 		// Every 5xx carries a request id, like internal.unexpected.
 		requestID = newRequestID()
 	}
-	setRequestID(doc, requestID)
+	setRequestID(doc, requestID, opts.InstancePrefix)
 	if p.RetryAfter != nil && *p.RetryAfter >= 0 {
 		seconds := int64(*p.RetryAfter / time.Second)
 		doc.RetryAfter = &seconds
@@ -393,42 +644,66 @@ func buildDocument(err error, requestID, typeBase string) (*problemDocument, err
 	return doc, nil
 }
 
-func encodeFields(fields []FieldError) ([]wireFieldError, error) {
+// encodeFields encodes the errors[] entries and, with a FieldMembers hook, their extension
+// members (one list per entry).
+func encodeFields(fields []FieldError, opts WriteOptions) ([]wireFieldError, [][]member, error) {
 	out := make([]wireFieldError, 0, len(fields))
+	var extensions [][]member
+	if opts.FieldMembers != nil {
+		extensions = make([][]member, 0, len(fields))
+	}
 	for _, field := range fields {
 		if _, ok := Registry[field.Code]; !ok {
-			return nil, fmt.Errorf("typedintl: field %q has unknown code %q", field.Field, field.Code)
+			return nil, nil, fmt.Errorf("typedintl: field %q has unknown code %q", field.Field, field.Code)
 		}
 		params, err := encodeParams(field.Params)
 		if err != nil {
-			return nil, fmt.Errorf("typedintl: invalid params of %s at %q: %w", field.Code, field.Field, err)
+			return nil, nil, fmt.Errorf("typedintl: invalid params of %s at %q: %w", field.Code, field.Field, err)
 		}
-		out = append(out, wireFieldError{Field: field.Field, Code: field.Code, Params: params})
+		out = append(out, wireFieldError{field.Field, field.Code, params})
+		if opts.FieldMembers != nil {
+			members, err := callMembers(opts.FieldMembers, field, fieldMembers)
+			if err != nil {
+				return nil, nil, err
+			}
+			extensions = append(extensions, members)
+		}
 	}
-	return out, nil
+	return out, extensions, nil
 }
 
-func internalDocument(requestID, typeBase string) *problemDocument {
+// internalDocument is internal.unexpected, with its extension members when extend is set and
+// Members succeeds for it.
+func internalDocument(requestID string, opts WriteOptions, extend bool) *problemDocument {
 	if requestID == "" {
 		requestID = newRequestID()
 	}
 	meta := Registry[internalUnexpected]
 	doc := &problemDocument{
-		Type:      typeBase + string(internalUnexpected),
+		Type:      opts.TypeBase + string(internalUnexpected),
 		Title:     titleOf(internalUnexpected, meta),
 		Status:    http.StatusInternalServerError,
 		Code:      internalUnexpected,
 		Retryable: meta.Retryable,
+		always:    opts.EmptyMembers,
 	}
-	setRequestID(doc, requestID)
+	if extend && opts.Members != nil {
+		doc.members, _ = callMembers(opts.Members, &Problem{Code: internalUnexpected}, problemMembers)
+	}
+	setRequestID(doc, requestID, opts.InstancePrefix)
 	return doc
 }
 
-func setRequestID(doc *problemDocument, requestID string) {
+func setRequestID(doc *problemDocument, requestID, prefix string) {
 	if requestID == "" {
 		return
 	}
-	doc.Instance = "urn:typedintl:" + urnPart(ContractName) + ":request:" + urnPart(requestID)
+	if prefix == "" {
+		// One concatenation, one allocation.
+		doc.Instance = "urn:typedintl:" + urnPart(ContractName) + ":request:" + urnPart(requestID)
+	} else {
+		doc.Instance = prefix + urnPart(requestID)
+	}
 	doc.RequestID = requestID
 }
 
@@ -473,16 +748,6 @@ func newRequestID() string {
 	return "req_" + hex.EncodeToString(b[:])
 }
 
-func marshalJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
 // encodeParams marshals a params value and checks the result: a JSON object without nulls (a nil
 // required list) and, unless built with -tags release, without integer params beyond 2^53-1,
 // which JavaScript clients cannot represent (number params are float64: never range-checked).
@@ -518,15 +783,6 @@ func encodeParams(params any) (json.RawMessage, error) {
 }
 
 var durationSecondsType = reflect.TypeFor[DurationSeconds]()
-
-// encodeEnum is the MarshalJSON of the generated enum types: a value that is not one of the enum's
-// is refused before it ships, so the problem becomes internal.unexpected.
-func encodeEnum(enum string, value string, known bool) ([]byte, error) {
-	if !known {
-		return nil, fmt.Errorf("%q is not a value of the %s enum", value, enum)
-	}
-	return marshalJSON(value)
-}
 
 // visit is a pointer, map or slice checkIntegers is inside of, to stop at a cycle.
 type visit struct {
