@@ -97,7 +97,7 @@ t("points", { points: 12500 }); // "You have 12,500 points"
 t("order", { id: String(20481) }); // "Order 20481"
 ```
 
-An argument a message both formats and prints plain keeps the formatted type: `count` is a `number` in `{count, plural, one {{count} item} other {{count} items}}`. In i18next style a plain `{{name}}` takes a string and `{{count}}`, the plural number, a number. Messages of an error registry are checked against each param's declared type instead, and there `{n}` still prints a number param.
+An argument a message both formats and prints plain keeps the formatted type: `count` is a `number` in `{count, plural, one {{count} item} other {{count} items}}`. In i18next style a plain `{{name}}` takes a string; `{{count}}` takes a string or a number, and a number through a plural key. Messages of an error registry are checked against each param's declared type instead, and there `{n}` still prints a number param.
 
 These are the types only. At run time a number passed to `{name}` still prints (ICU formats it as `{name, number}` does, the other syntaxes print it as it is), as [the run-time check](#missing-messages-and-bad-params) describes.
 

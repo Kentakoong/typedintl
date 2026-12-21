@@ -152,11 +152,13 @@ type RequireOther<Keys extends string, Result, Name extends string> = "other" ex
   : readonly [[MissingOtherKey, Name], []];
 
 /**
- * Entry value of a plain `{name}` use. It adds nothing to the intersection of an argument's uses,
- * so one that is also formatted keeps the formatted type (`{n, plural, …} {n}` is a `number`), and
- * one only ever printed plain comes out of {@link MergeEntryValue} as `unknown`: a `string`.
+ * Entry value of a plain `{name}` use: a brand no other entry can have. {@link MergeEntryValue}
+ * leaves it out of the intersection of an argument's uses, so one that is also formatted keeps the
+ * formatted type (`{n, plural, …} {n}` is a `number`), and one only ever printed plain is a `string`.
  */
-type PlainUse = unknown;
+interface PlainUse {
+  readonly "[typedintl] plain argument": never;
+}
 
 type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${infer AfterComma}`
   ? Trim<RawName> extends ""
@@ -227,18 +229,23 @@ type ScanQueue<
       : ScanQueue<Tail, Entries, Tags | ExtractTagsChunked<Head>, [...Depth, 1]>
     : readonly [Entries, Tags];
 
+/** The formatted uses of argument `K`, each as a function of its value; plain uses are left out. */
+type FormattedUses<Entries, K extends string> = Entries extends readonly [K, infer V]
+  ? [V] extends [PlainUse]
+    ? never
+    : (value: V) => void
+  : never;
+
 /**
- * Intersects every type an argument is used with (contravariant inference over a union of
- * functions): `{x, number} {x}` gives `number`, `{n, plural…} {n, select…}` gives `never`, and an
+ * Intersects every type an argument is formatted with (contravariant inference over a union of
+ * functions): `{x, number} {x}` gives `number`, `{n, plural…} {n, select…}` gives `never`. An
  * argument with plain uses only ({@link PlainUse}) gives `string`.
  */
-type MergeEntryValue<Entries, K extends string> = [
-  Entries extends readonly [K, infer V] ? (value: V) => void : never,
-] extends [(value: infer R) => void]
-  ? unknown extends R
-    ? string
-    : R
-  : never;
+type MergeEntryValue<Entries, K extends string> = [FormattedUses<Entries, K>] extends [never]
+  ? string
+  : [FormattedUses<Entries, K>] extends [(value: infer R) => void]
+    ? R
+    : never;
 
 type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
   ? [Tags] extends [never]
