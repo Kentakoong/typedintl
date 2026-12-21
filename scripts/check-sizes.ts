@@ -590,8 +590,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +132 B, in the lazy routing chunk the browser never loads: escapes of unreserved characters read decoded. Measured 7034 B + 1%.
     // In the lazy routing chunk too: an encoded-spelling redirect is private, and an explicit pathname with a dot segment is resolved. Measured 7155 B + ~0.5%.
     // +228 B: `localeStep` (the middleware's decision as a step an app calls, its redirect handed back); `localeMiddleware` alone grows ~19 B. Measured 7362 B + ~0.5%.
-    // +93 B: hydration keeps the words a page carried for its bundled namespaces
-    // (`hydrateNamespaces`). Measured 7310 B, within the budget.
+    // +~90 B: the page's locale is told to its namespace set, and hydration keeps the state a
+    // page sent (`hydrateNamespaces`), where a bundled namespace of a browser build finds the
+    // words the page carried. Measured 7285 B, within the budget.
     maxGzipBytes: 7400,
     allowImports: ["node:*"],
   },
@@ -622,12 +623,13 @@ const BUDGETS: readonly SizeBudget[] = [
     // +25 B: a language the user picks while `ready()` loads the first locale is stored once that load settles. Measured 10882 B, no margin.
     // +75 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook (also the namespace runtime's switch), only a configured pick that became the locale. Measured 10967 B, no margin.
     // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 11557 B + 1%.
-    // +337 B over the 11640 B measured before: a page carries the words of its bundled
-    // namespaces in its locale and the browser hydrates with them (the set adds them, ~270 B, a
-    // server's code; hydration keeps them, ~30 B), and a browser build's bundled namespace is
-    // waited for like any other where its words are not there, and ends as loaded when its file
-    // cannot be fetched (~35 B). Measured 11977 B + ~0.3%.
-    maxGzipBytes: 12010,
+    // +268 B over the 11640 B measured before: a page carries the words of its bundled
+    // namespaces in its locale and names them (the set adds them, a server's code), and a
+    // browser build's bundled namespace loads its other locales as any namespace does, from what
+    // the page carried or from its file, and ends with the main language when the file cannot
+    // be fetched (`defineBundled`, which only an app with such a namespace keeps). The store
+    // has no code for them. Measured 11908 B + ~0.3%.
+    maxGzipBytes: 11945,
   },
   {
     // The request namespace set alone: the Node and Worker words readers (`wordsFromDirectory`,
@@ -639,10 +641,10 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/namespace/index.js",
     exports: ["createNamespaceSet"],
     // Measured 954 B + ~1%.
-    // +367 B, a server's code: `dehydrate()` adds the words of the bundled namespaces in each
-    // locale of the page and its fallbacks, and the page's own locale where the request says it.
-    // Measured 1321 B + ~1%.
-    maxGzipBytes: 1335,
+    // +402 B, a server's code: `dehydrate()` names the bundled namespaces that have words in
+    // each locale of the page or in a parent of it, adds those words, and adds the page's own
+    // locale where the request says it. Measured 1356 B + ~1%.
+    maxGzipBytes: 1370,
   },
   {
     // The browser side of an app that loads namespaces (`namespaces()` with the preload and
@@ -659,13 +661,11 @@ const BUDGETS: readonly SizeBudget[] = [
       "bundledWords",
     ],
     // Measured 8670 B + ~1%.
-    // +~130 B: a bundled namespace of a browser build holds the main language and loads the
-    // page's locale (`bundledWords` reads each locale when asked, ~110 B; the store loads those
-    // namespaces at startup and before a locale switch, ~20 B). Measured 8804 B + ~1%.
-    // +104 B: hydration keeps the words a page carried and a locale's load takes them (~70 B,
-    // most of it with `bundledWords`); a render waits for a bundled namespace whose words are not
-    // there, and a file that cannot be fetched ends the wait (~35 B). Measured 8908 B + ~0.5%.
-    maxGzipBytes: 8950,
+    // +~180 B, all of it with `bundledWords`, which this budget imports: a bundled namespace of
+    // a browser build holds the main language, so `bundledWords` reads each locale when asked,
+    // from what loaded or from what the page carried. Hydration keeps the state a page sent
+    // (~12 B); the store is as it was. Measured 8854 B + ~0.5%.
+    maxGzipBytes: 8900,
   },
   {
     // A server renders the hints from the build's chunk map: browser bundles import the stub

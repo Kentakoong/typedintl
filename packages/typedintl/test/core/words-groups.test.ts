@@ -46,25 +46,17 @@ function browserApp(prefix: string) {
       JSON.parse(JSON.stringify(data).replaceAll("wg:", `${prefix}:`)),
     ]),
   );
-  // As the build's loader module reads: a file once, for the namespaces and the groups.
-  const cache = new Map<string, Promise<unknown>>();
-  const read = (file: string): Promise<unknown> => {
-    let reading = cache.get(file);
-    if (reading === undefined) {
-      reading = (async () => {
-        reads.push(file);
-        await gates.get(file);
-        if (!(file in files)) throw new Error(`no ${file}`);
-        const found: unknown = files[file];
-        return found;
-      })();
-      cache.set(file, reading);
-    }
-    return reading;
+  // The namespaces' loader reads a file once; the groups read through it.
+  const read = async (file: string): Promise<unknown> => {
+    reads.push(file);
+    await gates.get(file);
+    if (!(file in files)) throw new Error(`no ${file}`);
+    const found: unknown = files[file];
+    return found;
   };
   const define = wordsFiles(read, ["en", "th"], trustedCatalog);
   const asked = { lists: 0 };
-  const group = wordsGroups(read, ["en", "th"], () => {
+  const group = wordsGroups(define.read, ["en", "th"], () => {
     asked.lists++;
     return Promise.resolve(LISTS);
   });
@@ -231,6 +223,8 @@ describe("a words-files group", () => {
     );
     const context = { matches: [{ routeId: route.id, params: { locale: "th" } }] };
     await route.options.beforeLoad?.(context);
+    // The read starts a microtask after it was asked for (the namespaces' loader reads it).
+    await Promise.resolve();
     expect(reads).toEqual(["typedintl-th-bb.json"]);
     // The loader's result waits for the words its component renders.
     await expect(route.options.loader?.(context)).resolves.toBe("rows");

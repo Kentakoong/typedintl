@@ -7,6 +7,7 @@ import { evaluateWords } from "../../src/plugins/vite-word-files.js";
 import {
   type AppBuild,
   buildApp,
+  closeWatchers,
   coreDist,
   filesMatching,
   filesWith,
@@ -18,6 +19,7 @@ import {
   type Render,
   runBuilt,
   takeFetched,
+  watchApp,
   wordsFileProblems,
   wordsFileRe,
 } from "../helpers/namespace-build.js";
@@ -204,6 +206,41 @@ describe.skipIf(!existsSync(coreDist))("words files of a client build", () => {
 });
 
 describe("a large app: the entry names words files", () => {
+  it(
+    "build --watch: a page that left the app leaves no list behind",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const file = path.join(root, "src/main.ts");
+      const both = readFileSync(file, "utf8");
+      const next = await watchApp(root, { name: "watch-lists" });
+      try {
+        const first = await next();
+        expect(listsOf(first)).toHaveLength(2);
+        // The entry no longer imports the account page.
+        const one = await next(() => {
+          writeFileSync(file, both.replace('  account: () => import("./routes/account"),\n', ""));
+        }, file);
+        expect(one.warnings).toEqual([]);
+        const lists = listsOf(one);
+        expect(lists).toHaveLength(1);
+        expect(lists[0]).toMatch(/^typedintl-\*-[\da-f]{8}$/u);
+        const render = await renderer(one);
+        await expect(render("de", "checkout")).resolves.toBe(
+          "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+        );
+        // Back again: the page's list is one again.
+        const again = await next(() => {
+          writeFileSync(file, both);
+        }, file);
+        expect(listsOf(again)).toHaveLength(2);
+      } finally {
+        await closeWatchers();
+      }
+    },
+    TIMEOUT,
+  );
+
   it(
     "a page that reads namespaces of two files is named by both: the first whole, the other by its hash",
     async () => {

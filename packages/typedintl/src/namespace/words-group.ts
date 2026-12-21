@@ -33,7 +33,7 @@ const MAX_WANTED = 10_000;
  * namespaces' own loads then find read) and loads, in that locale, each namespace the files hold:
  * now when a module defined it already, else as soon as one does.
  *
- * @param read - Reads a words file once: the parsed file, the same one the namespaces are given.
+ * @param read - Reads a words file once (the `read` of `wordsFiles`): its words by namespace id.
  * @param locales - The app's locales.
  * @param lists - The build's lists of files, loaded when the first group is: each the files'
  *   stems separated by commas, the first whole, the others by what follows its last `-`
@@ -85,8 +85,7 @@ export function wordsGroups(
     const files = await Promise.all(stems.map((stem) => read(`${stem.replace("*", locale)}.json`)));
     watch();
     for (const file of files) {
-      const words = isObj(file) ? file["w"] : undefined;
-      for (const id of isObj(words) ? Object.keys(words) : []) {
+      for (const id of isObj(file) ? Object.keys(file) : []) {
         const state = registry().byId.get(id);
         if (state !== undefined) load(state, locale, at);
         else if (wanted.has(id) || wanted.size < MAX_WANTED) {

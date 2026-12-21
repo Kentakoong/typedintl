@@ -154,24 +154,29 @@ class Recorder {
 }
 
 /**
- * Adds, to each locale's list of `state`, the words of the bundled namespaces in that locale
- * and in the locales it falls back through (`chainFor`), but for the main language's, which
- * the browser's code holds: it then requests none of their files. Every bundled namespace the
- * server holds, since nothing records a read of one (`bundledWords` is plain data).
+ * Adds, to each locale's list of `state`, the bundled namespaces that have words in that locale
+ * or in a parent of it (`de` for `de-CH`) other than the main language, which the browser's code
+ * holds: their names, so the browser loads them before it hydrates, and then those words, so
+ * that load requests no file. Every bundled namespace the server holds: one is there for what
+ * renders when nothing can load (an error page), which no request reads until it fails.
  */
-function carryBundled(
-  state: Record<string, (string | CarriedWords)[]>,
-  chainFor: (locale: string) => readonly string[],
-): void {
+function carryBundled(state: Record<string, (string | CarriedWords)[]>): void {
   const sent = new Set<string>();
   for (const [locale, list] of Object.entries(state)) {
     const carried: Record<string, Record<string, readonly [object, unknown?]>> = {};
     for (const { id, bundled } of registry().byId.values()) {
       if (bundled === undefined) continue;
-      for (const file of chainFor(locale)) {
-        const key = `${file}\0${id}`;
+      // The locale, then each parent: `de-CH`, `de`.
+      for (
+        let file = locale;
+        file !== "";
+        file = file.slice(0, Math.max(file.lastIndexOf("-"), 0))
+      ) {
         const words = Object.hasOwn(bundled.words, file) ? bundled.words[file] : undefined;
-        if (words === undefined || file === bundled.locales[0] || sent.has(key)) continue;
+        if (words === undefined || file === bundled.locales[0]) continue;
+        if (!list.includes(id)) list.push(id);
+        const key = `${file}\0${id}`;
+        if (sent.has(key)) continue;
         sent.add(key);
         (carried[file] ??= {})[id] = Object.hasOwn(bundled.compiled, file)
           ? [words, bundled.compiled[file]]
@@ -236,7 +241,7 @@ export function createNamespaceSet<TLocale extends string>(
     // bundled namespaces recorded none.
     const page: unknown = pageLocale(set);
     if (typeof page === "string" && i18n.isLocale(page)) state[page] ??= [];
-    carryBundled(state, tracking?.chainFor ?? ((locale) => [locale]));
+    carryBundled(state);
     return state;
   };
   const getLocale: unknown = Reflect.get(i18n.intl, "getLocale");

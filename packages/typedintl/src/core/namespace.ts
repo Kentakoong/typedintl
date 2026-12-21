@@ -20,6 +20,11 @@ export interface BundledWords {
    * says a page can carry it in place of the file.
    */
   readonly compiled: Record<string, unknown>;
+  /**
+   * In a browser build, the words a page carried for a locale that has not loaded: what
+   * `bundledWords` reads then, with no wait.
+   */
+  readonly carried?: ((locale: string) => CatalogObject | undefined) | undefined;
 }
 
 /**
@@ -83,18 +88,12 @@ export interface Registry {
   readonly byId: Map<string, HandleState>;
   readonly watchers: Set<NamespaceWatcher>;
   /**
-   * The ids of the namespaces a store loads in the page's locale without a render, and in the
-   * locale of a switch before it happens: the bundled ones of a browser build (`./bundled.ts`),
-   * whose words are there for what renders when nothing can load (an error page).
+   * The states pages hydrated from (`hydrateNamespaces`), as they sent them: a locale's list may
+   * hold the words the page carried of its bundled namespaces. From a page, so unchecked: only
+   * `./bundled.ts` reads them, where a browser build defined a bundled namespace, and checks what
+   * it takes.
    */
-  eager?: Set<string>;
-  /**
-   * What pages carried of their bundled namespaces' words (`hydrateNamespaces`), as they sent
-   * it: locale → namespace id → the words and what their file registers. From a page, so
-   * unchecked: the load of a locale checks what it takes (`./bundled.ts`), and then requests
-   * nothing.
-   */
-  carried?: Record<string, unknown>[];
+  carried?: object[];
 }
 
 const REGISTRY = Symbol.for("typedintl.namespaces");

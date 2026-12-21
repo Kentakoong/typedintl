@@ -35,14 +35,16 @@ export async function show(locale) {
 }
 
 /**
- * As `show`, once the app switched to `locale`: a browser build holds the main language's words
- * of a bundled namespace and loads the others with the locale the app is in.
+ * As `show`, once the app switched to `locale` and asked for the namespace in it: a browser
+ * build holds the main language's words of a bundled namespace, and loads another locale's as
+ * it loads any namespace (a component that reads it waits for them; this app asks).
  *
  * @param {"en" | "de" | "th"} locale - The locale.
  * @returns {Promise<Record<string, string>>} The words, by how they were read.
  */
 export async function showActive(locale) {
   await i18n.intl.setLocale(locale);
+  await i18n.intl.loadNamespace(fatal);
   return show(locale);
 }
 

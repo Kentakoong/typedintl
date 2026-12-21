@@ -520,7 +520,9 @@ interface WordLists {
       load(options: { id: string }): Promise<{ readonly code: string | null }>;
     },
     defines: readonly string[],
+    by: string,
   ) => Promise<{ readonly token: string | undefined; readonly others: readonly string[] }>;
+  readonly unlisted: (environment: Environment, by: string) => void;
 }
 
 /**
@@ -611,7 +613,7 @@ export function hoistPlugin(
         busy.set(id, own);
         try {
           const edits = createEdits(code, prologueEnd(parse().program));
-          const list = listIn(this, edits, serving ? undefined : options.wordFiles);
+          const list = listIn(this, edits, serving ? undefined : options.wordFiles, id);
           if (hoistContext !== undefined) {
             const target = { context: this, id, edits, list, waits: loaders.waits(calls) };
             await hoistImports(target, requests, walkIn(hoistContext));
@@ -637,16 +639,28 @@ export function hoistPlugin(
  * A list of namespaces as code, for a module of a build: with words files, the namespaces that
  * have one in every locale are named by their files, the others by their handles.
  */
-const listIn =
+const listIn = (
+  context: Parameters<WordLists["listed"]>[0],
+  edits: Edits,
+  wordFiles: WordLists | undefined,
+  by: string,
+): ListOf => {
+  // The module's code is written again: what it listed before is not its lists.
+  wordFiles?.unlisted(context.environment, by);
+  return listedOf(context, edits, wordFiles, by);
+};
+
+const listedOf =
   (
     context: Parameters<WordLists["listed"]>[0],
     edits: Edits,
     wordFiles: WordLists | undefined,
+    by: string,
   ): ListOf =>
   async (files) => {
     if (wordFiles === undefined) return edits.listOf(files);
     const defines = files.map((file) => `${DEFINE_PREFIX}${file}`);
-    const { token, others } = await wordFiles.listed(context, defines);
+    const { token, others } = await wordFiles.listed(context, defines, by);
     return edits.listOf(
       files.filter((file) => others.includes(`${DEFINE_PREFIX}${file}`)),
       token,

@@ -184,7 +184,7 @@ describe("a bundled namespace counts as loaded", () => {
     expect(html).not.toContain("loading");
   });
 
-  it("is in no set, hint or payload a server sends; its neighbours are", async () => {
+  it("is in no set a render records; a page names it, with its words, for the browser", async () => {
     const modules = namespaceModules();
     const home = modules.namespace("home", { en: { title: "Home" }, th: { title: "หน้าแรก" } });
     const { handle, id } = bundled({ en: EN, th: TH });
@@ -193,9 +193,11 @@ describe("a bundled namespace counts as loaded", () => {
     await set.preload("th", [home, handle]);
     // What a render of it records.
     set.record("th", id);
-    // Not among the names a browser loads: its words go with the page (see below).
+    // Named after what the render recorded: a browser build loads it before it hydrates, from
+    // the words that go with the page (see below), with no request.
     const names = set.dehydrate()["th"]?.filter((name) => typeof name === "string");
-    expect(names).toEqual([modules.id("home")]);
+    expect(names?.[0]).toBe(modules.id("home"));
+    expect(names).toContain(id);
 
     // What a hoisted import starts.
     const before = modules.calls.length;
@@ -316,6 +318,10 @@ describe("a bundled namespace of a browser build: the main language, and the loc
       const i18n = browserApp();
       // Read before the switch: the main language's words are in the instance by then.
       expect(i18n.intl.t.scope(handle)("title")).toBe(EN.title);
+      // On screen, as a component that reads it is: a switch loads what is mounted.
+      const retain: unknown = Reflect.get(i18n.intl, Symbol.for("typedintl.retain"));
+      if (typeof retain !== "function") throw new TypeError("no mount hook");
+      Reflect.apply(retain, i18n.intl, ["lz3:fatal"]);
       const words = bundledWords(handle);
       const switching = i18n.intl.setLocale("th");
       await flush();
@@ -333,6 +339,24 @@ describe("a bundled namespace of a browser build: the main language, and the loc
       await i18n.intl.setLocale("en");
       expect(loads).toEqual(["th"]);
       expect(words["th"]).toEqual(TH);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("once one of them loads a locale, the others load it too: an error page has its words", async () => {
+    vi.stubGlobal("window", {});
+    try {
+      registry().watchers.clear();
+      const shown = lazyBundled("lz7");
+      const fatal = lazyBundled("lz8");
+      const i18n = browserApp();
+      expect(fatal.loads).toEqual([]);
+      await i18n.forLocale("th").loadNamespace(shown.handle);
+      await flush();
+      // Never read, never asked for: there as plain data, and for a translator with no wait.
+      expect(fatal.loads).toEqual(["th"]);
+      expect(bundledWords(fatal.handle)["th"]).toEqual(TH);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -455,13 +479,52 @@ describe("a bundled namespace of a browser build never renders the main language
     }
   });
 
+  it("asks for the words again once the browser is back online, and shows them then", async () => {
+    const listeners: (() => void)[] = [];
+    try {
+      const made = lazyBundled("w6", { fail: true });
+      const { html } = browserPage(() => made.handle);
+      vi.stubGlobal("addEventListener", (type: string, listener: () => void) => {
+        if (type === "online") listeners.push(listener);
+      });
+      // Every listener: the bundled namespaces of other tests load with this one's locale.
+      const online = (): void => {
+        for (const listener of listeners.splice(0)) listener();
+      };
+      html();
+      await flush();
+      expect(html()).toContain(EN.title);
+      // One wait for the browser, however many renders asked.
+      const waiting = listeners.length;
+      expect(waiting).toBeGreaterThan(0);
+      html();
+      await flush();
+      expect(listeners).toHaveLength(waiting);
+      // Still offline: the main language stays, and the browser is waited for again.
+      online();
+      await flush();
+      expect(html()).toContain(EN.title);
+      expect(listeners).toHaveLength(waiting);
+      made.gate.fail = false;
+      online();
+      await flush();
+      expect(html()).toContain(TH.title);
+      expect(bundledWords(made.handle)["th"]).toEqual(TH);
+      expect(listeners).toHaveLength(waiting - 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("hydration does not fail when the words cannot load, with or without onLoadError", async () => {
     try {
       const made = lazyBundled("w5", { fail: true });
       const { html, i18n } = browserPage(() => made.handle);
       const onLoadError = vi.fn<(error: unknown) => void>();
-      await expect(hydrateNamespaces(i18n, { th: [] })).resolves.toBeUndefined();
-      await expect(hydrateNamespaces(i18n, { th: [] }, { onLoadError })).resolves.toBeUndefined();
+      // As the page names it (the server's words for it did not come, or were not usable).
+      const state = { th: ["w5:fatal"] };
+      await expect(hydrateNamespaces(i18n, state)).resolves.toBeUndefined();
+      await expect(hydrateNamespaces(i18n, state, { onLoadError })).resolves.toBeUndefined();
       expect(onLoadError).not.toHaveBeenCalled();
       expect(made.loads.length).toBeGreaterThan(0);
       expect(html()).toContain(EN.title);
@@ -532,6 +595,25 @@ describe("a page carries the words of its bundled namespaces in its locale", () 
       expect(html()).toContain(TH.title);
       expect(early.loads).toEqual([]);
       expect(late?.loads).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("bundledWords reads what the page carried at once, with no load and no app", async () => {
+    try {
+      registry().watchers.clear();
+      const made = lazyBundled("c7");
+      const words = bundledWords(made.handle);
+      expect(words["th"]).toEqual(EN);
+      const { i18n } = browserPage(() => made.handle);
+      registry().watchers.clear();
+      // The page names nothing here: only its words came.
+      await hydrateNamespaces(i18n, { th: [{ th: { "c7:fatal": [TH] } }] });
+      expect(words["th"]).toEqual(TH);
+      expect(Object.isFrozen(words["th"])).toBe(true);
+      expect(words["de"]).toEqual(EN);
+      expect(made.loads).toEqual([]);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -220,10 +220,11 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       expect(Reflect.apply(links, undefined, [{}, { locale: "th" }])).toEqual([]);
       const german = "Versuche es noch einmal, Ada | Etwas ist kaputt";
       expect(hydratedIn(client, state, "de")).toBe(german);
-      // Offline, the words the page carried are not enough (a message has no compiled form):
-      // the main language, never a message that cannot be formatted.
+      // Offline, the words the page carried are not enough for a translator (a message has no
+      // compiled form): the main language, never a message that cannot be formatted. Read as
+      // plain data they are what the page carried, as written.
       rmSync(path.join(client.outDir, file));
-      expect(hydratedIn(client, state, "de")).toBe("Try again, Ada | Something broke");
+      expect(hydratedIn(client, state, "de")).toBe("Try again, Ada | Etwas ist kaputt");
     },
     TIMEOUT,
   );

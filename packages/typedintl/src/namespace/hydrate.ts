@@ -104,13 +104,9 @@ function preloadAll(
 ): Promise<unknown> {
   const loads: Promise<unknown>[] = [];
   if (isObj(state)) {
-    // First, the bundled words the page carried, as it sent them: a load of any of their
-    // locales finds them there (`defineBundled`, which checks what it takes).
-    for (const paths of Object.values(state)) {
-      for (const path of Array.isArray(paths) ? paths : []) {
-        if (isObj(path)) (registry().carried ??= []).push(path);
-      }
-    }
+    // Kept as the page sent it: a bundled namespace finds there the words the page carried
+    // of it (`defineBundled`, which checks what it takes). All this module does for them.
+    (registry().carried ??= []).push(state);
     for (const [locale, paths] of Object.entries(state)) {
       if (!i18n.isLocale(locale) || !Array.isArray(paths)) continue;
       const namespaces = [...new Set(paths.slice(0, budget.left))].filter((path) => isName(path));

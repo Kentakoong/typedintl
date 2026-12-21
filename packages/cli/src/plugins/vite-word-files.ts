@@ -238,24 +238,17 @@ function clientLoaderCode(locales: readonly string[], registers: boolean, named:
       `export default /*#__PURE__*/ ${files};`,
     ].join("\n");
   }
-  // A build that names words files (see `WordFiles.list`): a file is read once, for the
-  // namespaces and for the groups that name it.
+  // A build that names words files (see `WordFiles.list`): the groups read a file through the
+  // namespaces' own loader, which reads it once (`wordsFiles`).
   return [
     `import { wordsFiles } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
     ...imports,
-    "const reads = new Map();",
-    "export const read = (file) => {",
-    "  let reading = reads.get(file);",
-    "  if (reading === undefined) {",
-    "    reading =",
-    ...fetched.slice(0, -1).map((line) => `    ${line}`),
-    `    ${fetched.at(-1) ?? ""};`,
-    "    reads.set(file, reading);",
-    "    reading.catch(() => reads.delete(file));",
-    "  }",
-    "  return reading;",
-    "};",
-    `export default /*#__PURE__*/ ${files};`,
+    "const read = (file) =>",
+    ...fetched.slice(0, -1),
+    `${fetched.at(-1) ?? ""};`,
+    `const define = /*#__PURE__*/ ${files};`,
+    "export default define;",
+    "export const once = define.read;",
   ].join("\n");
 }
 
@@ -269,7 +262,7 @@ function clientLoaderCode(locales: readonly string[], registers: boolean, named:
 const groupsCode = (locales: readonly string[]): string =>
   [
     `import { wordsGroups } from ${JSON.stringify(INTERNAL_SPECIFIER)};`,
-    `import { read } from ${JSON.stringify(FILES_LOADER_ID)};`,
+    `import { once } from ${JSON.stringify(FILES_LOADER_ID)};`,
     "let lists;",
     "const listed = () =>",
     `  (lists ??= import(${JSON.stringify(LISTS_ID)}).then(`,
@@ -279,7 +272,7 @@ const groupsCode = (locales: readonly string[]): string =>
     "      throw error;",
     "    },",
     "  ));",
-    `export const group = /*#__PURE__*/ wordsGroups(read, ${JSON.stringify(locales)}, listed);`,
+    `export const group = /*#__PURE__*/ wordsGroups(once, ${JSON.stringify(locales)}, listed);`,
     // When the browser is idle. Safari has no `requestIdleCallback`: there a timer asks once the
     // app's own code has run, which is early, and costs one small request beside the app's.
     'if (typeof window !== "undefined") {',
@@ -381,8 +374,14 @@ export class WordFiles {
   /** Client definitions whose words go into files, by the definition module's id. */
   private readonly members = new Map<string, Member>();
   private built: BuiltWords | undefined;
-  /** What stands for the stems of several definitions (see {@link WordFiles.list}), by token. */
-  private readonly lists = new Map<string, readonly string[]>();
+  /**
+   * What stands for the stems of several definitions (see {@link WordFiles.list}), by token: the
+   * definitions, and the modules whose code holds the token.
+   */
+  private readonly lists = new Map<
+    string,
+    { readonly defines: readonly string[]; readonly by: Set<string> }
+  >();
 
   /**
    * What stands, until chunks render, for the words files of several namespaces: code that loads
@@ -390,10 +389,14 @@ export class WordFiles {
    * definition of the namespaces only its lazy pages read.
    *
    * @param defines - The definition modules' ids, each loaded already.
+   * @param by - The module whose code holds the list.
    * @returns The token (replaced by the list's place in the build's lists, see `wordsGroups`),
    *   and the definitions it does not stand for: those whose words are not all in files.
    */
-  list(defines: readonly string[]): {
+  list(
+    defines: readonly string[],
+    by: string,
+  ): {
     readonly token: string | undefined;
     readonly others: readonly string[];
   } {
@@ -401,8 +404,17 @@ export class WordFiles {
     const others = defines.filter((define) => !listed.includes(define));
     if (listed.length === 0) return { token: undefined, others };
     const token = tokenOf(`list\0${listed.toSorted(byCodeUnit).join("\0")}`);
-    this.lists.set(token, listed);
+    const known = this.lists.get(token);
+    if (known === undefined) this.lists.set(token, { defines: listed, by: new Set([by]) });
+    else known.by.add(by);
     return { token, others };
+  }
+
+  /** A module's code is written again: what it listed before (`build --watch`) is not its lists. */
+  unlist(by: string): void {
+    for (const [token, list] of this.lists) {
+      if (list.by.delete(by) && list.by.size === 0) this.lists.delete(token);
+    }
   }
 
   /** A build starts: its files are grouped again once its module graph is complete. */
@@ -502,12 +514,14 @@ export class WordFiles {
    *
    * @param entryPointsOf - The entry points whose code uses a definition.
    * @param inGraph - Whether a definition module is part of this build.
+   * @param inBuild - Whether a module is part of this build.
    * @param dir - The folder the files go to, in the output folder (`assets`).
    * @returns The files, and each namespace's.
    */
   group(
     entryPointsOf: EntryPointsOf,
     inGraph: (define: string) => boolean,
+    inBuild: (id: string) => boolean,
     dir: string,
   ): BuiltWords {
     if (this.built !== undefined) return this.built;
@@ -544,21 +558,24 @@ export class WordFiles {
         words[member.id] = { stem: `${prefix}${name}`, locales: [...member.locales.keys()] };
       }
     }
-    this.nameLists(stems);
+    this.nameLists(stems, inBuild);
     this.built = { files, words, stems };
     return this.built;
   }
 
   /**
    * Adds to `stems` what each list's token becomes, its place among the lists, and what
-   * {@link LISTS_TOKEN} becomes: every list, the stems of its definitions' files.
+   * {@link LISTS_TOKEN} becomes: every list a module of this build holds, the stems of its
+   * definitions' files.
    */
-  private nameLists(stems: Map<string, string>): void {
+  private nameLists(stems: Map<string, string>, inBuild: (id: string) => boolean): void {
     const lists: string[] = [];
     // In the tokens' order: the same build names the same lists the same.
-    for (const [token, defines] of [...this.lists].toSorted(([left], [right]) =>
+    for (const [token, { defines, by }] of [...this.lists].toSorted(([left], [right]) =>
       byCodeUnit(left, right),
     )) {
+      // A list only modules that left the build hold (a page deleted under `build --watch`).
+      if (![...by].some((id) => inBuild(id))) continue;
       const names = new Set<string>();
       for (const define of defines) {
         const stem = stems.get(this.members.get(define)?.token ?? "");
@@ -694,7 +711,10 @@ export interface WordFilesPlugin {
   readonly listed: (
     context: LoadContext & { readonly environment: Environment },
     defines: readonly string[],
+    by: string,
   ) => Promise<{ readonly token: string | undefined; readonly others: readonly string[] }>;
+  /** A module's code is written again, in the build of `environment`: its lists are new ones. */
+  readonly unlisted: (environment: Environment, by: string) => void;
 }
 
 /** The words folder of a build, in its output folder. */
@@ -717,6 +737,7 @@ function groupIn(files: WordFiles, host: WordFilesHost, context: GraphContext): 
       const info = linksOf(define);
       return info !== null && info.importers.length + info.dynamicImporters.length > 0;
     },
+    (id) => context.getModuleInfo(id) !== null,
     dirOf(context.environment),
   );
 }
@@ -752,20 +773,23 @@ function resolveLoader(
     : null;
 }
 
-/** {@link WordFilesPlugin.listed}, of the words files `files`. */
-async function listedIn(
+/** {@link WordFilesPlugin.listed} and `unlisted`, of the words files `files`. */
+const listsIn = (
   files: WordFiles,
   host: Pick<WordFilesHost, "namesFiles">,
-  context: LoadContext & { readonly environment: Environment },
-  defines: readonly string[],
-): ReturnType<WordFilesPlugin["listed"]> {
-  if (!isClientApp(context.environment) || !(await host.namesFiles())) {
-    return { token: undefined, others: defines };
-  }
-  // A definition says where its words are once it loaded.
-  await Promise.all(defines.map((id) => context.load({ id })));
-  return files.list(defines);
-}
+): Pick<WordFilesPlugin, "listed" | "unlisted"> => ({
+  listed: async (context, defines, by) => {
+    if (!isClientApp(context.environment) || !(await host.namesFiles())) {
+      return { token: undefined, others: defines };
+    }
+    // A definition says where its words are once it loaded.
+    await Promise.all(defines.map((id) => context.load({ id })));
+    return files.list(defines, by);
+  },
+  unlisted: (environment, by) => {
+    if (isClientApp(environment)) files.unlist(by);
+  },
+});
 
 /**
  * Writes the words of an app's namespaces into words files (see the top of this file).
@@ -784,7 +808,7 @@ export function wordFilesPlugin(host: WordFilesHost): WordFilesPlugin {
       files.forget(define);
     },
 
-    listed: (context, defines) => listedIn(files, host, context, defines),
+    ...listsIn(files, host),
 
     async definition(context, define, namespace, loaded) {
       const { environment } = context;
