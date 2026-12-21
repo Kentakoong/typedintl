@@ -62,6 +62,25 @@ describe.skipIf(!existsSync(coreDist))("words chunks of an app with many namespa
   );
 
   it(
+    "keeps a namespace the entry and every page share out of the pages' chunks",
+    async () => {
+      const run = await buildApp(manyNamespaces({ common: true }), {
+        name: "common",
+        minify: true,
+      });
+      const chunks = filesMatching(run, wordsChunkRe("de"));
+      const common = chunks.filter((file) => (run.files.get(file) ?? "").includes("common de"));
+      expect(common).toHaveLength(1);
+      // Loaded with the entry: no page's words may come with it.
+      expect(run.files.get(common[0] ?? "")).not.toContain("page0 de");
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "page3")).resolves.toBe("boot0 de,boot1 de,boot2 de | page3 de");
+    },
+    TIMEOUT,
+  );
+
+  it(
     "keeps a group of a few kilobytes in a chunk of its own",
     async () => {
       const run = await buildApp(manyNamespaces({ big: true }), { name: "big", minify: true });

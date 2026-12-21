@@ -361,31 +361,32 @@ export class NamespaceIndex {
   };
 
   /**
-   * The namespaces an import resolved to, each with its definition module's id and the size of
-   * its largest locale's file: what the chunk grouping plans from. Empty before the listing.
+   * The namespaces an import resolved to, each with its definition module's id and its catalog
+   * files with their sizes: what the chunk grouping plans from. Empty before the listing.
    */
   resolvedNamespaces = (): readonly {
     readonly define: string;
-    readonly bytes: number;
+    readonly files: readonly { readonly file: string; readonly bytes: number }[];
   }[] => {
-    const out: { define: string; bytes: number }[] = [];
-    for (const [id, files] of this.indexed?.byId ?? []) {
+    const out: { define: string; files: { file: string; bytes: number }[] }[] = [];
+    for (const [id, namespace] of this.indexed?.byId ?? []) {
       if (!this.resolved.has(id)) continue;
-      const defaultFile = [...files.locales].find(
-        ([locale]) =>
-          this.indexed?.byFile.get(fileKey(files.locales.get(locale) ?? ""))?.defaultLocale ===
-          locale,
-      )?.[1];
+      const defaultFile = [...namespace.locales.values()].find(
+        (file) =>
+          this.indexed?.byFile.get(fileKey(file))?.defaultLocale ===
+          this.indexed?.byFile.get(fileKey(file))?.module.locale,
+      );
       if (defaultFile === undefined) continue;
-      let bytes = 0;
-      for (const file of files.locales.values()) {
+      const files = [...namespace.locales.values()].map((file) => {
+        let bytes = 0;
         try {
-          bytes = Math.max(bytes, statSync(file).size);
+          bytes = statSync(file).size;
         } catch {
           // A file that is gone counts for nothing: the build reports it.
         }
-      }
-      out.push({ define: `${DEFINE_PREFIX}${defaultFile}`, bytes });
+        return { file, bytes };
+      });
+      out.push({ define: `${DEFINE_PREFIX}${defaultFile}`, files });
     }
     return out;
   };

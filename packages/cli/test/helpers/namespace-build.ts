@@ -541,7 +541,9 @@ export const PAGES = 40;
 export const STARTUP = 3;
 
 /** The fixture with a lazy page per namespace, and `STARTUP` namespaces the entry reads itself. */
-export function manyNamespaces(options: { readonly big?: boolean } = {}): string {
+export function manyNamespaces(
+  options: { readonly big?: boolean; readonly common?: boolean } = {},
+): string {
   const root = fixtureCopy("vite-ns-app");
   const src = path.join(root, "src");
   mkdirSync(path.join(src, "pages"), { recursive: true });
@@ -549,7 +551,7 @@ export function manyNamespaces(options: { readonly big?: boolean } = {}): string
   const pages = Array.from({ length: PAGES }, (_, at) => `page${at}`);
   const startup = Array.from({ length: STARTUP }, (_, at) => `boot${at}`);
   for (const locale of ["en", "de"]) {
-    for (const name of [...pages, ...startup]) {
+    for (const name of [...pages, ...startup, ...(options.common === true ? ["common"] : [])]) {
       const filler =
         options.big === true && name === "page0" ? `, filler: "${"x".repeat(8 * 1024)}"` : "";
       writeFileSync(
@@ -567,8 +569,10 @@ export function manyNamespaces(options: { readonly big?: boolean } = {}): string
       path.join(src, "pages", `${name}.ts`),
       [
         `import ns from "#locales/${name}";`,
+        ...(options.common === true ? ['import common from "#locales/common";'] : []),
         'import { i18n } from "../i18n";',
         "export async function render(): Promise<string> {",
+        ...(options.common === true ? ["  await i18n.intl.loadNamespace(common);"] : []),
         "  await i18n.intl.loadNamespace(ns);",
         '  return i18n.intl.t.scope(ns)("title");',
         "}",
@@ -579,11 +583,13 @@ export function manyNamespaces(options: { readonly big?: boolean } = {}): string
     path.join(src, "main.ts"),
     [
       ...startup.map((name) => `import ${name} from "#locales/${name}";`),
+      ...(options.common === true ? ['import common from "#locales/common";'] : []),
       'import { i18n } from "./i18n";',
       `const pages = { ${pages.map((name) => `${name}: () => import("./pages/${name}")`).join(", ")} };`,
       `const boot = [${startup.join(", ")}];`,
       "async function render(locale: 'en' | 'de', page: string): Promise<string> {",
       "  await i18n.intl.setLocale(locale);",
+      ...(options.common === true ? ["  await i18n.intl.loadNamespace(common);"] : []),
       "  await Promise.all(boot.map((ns) => i18n.intl.loadNamespace(ns)));",
       "  const start = boot.map((ns) => i18n.intl.t.scope(ns)('title')).join(',');",
       "  const load = pages[page as keyof typeof pages];",
