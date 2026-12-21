@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import type { Page } from "@playwright/test";
 import {
   expect,
   expectHotUpdate,
@@ -304,58 +305,91 @@ test("a component that only calls useErrorClient gets the registry and the error
   await expect(page.getByTestId("cart-problem-live")).toContainText("You can add at most 7 items.");
 });
 
-test("a page in another language hints its bundled words, which the browser fetches with the entry", async ({
+const NOTICE_EN = "A demo store: nothing is charged.";
+const NOTICE_DE = "Ein Demo-Shop: es wird nichts berechnet.";
+
+test("a page in another language carries its bundled words: no file of them is requested, and it hydrates as rendered", async ({
   page,
   request,
+  scripts,
 }, info) => {
-  test.skip(modeOf(info) !== "build", "preload hints come from the client build's chunk map");
-  const FATAL_DE = "Da ist etwas schiefgelaufen.";
-  const hintsOf = async (path: string): Promise<string[]> => {
-    const html = await (await request.get(path)).text();
-    const head = html.slice(0, html.indexOf("</head>"));
-    return [...head.matchAll(/<link rel="modulepreload"[^>]* href="([^"]+)"/gu)].map(
-      (match) => match[1] ?? "",
-    );
-  };
-  const holding = async (hrefs: readonly string[]): Promise<string[]> => {
-    const bodies = await Promise.all(
-      hrefs.map(async (href) => ({ href, body: await (await request.get(href)).text() })),
-    );
-    return bodies.filter(({ body }) => body.includes(FATAL_DE)).map(({ href }) => href);
-  };
-  // The German page hints the chunk of the German words; the English page (the main language,
-  // which the entry holds) hints no chunk of them.
-  const hinted = await holding(await hintsOf("/de"));
-  expect(hinted).toHaveLength(1);
-  expect(await holding(await hintsOf("/en"))).toEqual([]);
+  const built = modeOf(info) === "build";
+  // The server renders the footer in German, and sends the German words with the page.
+  const german = await (await request.get("/de")).text();
+  expect(german.split(NOTICE_DE).length - 1).toBeGreaterThanOrEqual(2);
+  expect(german).not.toContain(NOTICE_EN);
+  // The browser's code holds the main language: an English page carries no words.
+  const english = await (await request.get("/en")).text();
+  expect(english).not.toContain(NOTICE_DE);
+  expect(english.split(NOTICE_EN).length - 1).toBe(1);
 
-  // Every other script is held back until the hinted chunk was asked for: no code of the app has
-  // run by then, so the request is the hint's. Left to the app, it would come after the entry.
-  const asked: string[] = [];
-  let seen: (() => void) | undefined;
-  const hintFetched = new Promise<void>((resolve) => {
-    seen = resolve;
-  });
-  let early = true;
-  await page.route("**/*.js", async (route) => {
-    const url = new URL(route.request().url());
-    if (url.pathname === hinted[0]) {
-      asked.push(url.pathname);
-      seen?.();
-      return route.fallback();
-    }
-    const timedOut = await Promise.race([
-      hintFetched.then(() => false),
-      new Promise<boolean>((resolve) => {
-        setTimeout(() => resolve(true), 5000);
-      }),
-    ]);
-    if (timedOut) early = false;
-    return route.fallback();
-  });
+  // Hydrated as rendered (the console watch fails the test on a mismatch), with no script and
+  // no words file of the bundled namespace fetched, hinted or not.
   await page.goto("/de");
   await hydrated(page);
-  expect(early, "the bundled words were requested before any script arrived").toBe(true);
-  // And once: the app's own load of them reuses the hinted request.
-  expect(asked).toEqual([hinted[0]]);
+  await expect(page.getByTestId("notice")).toHaveText(NOTICE_DE);
+  if (built) {
+    expect(await scripts.holding(NOTICE_DE)).toEqual([]);
+    // Nor of the error page's, which nothing on the page rendered.
+    expect(await scripts.holding("Da ist etwas schiefgelaufen.")).toEqual([]);
+  }
+});
+
+/** Records, from now on, a page that shows German words around the English notice. */
+const watchMixed = (page: Page): Promise<void> =>
+  page.evaluate((english) => {
+    const seen = { mixed: false };
+    Object.assign(window, { noticeWatch: seen });
+    new MutationObserver(() => {
+      const heading = document.querySelector("h1")?.textContent ?? "";
+      const notice = document.querySelector('[data-testid="notice"]')?.textContent ?? "";
+      if (heading.includes("Willkommen") && notice === english) seen.mixed = true;
+    }).observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+  }, NOTICE_EN);
+
+const sawMixed = (page: Page): Promise<unknown> =>
+  page.evaluate(() => (window as { noticeWatch?: { mixed: boolean } }).noticeWatch?.mixed);
+
+test("a link to another language waits for its bundled words: the main language never shows first", async ({
+  page,
+}, info) => {
+  // The file of the German words arrives late: a render that did not wait would show English.
+  await page.route("**/*.js", async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    if (body.includes(NOTICE_DE) && modeOf(info) === "build") {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 400);
+      });
+    }
+    await route.fulfill({ response, body });
+  });
+  await page.goto("/en");
+  await hydrated(page);
+  await expect(page.getByTestId("notice")).toHaveText(NOTICE_EN);
+  await watchMixed(page);
+  await page.getByRole("link", { name: "Deutsch" }).click();
+  await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
+  await expect(page.getByTestId("notice")).toHaveText(NOTICE_DE);
+  expect(await sawMixed(page)).toBe(false);
+});
+
+test("bundled words that cannot be fetched read as the main language, and the page still switches", async ({
+  page,
+  consoleWatch,
+}, info) => {
+  test.skip(modeOf(info) !== "build", "a dev server's modules hold every language");
+  consoleWatch.allow(/Failed to load resource|ERR_FAILED|Failed to fetch dynamically imported/u);
+  await page.goto("/en");
+  await hydrated(page);
+  // Offline for the German words of the bundled namespaces, from here on.
+  await page.route("**/*.js", async (route) => {
+    const response = await route.fetch();
+    const body = await response.text();
+    if (body.includes(NOTICE_DE)) return route.abort();
+    return route.fulfill({ response, body });
+  });
+  await page.getByRole("link", { name: "Deutsch" }).click();
+  await expect(page.getByRole("heading", { name: "Willkommen zurück, Ada" })).toBeVisible();
+  await expect(page.getByTestId("notice")).toHaveText(NOTICE_EN);
 });

@@ -188,6 +188,11 @@ describe("the chunk map's `eager`: the bundled words a browser loads as the app 
     ]);
     expect(namespacePreloadLinks(eagerMap, {}, { locale: "en" })).toEqual([]);
     expect(namespacePreloadLinks(eagerMap, {})).toEqual([]);
+    // A regional locale reads its parents' words too: their files are hinted with it.
+    expect(namespacePreloadLinks(eagerMap, {}, { locale: "de-CH" })).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-de.js" },
+      { rel: "modulepreload", href: "/assets/shared.js" },
+    ]);
   });
 
   it("a page that names no locale and rendered nothing yet hints them in the request's locale", () => {

@@ -55,12 +55,16 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * +~20 B: the store loads the bundled namespaces of a browser build in the page's locale (at
  * startup, at hydration, and before a locale switch happens): three reads of the registry's list
  * of them. Measured 12598 to 12601 on Vite 8 (12580 before), within the ceilings on Vite 6 and 7.
+ * +~65 B: hydration keeps the bundled words a page carried (~30 B), and the store waits for a
+ * browser build's bundled namespace whose words are not there and lets a file that cannot be
+ * fetched end that wait (~35 B). Measured locally 12663 on Vite 8, 13273 on Vite 6, 12990 on
+ * Vite 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 12_615,
-  vite6: 13_215,
-  vite7: 12_950,
-  vite83: 12_615,
+  vite: 12_685,
+  vite6: 13_295,
+  vite7: 13_010,
+  vite83: 12_685,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;

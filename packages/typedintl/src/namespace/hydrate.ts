@@ -1,4 +1,5 @@
 import { isFn, isObj, own } from "@typedintl/shared";
+import { registry } from "../core/namespace.js";
 
 /** Same well-known symbol as `runtime.ts`. */
 const EXPECT = Symbol.for("typedintl.expect");
@@ -12,6 +13,31 @@ export const MAX_PATHS = 4096;
 export const isName = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= MAX_PATH;
 
+/**
+ * `set[PAGE_LOCALE]()`: the locale of the page a namespace set belongs to, from the router
+ * integration it was set up with (`setupNamespaceHydration`'s `locale` function).
+ *
+ * @internal
+ */
+const PAGE_LOCALE = Symbol.for("typedintl.pageLocale");
+
+/** `globalThis[LOCALE_STORAGE]`: the request locale's store, set by `runWithLocale` (server). */
+const LOCALE_STORAGE = Symbol.for("typedintl.localeStorage");
+
+/**
+ * The locale of the page `namespaces` belongs to, where the page names none: what its router
+ * integration says, else the request's, on a server inside `runWithLocale` (`localeMiddleware`
+ * and the like).
+ *
+ * @internal
+ */
+export function pageLocale(namespaces: object): unknown {
+  const named: unknown = Reflect.get(namespaces, PAGE_LOCALE);
+  if (isFn(named)) return named();
+  const store: unknown = Reflect.get(globalThis, LOCALE_STORAGE);
+  return isObj(store) && isFn(store["getStore"]) ? store["getStore"]() : undefined;
+}
+
 /** What the namespace helpers need from a `defineI18n()` result. */
 export interface NamespacePreloader {
   readonly intl: object;
@@ -24,8 +50,21 @@ export interface NamespacePreloader {
   isLocale(this: void, value: unknown): boolean;
 }
 
-/** The namespaces a request loaded, by locale: `NamespaceSet.dehydrate()` output. */
-export type DehydratedNamespaces = Readonly<Record<string, readonly string[]>>;
+/**
+ * The words a page carries for its bundled namespaces (`defineMessages(words, { bundled: true })`)
+ * in its locale: by locale (the page's, and those it falls back through), then by namespace id,
+ * the words and, where the build compiled them, what their file registers. The browser then
+ * requests no file for them.
+ */
+export type CarriedWords = Readonly<
+  Record<string, Readonly<Record<string, readonly [words: object, compiled?: unknown]>>>
+>;
+
+/**
+ * The namespaces a request loaded, by locale: `NamespaceSet.dehydrate()` output. A locale's list
+ * may end with the bundled words the page carries in it ({@link CarriedWords}).
+ */
+export type DehydratedNamespaces = Readonly<Record<string, readonly (string | CarriedWords)[]>>;
 
 /**
  * `NamespaceSet.dehydrateUntil()` output: the namespaces recorded before the page rendered, sent
@@ -65,6 +104,13 @@ function preloadAll(
 ): Promise<unknown> {
   const loads: Promise<unknown>[] = [];
   if (isObj(state)) {
+    // First, the bundled words the page carried, as it sent them: a load of any of their
+    // locales finds them there (`defineBundled`, which checks what it takes).
+    for (const paths of Object.values(state)) {
+      for (const path of Array.isArray(paths) ? paths : []) {
+        if (isObj(path)) (registry().carried ??= []).push(path);
+      }
+    }
     for (const [locale, paths] of Object.entries(state)) {
       if (!i18n.isLocale(locale) || !Array.isArray(paths)) continue;
       const namespaces = [...new Set(paths.slice(0, budget.left))].filter((path) => isName(path));

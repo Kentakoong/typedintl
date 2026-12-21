@@ -19,6 +19,9 @@ import type {
 /** The definitions each instance's catalogs hold the words of, by id. */
 const joined = new WeakMap<object, Map<string, HandleState>>();
 
+/** The export of a words module that holds what its loader registers (`@typedintl/cli`). */
+const COMPILED = "__typedintl_compiled";
+
 /** Puts a bundled namespace's words into an instance, as if every locale had loaded them. */
 function join(
   id: string,
@@ -45,6 +48,22 @@ function join(
 }
 
 /**
+ * The module a page carried for namespace `id` in `locale`, as its words and what its file
+ * registers. From the page: an instance merges the words as it does any it was not told to trust,
+ * without unsafe keys, and so does `bundledWords`.
+ */
+function carriedModule(locale: string, id: string): unknown {
+  for (const entry of registry().carried ?? []) {
+    const byId = Object.hasOwn(entry, locale) ? entry[locale] : undefined;
+    const found: unknown = isObj(byId) && Object.hasOwn(byId, id) ? byId[id] : undefined;
+    const pair: readonly unknown[] = Array.isArray(found) ? found : [];
+    const [words, compiled] = pair;
+    if (isObj(words)) return { default: words, [COMPILED]: compiled };
+  }
+  return undefined;
+}
+
+/**
  * The namespace the `typedintl()` plugins put in place of an import of a catalog module that
  * default-exports `defineMessages({ ... }, { bundled: true })`. Not written by hand.
  *
@@ -53,18 +72,20 @@ function join(
  * @param modules - Each locale's catalog module, for the locales that have one (in a browser
  *   build, the main language's alone).
  * @param lazy - In a browser build, what loads each other locale's catalog module: the browser
- *   downloads the words of the page's locale, not every locale's. No render waits for them (the
- *   main language's are here): the store loads them in the page's locale, and in the locale of a
- *   switch before it happens.
+ *   holds the words of the page's locale, not every locale's. Each is given the module a page
+ *   carried for the locale, when one did (`hydrateNamespaces`), and answers with it or with the
+ *   file's. The store loads them in the page's locale and in the locale of a switch before it
+ *   happens, and a render in a locale whose words have not come waits for them.
  * @returns The namespace.
  */
 export function defineBundled(
   id: string,
   locales: readonly string[],
   modules: Readonly<Record<string, unknown>>,
-  lazy?: Readonly<Record<string, () => Promise<unknown>>>,
+  lazy?: Readonly<Record<string, (carried?: unknown) => Promise<unknown>>>,
 ): BundledNamespace<never> {
   const words: Record<string, CatalogObject> = {};
+  const compiled: Record<string, unknown> = {};
   const add = (locale: string, module: unknown): void => {
     // The default export alone: a file without one is a mistake, not a file of other words.
     const found = isObj(module) ? wordsOfModule({ default: module["default"] }) : undefined;
@@ -75,6 +96,7 @@ export function defineBundled(
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A catalog module's words
     words[locale] = found as CatalogObject;
+    if (isObj(module) && module[COMPILED] !== undefined) compiled[locale] = module[COMPILED];
   };
   for (const [locale, module] of Object.entries(modules)) add(locale, module);
   let loaders: Record<string, () => Promise<unknown>> | undefined;
@@ -86,9 +108,10 @@ export function defineBundled(
     }
     for (const [locale, load] of Object.entries(lazy)) {
       // One load for every instance of the page; one that failed is tried again when asked.
+      // The words the page carried, when it did, in place of a request.
       let loading: Promise<unknown> | undefined;
       loaders[locale] = () =>
-        (loading ??= load().then(
+        (loading ??= load(carriedModule(locale, id)).then(
           (module) => {
             add(locale, module);
             return module;
@@ -106,7 +129,7 @@ export function defineBundled(
     id,
     loaders,
     words: words[locales[0] ?? ""] ?? {},
-    bundled: { locales, words },
+    bundled: { locales, words, compiled },
     // With loaders too: the main language's words are read at once, with no load.
     join: (...store) => join(id, ...store),
   };
@@ -180,11 +203,11 @@ function liveRecordOf(bundled: BundledWords): Readonly<Record<string, object>> {
  * placeholders included. A locale without a file of its own has its parents' words (`de` for
  * `de-CH`), then the main language's; so has a key a regional file leaves out.
  *
- * A server holds every locale's words. A browser build holds the main language's and downloads
- * the page's locale with the app, and another locale's when the app switches to it (the switch
- * waits for them): there the active locale's entry and the main language's are its words, and
- * any other locale's entry is the main language's words until that locale has loaded. Read an
- * entry when it is needed (`copy[locale]`), not once at the top of a module.
+ * A server holds every locale's words. A browser build holds the main language's, a server-rendered
+ * page brings its own locale's with it, and another locale's load when the app switches to it
+ * (the switch waits for them). This is plain data and cannot wait: an entry whose locale has not
+ * loaded is the main language's words. Read an entry when it is needed (`copy[locale]`), not once
+ * at the top of a module; a translator (`useTranslations(namespace)`) waits for the words instead.
  *
  * The bundler plugin (Node's `--import @typedintl/cli/register`) puts the words there. Without it
  * the import holds the main language's words only, and this throws rather than answer with those.

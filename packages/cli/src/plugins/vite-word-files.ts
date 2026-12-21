@@ -268,7 +268,7 @@ function clientLoaderCode(locales: readonly string[], registers: boolean, named:
  */
 const groupsCode = (locales: readonly string[]): string =>
   [
-    `import { wordsGroups } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
+    `import { wordsGroups } from ${JSON.stringify(INTERNAL_SPECIFIER)};`,
     `import { read } from ${JSON.stringify(FILES_LOADER_ID)};`,
     "let lists;",
     "const listed = () =>",
@@ -280,6 +280,8 @@ const groupsCode = (locales: readonly string[]): string =>
     "    },",
     "  ));",
     `export const group = /*#__PURE__*/ wordsGroups(read, ${JSON.stringify(locales)}, listed);`,
+    // When the browser is idle. Safari has no `requestIdleCallback`: there a timer asks once the
+    // app's own code has run, which is early, and costs one small request beside the app's.
     'if (typeof window !== "undefined") {',
     "  (window.requestIdleCallback ?? setTimeout)(() => listed().catch(() => undefined));",
     "}",

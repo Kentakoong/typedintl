@@ -144,8 +144,8 @@ export interface Modules {
    */
   readonly deferredFallbacks: (locale: string, namespace: string) => readonly string[];
   /**
-   * `false` for a name no defined namespace has, and for a bundled namespace: it is in the code, so
-   * there is nothing to wait for and nothing to send with a page.
+   * `false` for a name no defined namespace has, and for a bundled namespace with every locale's
+   * words in the code: there is nothing to wait for and nothing to list with a page.
    */
   readonly known: (name: string) => boolean;
   /** The namespaces loaded for `locale`. */
@@ -197,10 +197,13 @@ function rememberNeeds(
   if (byName.size < MAX_PATHS) byName.set(namespace, fallbacks);
 }
 
-/** Whether a namespace is defined, and loads (a bundled one is in the code). */
+/**
+ * Whether a namespace is defined, and loads: a bundled one is in the code, but for a browser
+ * build's, whose other locales load.
+ */
 const isLoadable = (name: string): boolean => {
   const state = stateOf(name);
-  return state !== undefined && state.join === undefined;
+  return state !== undefined && (state.join === undefined || state.loaders !== undefined);
 };
 
 /**
@@ -387,7 +390,11 @@ function createIsComplete(
     if (state.loaders === undefined) return true;
     // A locale without a module of it renders its fallback's words, which must have loaded.
     const source = sourceIn(state, locale);
-    return source === undefined || (source !== locale && readable(source, namespace));
+    if (source === undefined) return true;
+    // A bundled namespace's main language is in the code, merged with no load: its words are
+    // read, not its loads.
+    if (state.join !== undefined) return instance()?.read(source, namespace) !== undefined;
+    return source !== locale && readable(source, namespace);
   };
 }
 
@@ -557,6 +564,19 @@ const unlessAgain = (
   pending: Promise<void> | undefined,
 ): Promise<void> | undefined => (pending !== undefined && again.has(pending) ? undefined : pending);
 
+/** Starts the load of the unloaded namespace a miss belongs to, and names it. */
+const missLoader =
+  (modules: Modules, request: Hooks["request"]) =>
+  (event: MissingTranslationEvent): string | undefined => {
+    const unloaded =
+      event.reason === undefined ? modules.unloadedNamespace(event.locale, event.key) : undefined;
+    if (unloaded === undefined) return undefined;
+    const [locale, namespace] = unloaded;
+    warnMissLoad(event, locale, namespace);
+    request(locale, namespace).catch(() => undefined);
+    return namespace;
+  };
+
 function createHooks(
   modules: Modules,
   instance: () => Instance | undefined,
@@ -573,6 +593,12 @@ function createHooks(
   const failedAt = new Map<string, number>();
   /** Snapshot at the last `not-loaded` report, by `locale\0namespace`: one report per change. */
   const reported = new Map<string, number>();
+  /**
+   * The loads of bundled namespaces that failed, by `locale\0namespace`. Such a load ends as one
+   * that brought words does (the main language's are there), and no render waits for it again:
+   * an offline page does not show its fallback at every retry.
+   */
+  const lost = new Set<string>();
   const request = (locale: string, namespace: string): Promise<void> => {
     const key = `${locale}\0${namespace}`;
     const at = failedAt.get(key);
@@ -592,7 +618,8 @@ function createHooks(
         },
         (error: unknown) => {
           failedAt.set(key, Date.now());
-          throw error;
+          if (stateOf(namespace)?.join === undefined) throw error;
+          lost.add(key);
         },
       );
       pending = loading;
@@ -605,15 +632,7 @@ function createHooks(
     }
     return pending ?? Promise.resolve();
   };
-  const notLoaded = (event: MissingTranslationEvent): string | undefined => {
-    const unloaded =
-      event.reason === undefined ? modules.unloadedNamespace(event.locale, event.key) : undefined;
-    if (unloaded === undefined) return undefined;
-    const [locale, namespace] = unloaded;
-    warnMissLoad(event, locale, namespace);
-    request(locale, namespace).catch(() => undefined);
-    return namespace;
-  };
+  const notLoaded = missLoader(modules, request);
   const awaited = (key: string): Promise<void> | undefined => unlessAgain(again, ensuring.get(key));
   return {
     request,
@@ -627,7 +646,8 @@ function createHooks(
       if (modules.isComplete(locale, namespace)) return settled.get(key) ?? awaited(key);
       // Words the page carried load with no request: nothing loads during the render.
       if (!ensuring.has(key) && seeded()?.has(key) !== true) onRenderLoad(locale, namespace);
-      return request(modules.sourceOf(locale, namespace), namespace);
+      const pending = request(modules.sourceOf(locale, namespace), namespace);
+      return lost.has(key) ? undefined : pending;
     },
     onMissing: (report) => (event) => {
       const namespace = notLoaded(event);
@@ -741,7 +761,12 @@ function wrapViews(hooks: ViewHooks): (view: ErasedIntl) => ErasedIntl {
 /** Tracking by instance, for {@link createNamespaceSet} (`./set.ts`). */
 export const tracked = new WeakMap<
   object,
-  { readonly modules: Modules; readonly policy: FallbackPolicy }
+  {
+    readonly modules: Modules;
+    readonly policy: FallbackPolicy;
+    /** The locales a read in `locale` falls back through, itself first. */
+    readonly chainFor: (locale: string) => readonly string[];
+  }
 >();
 
 const isBrowser = (): boolean => typeof window !== "undefined";
@@ -1081,7 +1106,7 @@ export function namespaceSource(
         },
       };
       watchWeakly(starter);
-      tracked.set(intl, { modules, policy });
+      tracked.set(intl, { modules, policy, chainFor: linked.chainFor });
       return intl;
     },
   };

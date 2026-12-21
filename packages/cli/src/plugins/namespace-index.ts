@@ -565,7 +565,8 @@ export function defineCode(
  * The definition module of a bundled namespace: `defineBundled(id, locales, { locale: words })`, each
  * locale's words imported statically. With `lazy` (an app's browser build), the main language's
  * alone: `defineBundled(id, locales, { en: words }, { de: () => import(...) })`, each other
- * locale a chunk the browser loads for the page's locale, so it downloads one locale, not all.
+ * locale a chunk the browser loads in the page's locale, where the page did not carry its words
+ * (`NamespaceSet.dehydrate()`), so it holds one locale's, not all.
  *
  * @param files - The namespace.
  * @param options - As for {@link defineCode}.
@@ -600,7 +601,7 @@ export function bundledCode(
     ...(loaded === undefined
       ? []
       : [
-          `import ${lazy ? "__typedintl_later, " : ""}{ bundled as __typedintl_loaded } from ${JSON.stringify(loaded)};`,
+          `import { bundled as __typedintl_loaded${lazy ? ", later as __typedintl_later" : ""} } from ${JSON.stringify(loaded)};`,
         ]),
     `import { defineBundled } from ${JSON.stringify(NAMESPACE_SPECIFIER)};`,
     ...entries.map(

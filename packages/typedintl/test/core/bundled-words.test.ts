@@ -1,4 +1,4 @@
-import { createElement, Suspense } from "react";
+import { createElement, type FunctionComponent, Suspense } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -8,10 +8,12 @@ import {
   defineI18n,
   defineMessages,
 } from "../../src/core/index.js";
+import { registry } from "../../src/core/namespace.js";
 import {
   bundledWords,
   createNamespaceSet,
   defineBundled,
+  hydrateNamespaces,
   namespaces,
   preloadNamespaces,
 } from "../../src/namespace/index.js";
@@ -191,8 +193,9 @@ describe("a bundled namespace counts as loaded", () => {
     await set.preload("th", [home, handle]);
     // What a render of it records.
     set.record("th", id);
-    expect(set.dehydrate()).toEqual({ th: [modules.id("home")] });
-    expect(JSON.stringify(set.dehydrate())).not.toContain(id);
+    // Not among the names a browser loads: its words go with the page (see below).
+    const names = set.dehydrate()["th"]?.filter((name) => typeof name === "string");
+    expect(names).toEqual([modules.id("home")]);
 
     // What a hoisted import starts.
     const before = modules.calls.length;
@@ -248,7 +251,9 @@ function lazyBundled(prefix: string, gate: { th?: Promise<void>; fail?: boolean 
     ["en", "th", "de"],
     { en: moduleOf(defineMessages(EN, { bundled: true })) },
     {
-      th: async () => {
+      // As the plugin's loader wraps the import: the module a page carried, else the file's.
+      th: async (carried?: unknown) => {
+        if (carried !== undefined) return carried;
         loads.push("th");
         await gate.th;
         if (gate.fail === true) throw new Error("offline");
@@ -355,6 +360,279 @@ describe("a bundled namespace of a browser build: the main language, and the loc
       await flush();
       expect(loads).toEqual(["th"]);
       expect(bundledWords(handle)["th"]).toEqual(TH);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+/** What a server render of `page` in Thai gives, inside a boundary that shows `wait`. */
+const thaiPage = (i18n: { forLocale(locale: "th"): never }, page: FunctionComponent): string =>
+  renderToString(
+    createElement(
+      IntlProvider,
+      { intl: i18n.forLocale("th") },
+      createElement(Suspense, { fallback: "wait" }, createElement(page)),
+    ),
+  );
+
+/** A browser's React app, and a page of it that reads `handle`. */
+function browserPage(make: () => BundledNamespace<typeof EN>) {
+  // No app of another test is in the page: one that knows its locale loads what is defined.
+  registry().watchers.clear();
+  const i18n = inBrowser(() =>
+    defineReactI18n({ load: namespaces(), locales: ["en", "th", "de", "de-CH"] }),
+  );
+  vi.stubGlobal("window", {});
+  let handle: BundledNamespace<typeof EN> | undefined;
+  const Page = () => createElement("p", null, i18n.useTranslations((handle ??= make()))("title"));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The app's own view, whatever its catalog
+  const html = (): string => thaiPage(i18n as never, Page);
+  return { html, i18n };
+}
+
+describe("a bundled namespace of a browser build never renders the main language first", () => {
+  it("defined by a lazy chunk after the page hydrated: the render waits for the page's words", async () => {
+    try {
+      let loads: string[] = [];
+      const { html, i18n } = browserPage(() => {
+        const made = lazyBundled("w1");
+        ({ loads } = made);
+        return made.handle;
+      });
+      await hydrateNamespaces(i18n, { th: [] });
+      const first = html();
+      expect(first).toContain("wait");
+      expect(first).not.toContain(EN.title);
+      await flush();
+      expect(loads).toEqual(["th"]);
+      expect(html()).toContain(TH.title);
+      expect(html()).not.toContain("wait");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("with no entry for the page's locale in the hydration state: the first render loads and waits", async () => {
+    try {
+      const made = lazyBundled("w2");
+      const { html, i18n } = browserPage(() => made.handle);
+      await hydrateNamespaces(i18n, {});
+      expect(html()).not.toContain(EN.title);
+      expect(html()).toContain("wait");
+      await flush();
+      expect(made.loads).toEqual(["th"]);
+      expect(html()).toContain(TH.title);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a client-only app that starts in another locale waits too, with nothing hydrated", async () => {
+    try {
+      const made = lazyBundled("w3");
+      const { html } = browserPage(() => made.handle);
+      expect(html()).not.toContain(EN.title);
+      await flush();
+      expect(html()).toContain(TH.title);
+      // And a render after: at once, the same words.
+      expect(html()).not.toContain("wait");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("shows the main language only once the load failed, and then without waiting again", async () => {
+    try {
+      const made = lazyBundled("w4", { fail: true });
+      const { html } = browserPage(() => made.handle);
+      expect(html()).not.toContain(EN.title);
+      await flush();
+      expect(html()).toContain(EN.title);
+      expect(html()).not.toContain("wait");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("hydration does not fail when the words cannot load, with or without onLoadError", async () => {
+    try {
+      const made = lazyBundled("w5", { fail: true });
+      const { html, i18n } = browserPage(() => made.handle);
+      const onLoadError = vi.fn<(error: unknown) => void>();
+      await expect(hydrateNamespaces(i18n, { th: [] })).resolves.toBeUndefined();
+      await expect(hydrateNamespaces(i18n, { th: [] }, { onLoadError })).resolves.toBeUndefined();
+      expect(onLoadError).not.toHaveBeenCalled();
+      expect(made.loads.length).toBeGreaterThan(0);
+      expect(html()).toContain(EN.title);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a page carries the words of its bundled namespaces in its locale", () => {
+  it("the server sends the page locale's words, and its parents', never the main language's", () => {
+    const { id } = bundled(
+      { en: EN, th: TH, de: { title: "Kaputt" }, "de-CH": { retry: "Nomol, {name}" } },
+      ["en", "th", "de", "de-CH"],
+    );
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th", "de", "de-CH"] });
+    const carriedIn = (locale: "en" | "th" | "de-CH"): unknown => {
+      const set = createNamespaceSet(i18n);
+      set.record(locale, id);
+      const entry = set.dehydrate()[locale]?.find((name) => typeof name !== "string");
+      // Of this namespace: the server holds those of the tests above too.
+      return Object.fromEntries(
+        Object.entries(entry ?? {}).flatMap(([file, byId]) =>
+          byId[id] === undefined ? [] : [[file, byId[id]]],
+        ),
+      );
+    };
+    expect(carriedIn("th")).toEqual({ th: [TH] });
+    expect(carriedIn("de-CH")).toEqual({
+      "de-CH": [{ retry: "Nomol, {name}" }],
+      de: [{ title: "Kaputt" }],
+    });
+    expect(carriedIn("en")).toEqual({});
+  });
+
+  it("sends what the words' file registers with them, where the build says a page can", () => {
+    const id = `bundled${(apps += 1)}`;
+    const registers = [[["{n} left", [0, ["n"], 9]], 2]];
+    defineBundled(id, ["en", "th"], {
+      en: moduleOf(defineMessages({ left: "{n} left" }, { bundled: true })),
+      th: { default: { left: "เหลือ {n}" }, __typedintl_compiled: registers },
+    });
+    const set = createNamespaceSet(defineI18n({ load: namespaces(), locales: ["en", "th"] }));
+    set.record("th", id);
+    const entry = set.dehydrate()["th"]?.find((name) => typeof name !== "string");
+    expect(entry?.["th"]?.[id]).toEqual([{ left: "เหลือ {n}" }, registers]);
+    // No character an HTML parser changes inside a script: the state is written into the page.
+    expect(JSON.stringify(set.dehydrate())).not.toContain("\\u0000");
+  });
+
+  it("the browser renders them at once and requests nothing, before or after the namespace is defined", async () => {
+    try {
+      let late: ReturnType<typeof lazyBundled> | undefined;
+      const { html, i18n } = browserPage(() => (late ??= lazyBundled("c2")).handle);
+      const early = lazyBundled("c1");
+      const state = JSON.parse(
+        JSON.stringify({
+          th: ["unknown", { th: { "c1:fatal": [TH], "c2:fatal": [TH] } }],
+        }),
+      ) as unknown;
+      await hydrateNamespaces(i18n, state);
+      // Defined before the page hydrated: there for the first render, and as plain data.
+      expect(i18n.forLocale("th").t.scope(early.handle)("title")).toBe(TH.title);
+      expect(bundledWords(early.handle)["th"]).toEqual(TH);
+      // Defined by a chunk that runs later: one tick, no request.
+      html();
+      await flush();
+      expect(html()).toContain(TH.title);
+      expect(early.loads).toEqual([]);
+      expect(late?.loads).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a regional locale reads its parent's words, carried or requested, under its own", async () => {
+    try {
+      registry().watchers.clear();
+      const i18n = inBrowser(() =>
+        defineI18n({ load: namespaces(), locales: ["en", "de", "de-CH"] }),
+      );
+      vi.stubGlobal("window", {});
+      const loads: string[] = [];
+      const file = (locale: string, words: object) => (carried?: unknown) => {
+        if (carried === undefined) loads.push(locale);
+        return Promise.resolve(carried ?? moduleOf(words));
+      };
+      const regional = (id: string): BundledNamespace<typeof EN> =>
+        defineBundled(
+          id,
+          ["en", "de", "de-CH"],
+          { en: moduleOf(defineMessages(EN, { bundled: true })) },
+          {
+            de: file("de", { title: "Kaputt" }),
+            "de-CH": file("de-CH", { retry: "Nomol, {name}" }),
+          },
+        );
+      const carried = regional("r1:fatal");
+      const requested = regional("r2:fatal");
+      await hydrateNamespaces(i18n, {
+        "de-CH": [
+          {
+            de: { "r1:fatal": [{ title: "Kaputt" }] },
+            "de-CH": { "r1:fatal": [{ retry: "Nomol, {name}" }] },
+          },
+        ],
+      });
+      const { t } = i18n.forLocale("de-CH");
+      for (const handle of [carried, requested]) {
+        expect(t.scope(handle)("title")).toBe("Kaputt");
+        expect(t.scope(handle)("retry", { name: "Ada" })).toBe("Nomol, Ada");
+        expect(bundledWords(handle)["de-CH"]).toEqual({ title: "Kaputt", retry: "Nomol, {name}" });
+      }
+      // Only the namespace the page carried nothing of asked for its files.
+      expect(loads.toSorted()).toEqual(["de", "de-CH"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("copies carried words without unsafe keys, and takes nothing that is not words", async () => {
+    try {
+      let made: ReturnType<typeof lazyBundled> | undefined;
+      const { i18n } = browserPage(() => (made ??= lazyBundled("c3")).handle);
+      made = lazyBundled("c3");
+      const state = JSON.parse(
+        `{"th":[{"th":{"c3:fatal":[{"title":"ไทย","__proto__":{"polluted":true}}],"c4:fatal":"no"},"de":"no"}]}`,
+      ) as unknown;
+      await hydrateNamespaces(i18n, state);
+      expect(bundledWords(made.handle)["th"]).toEqual({ ...EN, title: "ไทย" });
+      expect(Reflect.get({}, "polluted")).toBeUndefined();
+      expect(made.loads).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a build that reads compiled messages takes carried words only with what they register", async () => {
+    try {
+      const loads: string[] = [];
+      const registered: unknown[] = [];
+      // As the plugin's loader wraps a locale's import where messages are compiled.
+      const later = (carried?: unknown): Promise<unknown> => {
+        const registers: unknown =
+          typeof carried === "object" && carried !== null
+            ? Reflect.get(carried, "__typedintl_compiled")
+            : undefined;
+        if (registers !== undefined) {
+          registered.push(registers);
+          return Promise.resolve(carried);
+        }
+        loads.push("th");
+        return Promise.resolve(moduleOf(TH));
+      };
+      const define = (prefix: string): void => {
+        defineBundled(
+          `${prefix}:fatal`,
+          ["en", "th"],
+          { en: moduleOf(defineMessages(EN, { bundled: true })) },
+          { th: later },
+        );
+      };
+      registry().watchers.clear();
+      const i18n = browserApp();
+      define("c5");
+      define("c6");
+      await hydrateNamespaces(i18n, {
+        th: [{ th: { "c5:fatal": [TH, [["x"]]], "c6:fatal": [TH] } }],
+      });
+      expect(registered).toEqual([[["x"]]]);
+      expect(loads).toEqual(["th"]);
     } finally {
       vi.unstubAllGlobals();
     }

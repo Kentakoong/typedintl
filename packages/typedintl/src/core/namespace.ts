@@ -15,6 +15,11 @@ export interface BundledWords {
   readonly locales: readonly string[];
   /** The words of each locale that has a file (and, when the others load, has loaded). */
   readonly words: Record<string, CatalogObject>;
+  /**
+   * What each locale's file hands its loader to register (compiled messages), where the plugin
+   * says a page can carry it in place of the file.
+   */
+  readonly compiled: Record<string, unknown>;
 }
 
 /**
@@ -83,6 +88,13 @@ export interface Registry {
    * whose words are there for what renders when nothing can load (an error page).
    */
   eager?: Set<string>;
+  /**
+   * What pages carried of their bundled namespaces' words (`hydrateNamespaces`), as they sent
+   * it: locale → namespace id → the words and what their file registers. From a page, so
+   * unchecked: the load of a locale checks what it takes (`./bundled.ts`), and then requests
+   * nothing.
+   */
+  carried?: Record<string, unknown>[];
 }
 
 const REGISTRY = Symbol.for("typedintl.namespaces");

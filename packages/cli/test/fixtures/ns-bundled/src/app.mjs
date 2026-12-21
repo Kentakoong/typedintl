@@ -1,5 +1,5 @@
 // One app for every mode a bundled namespace runs in: Vite (build, dev, SSR), Vitest and Node.js (node.mjs).
-import { bundledWords, namespaces } from "@typedintl/core/namespace";
+import { bundledWords, hydrateNamespaces, namespaces } from "@typedintl/core/namespace";
 import { defineI18n } from "@typedintl/core/syntax/icu";
 import fatal from "#locales/fatal";
 import home from "#locales/home";
@@ -54,6 +54,22 @@ export async function showActive(locale) {
  */
 export const titleNow = (locale) => copy[locale].title;
 
+/**
+ * What a page in `locale` shows of the bundled namespace once it hydrated with `state`, read
+ * synchronously: nothing switched the app to the locale, and nothing rendered.
+ *
+ * @param {unknown} state - The namespaces the server sent with the page.
+ * @param {"en" | "de" | "th"} locale - The page's locale.
+ * @returns {Promise<string>} The words of a translator and of `bundledWords`.
+ */
+export async function hydrated(state, locale) {
+  await hydrateNamespaces(i18n, state);
+  const { t } = i18n.forLocale(locale);
+  return `${t.scope(fatal)("retry", { name: "Ada" })} | ${copy[locale].title}`;
+}
+
+export { i18n };
+
 /** What each import became. */
 export const imports = { fatal, home };
 
@@ -61,4 +77,5 @@ export const imports = { fatal, home };
 globalThis.bundledApp = show;
 globalThis.bundledActive = showActive;
 globalThis.bundledTitle = titleNow;
+globalThis.bundledHydrated = hydrated;
 globalThis.bundledImports = imports;

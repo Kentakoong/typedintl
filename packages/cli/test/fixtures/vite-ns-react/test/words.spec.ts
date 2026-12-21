@@ -33,6 +33,7 @@ describe("namespaces under Vitest", () => {
     expect(html).toContain("Dein Warenkorb");
     expect(html).toContain("Summe 12");
     expect(Object.keys(state)).toEqual(["de"]);
-    expect(state["de"]?.map((id) => id.replace(/^.*:/u, "")).toSorted()).toEqual(["cart", "shell"]);
+    const names = state["de"]?.filter((id) => typeof id === "string");
+    expect(names?.map((id) => id.replace(/^.*:/u, "")).toSorted()).toEqual(["cart", "shell"]);
   });
 });

@@ -1,5 +1,5 @@
-import { isFn, isObj, own } from "@typedintl/shared";
-import { type DehydratedNamespaces, isName } from "./hydrate.js";
+import { isFn, isObj, own, parentLocales } from "@typedintl/shared";
+import { type DehydratedNamespaces, isName, pageLocale } from "./hydrate.js";
 
 /**
  * The built chunks of an app's namespaces: `namespaceChunks` of `@typedintl/core/namespace/chunks`,
@@ -33,8 +33,9 @@ export interface NamespaceChunks {
   readonly code?: Readonly<Record<string, readonly string[]>> | undefined;
   /**
    * Locale → indexes into `files`: the chunks a browser loads in that locale as the app starts,
-   * whatever the page (the words of the bundled namespaces, which a browser build holds in the
-   * main language only). Every page of the locale hints them, so they are fetched with the entry.
+   * whatever the page: the words of the bundled namespaces, where a page cannot carry them (a
+   * build whose browser alone reads compiled messages, `precompile: "client"`). Every page of the
+   * locale hints them, so they are fetched with the entry. Absent where pages carry the words.
    */
   readonly eager?: Readonly<Record<string, readonly number[]>> | undefined;
 }
@@ -94,29 +95,6 @@ function codeOf(namespaces: object, options: NamespacePreloadOptions): readonly 
   const chunksOf: unknown = routes && Reflect.get(namespaces, ROUTE_CHUNKS);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only that integration sets the slot: it returns hrefs
   return isFn(chunksOf) ? [...code, ...(chunksOf(routes) as readonly string[])] : code;
-}
-
-/**
- * `set[PAGE_LOCALE]()`: the locale of the page a namespace set belongs to, from the router
- * integration it was set up with (`setupNamespaceHydration`'s `locale` function).
- *
- * @internal
- */
-export const PAGE_LOCALE = Symbol.for("typedintl.pageLocale");
-
-/** `globalThis[LOCALE_STORAGE]`: the request locale's store, set by `runWithLocale` (server). */
-const LOCALE_STORAGE = Symbol.for("typedintl.localeStorage");
-
-/**
- * The locale of the page `namespaces` belongs to, where the page names none: what its router
- * integration says, else the request's, on a server inside `runWithLocale` (`localeMiddleware`
- * and the like).
- */
-function pageLocale(namespaces: object): unknown {
-  const named: unknown = Reflect.get(namespaces, PAGE_LOCALE);
-  if (isFn(named)) return named();
-  const store: unknown = Reflect.get(globalThis, LOCALE_STORAGE);
-  return isObj(store) && isFn(store["getStore"]) ? store["getStore"]() : undefined;
 }
 
 const LEADING_SLASH_RE = /^\//u;
@@ -266,7 +244,12 @@ export function namespacePreloadLinks(
   const rendered = [...byLocale.keys()];
   const starts =
     options.locale ?? pageLocale(namespaces) ?? (rendered.length === 1 ? rendered[0] : undefined);
-  if (typeof starts === "string") hint(indexesOf(own(chunks.eager ?? {}, starts)));
+  // With its parents' (`de` for `de-CH`): a regional locale reads their words too.
+  if (typeof starts === "string") {
+    for (const locale of [starts, ...parentLocales(starts, () => true)]) {
+      hint(indexesOf(own(chunks.eager ?? {}, locale)));
+    }
+  }
   for (const [locale, names] of byLocale) {
     const modules = own(chunks.locales, locale);
     if (!isObj(modules)) continue;

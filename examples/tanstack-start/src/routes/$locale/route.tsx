@@ -1,6 +1,7 @@
 import { Outlet, createFileRoute, notFound, useRouter } from "@tanstack/react-router";
 import { namespacePreloadLinks } from "@typedintl/core/namespace/chunks";
 import { routeChunks } from "@typedintl/core/providers/tanstack-start";
+import { Footer } from "../../components/footer";
 import { LocaleSwitcher } from "../../components/locale-switcher";
 import { Nav } from "../../components/nav";
 import { IntlProvider, i18n } from "../../i18n";
@@ -26,6 +27,7 @@ function LocaleLayout() {
       <main>
         <Outlet />
       </main>
+      <Footer />
       {/* After the page: what it rendered with is recorded by now. React 19 hoists each link into
           the <head> it streams. In the browser the chunk map is a stub: nothing renders. */}
       <NamespaceLinks />

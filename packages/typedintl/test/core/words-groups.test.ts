@@ -2,13 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import { registry } from "../../src/core/namespace.js";
 import { trustedCatalog } from "../../src/core/trust.js";
-import { routeReads } from "../../src/internal/index.js";
+import { routeReads, wordsGroups } from "../../src/internal/index.js";
 import {
   loadWithWords,
   namespaces,
   preloadNamespaces,
   wordsFiles,
-  wordsGroups,
 } from "../../src/namespace/index.js";
 import { flush, inBrowser } from "../helpers/namespaces.js";
 

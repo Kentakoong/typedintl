@@ -33,4 +33,3 @@ export {
   type WordsReader,
   type WordsResponse,
 } from "./words-files.js";
-export { type WordsGroups, wordsGroups } from "./words-group.js";
