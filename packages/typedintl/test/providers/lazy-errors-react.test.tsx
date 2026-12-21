@@ -4,6 +4,7 @@ import { Writable } from "node:stream";
 /* oxlint-disable unicorn/consistent-function-scoping, import/max-dependencies, typescript/require-await, typescript/strict-void-return, typescript/no-confusing-void-expression, react/react-in-jsx-scope -- automatic JSX runtime ("jsx": "react-jsx") */
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Suspense, createElement } from "react";
+import { hydrateRoot } from "react-dom/client";
 import { renderToPipeableStream, renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindErrors, createProblems } from "../../src/errors/index.js";
@@ -237,6 +238,37 @@ describe("a registry loader and React", () => {
     });
     expect(await screen.findByText(MESSAGE)).toBeTruthy();
     expect(calls).toBe(2);
+  });
+
+  it("useErrorClient() hydrates the server's copy without a mismatch, whether or not the registry has loaded", async () => {
+    const loader = gate();
+    const react = createReactI18n(setup(loader.load));
+    function Message() {
+      const errors = react.useErrorClient();
+      return <p>{errors.present(errors.from(body)).message}</p>;
+    }
+    const app = (
+      <react.IntlProvider>
+        <Message />
+      </react.IntlProvider>
+    );
+    // The registry has loaded before either render: the server still renders the generic copy,
+    // and so does the first browser render.
+    loader.release();
+    await react.errors.preload();
+    const html = renderToString(app);
+    expect(html).not.toContain(MESSAGE);
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.append(container);
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await act(async () => {
+      hydrateRoot(container, app);
+    });
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+    expect(container.textContent).toContain(MESSAGE);
+    container.remove();
   });
 
   it("does not export its internal hook from the public entry", async () => {

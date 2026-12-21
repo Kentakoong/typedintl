@@ -202,6 +202,9 @@ test("a registry that loads on first use serves the suspending hook, server-rend
   const html = await (await request.get("/de/kasse")).text();
   expect(html).toContain("Du kannst höchstens 5 Artikel hinzufügen.");
   expect(html).toContain("Warenkorb voll");
+  // Without `suspense` the server renders the generic copy; hydration matches it (the fixtures
+  // fail a test on any console error, hydration mismatches included).
+  expect(html).not.toContain("Du kannst höchstens 7 Artikel hinzufügen.");
   await page.goto("/de/kasse");
   await hydrated(page);
   await expect(page.getByTestId("cart-problem-live")).toContainText(

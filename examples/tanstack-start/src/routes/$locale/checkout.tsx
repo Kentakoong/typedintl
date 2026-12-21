@@ -35,6 +35,20 @@ function CartProblem() {
   );
 }
 
+/** The same without `suspense`: the generic copy in the server's HTML, the real one after hydration. */
+function CartProblemLive() {
+  const client = useErrorClient();
+  const shown = client.present(
+    client.from({ code: "cart.limit", status: 409, params: { max: 7 } }),
+  );
+  return (
+    <section data-testid="cart-problem-live">
+      <h2>{shown.title}</h2>
+      <p>{shown.message}</p>
+    </section>
+  );
+}
+
 function Checkout() {
   const t = useTranslations(checkout);
   const { delivery } = Route.useLoaderData();
@@ -63,6 +77,7 @@ function Checkout() {
       <Suspense fallback={<p data-testid="cart-problem">...</p>}>
         <CartProblem />
       </Suspense>
+      <CartProblemLive />
     </section>
   );
 }

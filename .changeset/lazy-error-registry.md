@@ -20,3 +20,5 @@ Behaviour change: `ErrorClient` has three more members, `ready`, `preload()` and
 Behaviour change: `errorMessages({ part: true })({ ... })` without the registry type argument is a type error, since it would check nothing: write `errorMessages<typeof apiErrors, "icu", true>({ part: true })({ ... })`, or pass the registry value. A registry can be frozen or sealed (`Object.freeze(registry)`, an immutable-state library's deep freeze) before or after it is first read.
 
 In Next.js, `useErrorClient()` in a Client Component now loads the error namespace's messages itself, as it does in React: a component that only calls it no longer needs `useTranslations(errors)` beside it to show the real messages in the browser.
+
+A non-suspending `useErrorClient()` never causes a hydration mismatch: on the server and while the browser hydrates it renders the generic copy, loaded registry or not, and renders the real message right after hydration. The correct message in the server-rendered HTML needs `useErrorClient({ suspense: true })`.

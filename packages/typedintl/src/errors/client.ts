@@ -765,6 +765,7 @@ function buildClient(
     readonly namespace?: ErrorNamespaces | undefined;
     readonly intl: ErrorClientIntl;
   },
+  isHeld = false,
 ): ErrorClient<ErrorRegistry> {
   const report = guarded(options.onIssue);
   const first = source.fixed ?? EMPTY_REGISTRY;
@@ -824,8 +825,47 @@ function buildClient(
     },
     t: createTranslator(env),
   };
+  // A client of a loader has a held sibling for server renders and hydration (see `HOLD`).
+  if (source.fixed === undefined && !isHeld) {
+    let held: unknown;
+    Object.defineProperty(client, HOLD, {
+      value: () => (held ??= buildClient(holdSource(source), options, true)),
+    });
+  }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The erased implementation has the runtime shape of ErrorClient.
   return client as unknown as ErrorClient<ErrorRegistry>;
+}
+
+/**
+ * Well-known symbol read by `useErrorClient` (providers/react/error-client-hook.ts): on a client
+ * of a loader, a function giving a sibling client that reads as if the registry had not arrived,
+ * whether or not it has. The hook uses it on the server and while hydrating, so the first browser
+ * render matches the server's whatever either has loaded by then.
+ */
+const HOLD = Symbol.for("typedintl.hold");
+
+/**
+ * The source of a held client: the registry reads as missing until a `parse()` or
+ * `throwIfProblem()` has waited for the load (so what they decode is not held back).
+ */
+function holdSource(source: RegistrySource): RegistrySource {
+  let released = false;
+  return {
+    fixed: undefined,
+    // Reading still starts the load, as the real client's does.
+    get: () => {
+      const registry = source.get();
+      return released ? registry : EMPTY_REGISTRY;
+    },
+    peek: () => (released ? source.peek() : EMPTY_REGISTRY),
+    ready: () => released && source.ready(),
+    load: () =>
+      source.load().then(() => {
+        released = true;
+        return undefined;
+      }),
+    subscribe: source.subscribe,
+  };
 }
 
 /**

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useSyncExternalStore } from "react";
+import { Suspense } from "react";
 import { useErrorClient } from "../i18n";
 
 /** The error client of a registry that loads on first use, read with `suspense: true`. */
@@ -24,23 +24,11 @@ export function CartProblem({ max }: { max: number }) {
   );
 }
 
-const noop = () => () => undefined;
-
 /**
- * The same without `suspense`: the generic copy first, the real message once the registry loads.
- * The server has no registry yet, so it renders only in the browser (a server render of the
- * generic copy would not match a hydration that finds the registry already loaded).
+ * The same without `suspense`: the server and the hydrating browser render the generic copy
+ * (they always match), and the real message follows right after hydration.
  */
 export function CartProblemLive({ max }: { max: number }) {
-  const mounted = useSyncExternalStore(
-    noop,
-    () => true,
-    () => false,
-  );
-  return mounted ? <Live max={max} /> : null;
-}
-
-function Live({ max }: { max: number }) {
   const client = useErrorClient();
   const shown = client.present(client.from({ code: "cart.limit", status: 409, params: { max } }));
   return (

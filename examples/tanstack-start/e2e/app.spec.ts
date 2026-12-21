@@ -294,8 +294,12 @@ test("a component that only calls useErrorClient gets the registry and the error
   const html = await (await request.get("/de/checkout")).text();
   expect(html).toContain("Du kannst höchstens 5 Artikel hinzufügen.");
   expect(html).toContain("Warenkorb voll");
+  // Without `suspense` the server renders the generic copy; hydration matches it (the fixtures
+  // fail a test on any console error, hydration mismatches included).
+  expect(html).not.toContain("Du kannst höchstens 7 Artikel hinzufügen.");
   await page.goto("/en/checkout");
   await hydrated(page);
   await expect(page.getByTestId("cart-problem")).toContainText("You can add at most 5 items.");
   await expect(page.getByTestId("cart-problem")).toContainText("Cart is full");
+  await expect(page.getByTestId("cart-problem-live")).toContainText("You can add at most 7 items.");
 });

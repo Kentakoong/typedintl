@@ -27,6 +27,9 @@ const isReadyClient = (client: unknown): client is ReadyClient =>
  */
 const attempts = new WeakMap<object, Promise<void>>();
 
+/** Same well-known symbol as `errors/client.ts`: a loader's client gives a sibling that has no registry yet. */
+const HOLD = Symbol.for("typedintl.hold");
+
 const NEVER = (): (() => void) => () => undefined;
 
 /** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
@@ -52,10 +55,13 @@ const NO_REACT_19 =
  */
 export function useReadyErrorClient(binding: object, client: unknown, suspense = false): unknown {
   const ready = isReadyClient(client) ? client : undefined;
+  // Without `suspense`, the server and a hydrating browser read a loader's client as not ready (the
+  // generic copy), loaded or not, so both render the same; the next render has the real messages.
+  const hold: unknown = ready !== undefined && !suspense ? Reflect.get(ready, HOLD) : undefined;
   const isReady = useSyncExternalStore(
     ready?.subscribe ?? NEVER,
     () => ready?.ready ?? true,
-    () => ready?.ready ?? true,
+    () => (isFn(hold) ? false : (ready?.ready ?? true)),
   );
   // The promise this component waited for: React needs a component that called `use()` to call
   // it in every later render, so it does (a settled promise never suspends again).
@@ -75,7 +81,7 @@ export function useReadyErrorClient(binding: object, client: unknown, suspense =
       if (!isReady) attempts.delete(binding);
     };
   }, [binding, wait, isReady, waited]);
-  return client;
+  return isFn(hold) && !isReady ? Reflect.apply(hold, ready, []) : client;
 }
 
 /** The error of a hook that waits for a promise or an unloaded namespace on React 18. */
@@ -145,8 +151,15 @@ export function useErrorNamespacesOf(
   // Every namespace starts loading now.
   const ensure: unknown = Reflect.get(intl, ENSURE_NAMESPACE);
   const loading = isFn(ensure) ? keys.map((key): unknown => ensure(key)) : [];
+  // On the server and while hydrating the messages are waited for too (as `useTranslations` does),
+  // so the first browser render has the words the server rendered with.
+  const hydrating = useSyncExternalStore(
+    NEVER,
+    () => false,
+    () => true,
+  );
   useNamespaceWait(
-    suspense ? loading.find((value) => isThenable(value)) : undefined,
+    suspense || hydrating ? loading.find((value) => isThenable(value)) : undefined,
     "useErrorClient({ suspense: true })",
   );
   for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
