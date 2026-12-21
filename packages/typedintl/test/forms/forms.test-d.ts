@@ -31,7 +31,9 @@ describe("typedintl/forms type-level guarantees", () => {
     const okZero = tiError<typeof en>("validation.required");
     expectTypeOf(okZero).toExtend<TypedIntlError>();
 
-    const okParams = tiError<typeof en>("validation.too_small", { minimum: 3 });
+    const okParams = tiError<typeof en>("validation.too_small", { minimum: "3" });
+    // @ts-expect-error a placeholder takes a string, not a number
+    tiError<typeof en>("validation.too_small", { minimum: 3 });
     expectTypeOf(okParams).toExtend<TypedIntlError>();
 
     // @ts-expect-error missing required params
@@ -88,7 +90,9 @@ describe("typedintl/forms formErrors types", () => {
   it("types codes and params by the catalog, and returns an encoded error", () => {
     const error = formErrors<typeof en>();
     expectTypeOf(error("validation.required")).toEqualTypeOf<EncodedError>();
-    expectTypeOf(error("validation.too_small", { minimum: 3 })).toExtend<string>();
+    expectTypeOf(error("validation.too_small", { minimum: "3" })).toExtend<string>();
+    // @ts-expect-error a placeholder takes a string, not a number
+    error("validation.too_small", { minimum: 3 });
 
     // @ts-expect-error missing required params
     error("validation.too_small");

@@ -61,10 +61,10 @@ describe("typedintl core types", () => {
   it("validates static keys, numeric keys, and scopes", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en } });
 
-    intl.t(($) => $.common.something[123].aaaa, { id: 1 });
-    intl.t("common.something.123.aaaa", { id: 1 });
-    intl.t.scope("common")("something.123.aaaa", { id: 1 });
-    intl.t.scope("common")(($) => $.something[123].aaaa, { id: 1 });
+    intl.t(($) => $.common.something[123].aaaa, { id: "1" });
+    intl.t("common.something.123.aaaa", { id: "1" });
+    intl.t.scope("common")("something.123.aaaa", { id: "1" });
+    intl.t.scope("common")(($) => $.something[123].aaaa, { id: "1" });
 
     // @ts-expect-error invalid string key
     intl.t("common.nonexistent");
@@ -83,7 +83,14 @@ describe("typedintl core types", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en } });
 
     intl.t("greeting", { name: "Ada" });
+    // @ts-expect-error a placeholder takes a string, not a number
     intl.t("greeting", { name: 42 });
+    // @ts-expect-error so does one inside a tag
+    intl.t("rich", { label: 1, link: (c) => `[${c}]` });
+    // @ts-expect-error and one read through a scope
+    intl.t.scope("common")("something.123.aaaa", { id: 1 });
+    // @ts-expect-error or a selector
+    intl.t(($) => $.greeting, { name: 42 });
     intl.t("math");
     intl.t("selfClosing", { br: () => "\n" });
 
@@ -263,7 +270,7 @@ describe("type-safety holes", () => {
     intl.t.scope("a")("hello", { name: "Ada", extra: 1 });
 
     // @ts-expect-error extra param on list
-    intl.t.list("steps", { n: 1, b: (c) => c, extra: 1 });
+    intl.t.list("steps", { n: "1", b: (c) => c, extra: 1 });
 
     // @ts-expect-error extra param on map
     intl.t.map("status", { who: "Ada", extra: 1 });
@@ -339,7 +346,7 @@ describe("type-safety holes", () => {
     >();
     expectTypeOf(intl.t.match("richStatus", "off")).toEqualTypeOf<LocalizedString>();
 
-    expectTypeOf(intl.t.list("steps", { n: 1, b: (c): El => ({ el: c }) })).toEqualTypeOf<
+    expectTypeOf(intl.t.list("steps", { n: "1", b: (c): El => ({ el: c }) })).toEqualTypeOf<
       readonly (LocalizedString | readonly (string | El)[])[]
     >();
 
@@ -413,7 +420,9 @@ describe("path depth limit", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en: catalog } });
     const t = intl.t.scope("pages.courses.[courseId].learn.components.content.quiz");
     expectTypeOf(t("title")).toEqualTypeOf<LocalizedString>();
-    t("score", { score: 1, total: 2 });
+    t("score", { score: "1", total: "2" });
+    // @ts-expect-error a placeholder takes a string, not a number
+    t("score", { score: 1, total: "2" });
     // @ts-expect-error unknown key in the scope
     t("nope");
   });

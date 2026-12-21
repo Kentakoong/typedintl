@@ -15,6 +15,6 @@ export default function CartPage({
     "section",
     null,
     createElement("h2", null, t("title")),
-    createElement("p", null, total("label", { amount: 12 })),
+    createElement("p", null, total("label", { amount: "12" })),
   );
 }

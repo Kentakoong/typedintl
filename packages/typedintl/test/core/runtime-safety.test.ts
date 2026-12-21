@@ -162,6 +162,29 @@ describe("strictParams: the development param check", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("prints a number passed to a plain placeholder, though the types ask for a string", () => {
+    const onMissing = vi.fn<() => void>();
+    const options = { defaultLocale: "en", strictParams: "throw", onMissing } as const;
+    const simple = createIntl({ ...options, locales: { en: { m: "Page {n}" } as const } });
+    // @ts-expect-error -- the types take a string; the run-time check and the output take a number
+    expect(simple.t("m", { n: 1234 })).toBe("Page 1234");
+    const icu = createIntl({
+      ...options,
+      locales: { en: { m: "Page {n}" } as const },
+      syntax: icuSyntax,
+    });
+    // @ts-expect-error -- the same in ICU, which formats it as {n, number} does
+    expect(icu.t("m", { n: 1234 })).toBe("Page 1,234");
+    const i18next = createIntl({
+      ...options,
+      locales: { en: { m: "Page {{n}}" } as const },
+      syntax: i18nextSyntax,
+    });
+    // @ts-expect-error -- and as it is in i18next style
+    expect(i18next.t("m", { n: 1234 })).toBe("Page 1234");
+    expect(onMissing).not.toHaveBeenCalled();
+  });
+
   it('throws a TypeError under strictParams: "throw", after reporting', () => {
     const { intl, events } = single(icuSyntax, "{n, number}", "throw");
     expect(() => call(intl, "m", { n: {} })).toThrow(TypeError);

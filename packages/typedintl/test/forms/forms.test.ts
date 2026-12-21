@@ -192,7 +192,7 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
         .string()
         .min(8)
         .refine(() => false, {
-          params: tiError<typeof en>("auth.password_weak", { minEntropy: 60 }),
+          params: tiError<typeof en>("auth.password_weak", { minEntropy: "60" }),
         }),
       qty: z.number().multipleOf(5),
     });
@@ -211,7 +211,7 @@ describe("typedintl/forms Standard Schema, Zod v4, zod/mini, and Valibot mappers
     });
     expect(mapped[2]).toEqual({
       code: "auth.password_weak",
-      params: { minEntropy: 60 },
+      params: { minEntropy: "60" },
       message: "Invalid input",
     });
     expect(mapped[3]).toMatchObject({
@@ -408,7 +408,7 @@ describe("typedintl/forms React Hook Form & Conform helpers", () => {
         .string()
         .min(8)
         .refine(() => false, {
-          params: tiError<typeof en>("auth.password_weak", { minEntropy: 50 }),
+          params: tiError<typeof en>("auth.password_weak", { minEntropy: "50" }),
         }),
       items: z.array(z.object({ email: z.email() })),
     });
@@ -607,7 +607,7 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
       name: z
         .string()
         .min(1, error("name.required"))
-        .max(3, error("name.tooLong", { max: 3 })),
+        .max(3, error("name.tooLong", { max: "3" })),
     });
     const empty = expectSafeParseFailure(schema.safeParse({ name: "" }));
     const long = expectSafeParseFailure(schema.safeParse({ name: "Adaline" }));
@@ -678,7 +678,7 @@ describe("typedintl/forms formErrors and untranslated errors", () => {
     const render = {
       "name.tooLong": (params: Readonly<Record<string, unknown>>) =>
         typeof params["maxBytes"] === "number"
-          ? t("name.tooLong", { max: params["maxBytes"] / 1024 })
+          ? t("name.tooLong", { max: String(params["maxBytes"] / 1024) })
           : undefined,
     };
 

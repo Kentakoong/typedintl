@@ -62,7 +62,7 @@ describe("typedintl performance benchmarks", () => {
         simpleIntl.t("greeting", { name: "Ada" });
       }),
       bench("selector lookup", () => {
-        simpleIntl.t(($) => $.nested.deep.label, { id: 42 });
+        simpleIntl.t(($) => $.nested.deep.label, { id: "42" });
       }),
       { time: 100 },
     );
@@ -165,7 +165,7 @@ describe("t() hot path (simple syntax)", () => {
         simpleIntl.t("nested.deep.plain");
       }),
       bench("t nested, params", () => {
-        simpleIntl.t("nested.deep.label", { id: 42 });
+        simpleIntl.t("nested.deep.label", { id: "42" });
       }),
       { time: 100 },
     );

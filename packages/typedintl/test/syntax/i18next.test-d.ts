@@ -22,13 +22,35 @@ const en = {
 describe("typedintl/syntax/i18next types", () => {
   it("parses {{var}} placeholders via ParseI18nextParams and SyntaxParamMap", () => {
     expectTypeOf<ParseI18nextParams<"Hello {{name}}!">>().toEqualTypeOf<{
-      readonly name: string | number;
+      readonly name: string;
     }>();
 
-    expectTypeOf<ParseI18nextParams<"Hi {{ name }} & {{count}}">>().toEqualTypeOf<{
-      readonly name: string | number;
+    // `count` picks a plural form, and a message cannot tell whether it is one: a string or number.
+    expectTypeOf<ParseI18nextParams<"Hi {{ name }} & {{count}} & {{ count }}">>().toEqualTypeOf<{
+      readonly name: string;
       readonly count: string | number;
     }>();
+
+    // A formatted placeholder takes what its format takes; a plain use beside it adds nothing.
+    expectTypeOf<
+      ParseI18nextParams<"{{price, currency(EUR)}} {{at, datetime}} {{n}} {{n, number}}">
+    >().toEqualTypeOf<{
+      readonly price: string | number;
+      readonly at: Date | number | string;
+      readonly n: string | number;
+    }>();
+
+    // Typed uses of one name intersect, as in ICU: here both take the same.
+    expectTypeOf<ParseI18nextParams<"{{count, number}} {{count}} {{x}}">>().toEqualTypeOf<{
+      readonly count: string | number;
+      readonly x: string;
+    }>();
+    // A date format and a number format share strings and numbers, not a `Date`.
+    const shared: ParseI18nextParams<"{{at, datetime}} {{at, number}}"> = { at: 0 };
+    void shared;
+    // @ts-expect-error -- a Date is not what the number format takes
+    const dated: ParseI18nextParams<"{{at, datetime}} {{at, number}}"> = { at: new Date() };
+    void dated;
 
     /* oxlint-disable typescript/no-generated-empty-object-type -- Verifies empty param map has keyof = never */
     expectTypeOf<ParseI18nextParams<"No params {single} {{}} {{  }}">>().toEqualTypeOf<
@@ -41,7 +63,7 @@ describe("typedintl/syntax/i18next types", () => {
     }>();
 
     expectTypeOf<InferSyntaxParams<"i18next", "Hello {{who}}!">>().toEqualTypeOf<{
-      readonly who: string | number;
+      readonly who: string;
     }>();
   });
 
@@ -56,7 +78,10 @@ describe("typedintl/syntax/i18next types", () => {
     expectTypeOf(intl.t("singleBrace")).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("emptyBrace")).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("greeting", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
-    expectTypeOf(intl.t("greeting", { name: 42 })).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error a plain placeholder takes a string, not a number
+    intl.t("greeting", { name: 42 });
+    // @ts-expect-error `count` takes no boolean
+    intl.t("spaced", { name: "Ada", count: true });
     expectTypeOf(intl.t("spaced", { name: "Ada", count: 3 })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(
       intl.t(($) => $.nested.item_one, { count: 1, user: "Ada" }),
@@ -64,7 +89,7 @@ describe("typedintl/syntax/i18next types", () => {
     expectTypeOf(
       intl.t.scope("nested")("item_other", { count: 2, user: "Ada" }),
     ).toEqualTypeOf<LocalizedString>();
-    const steps = intl.t.list("steps", { n: 1 });
+    const steps = intl.t.list("steps", { n: "1" });
     expectTypeOf(steps).toEqualTypeOf<readonly LocalizedString[]>();
     expectTypeOf(intl.t.match("status", "open", { who: "Ada" })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t.match("status", "closed")).toEqualTypeOf<LocalizedString>();
@@ -115,6 +140,8 @@ describe("typedintl/syntax/i18next types", () => {
 
     // @ts-expect-error plural base key requires count
     intl.t("item");
+    // @ts-expect-error a plural key's count is a number
+    intl.t("item", { count: "5" });
 
     // @ts-expect-error plural count must be a number
     intl.t("item", { count: "5" });

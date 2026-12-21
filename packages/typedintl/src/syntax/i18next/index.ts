@@ -25,17 +25,40 @@ type RawPlaceholders<S extends string> = S extends `${string}{{${infer K}}}${inf
 /** Param name of a placeholder body: the text before a `,` format, trimmed. */
 type PlaceholderName<K extends string> = Trim<K extends `${infer N},${string}` ? N : K>;
 
-/** Param value of a placeholder body: dates for a `datetime` format, else strings and numbers. */
-type PlaceholderValue<K extends string> = K extends `${string},${infer F}`
-  ? Trim<F> extends `datetime${string}`
-    ? Date | number | string
-    : string | number
-  : string | number;
+/**
+ * The typed uses of param `N` among placeholder bodies `K`, each as a function of its value: dates
+ * for a `datetime` format, strings and numbers for any other, and strings and numbers for a plain
+ * `{{count}}` too. `count` is the number that picks a plural form, and a message cannot tell
+ * whether it is one (`item_one` called by its own key is), so only a plural key asks for a number
+ * ({@link I18nextPluralKeys}); the development param check takes the same. Every other plain use
+ * is left out.
+ */
+type TypedUses<K extends string, N extends string> = K extends `${infer Name},${infer F}`
+  ? Trim<Name> extends N
+    ? (
+        value: Trim<F> extends `datetime${string}` ? Date | number | string : string | number,
+      ) => void
+    : never
+  : Trim<K> extends N & "count"
+    ? (value: string | number) => void
+    : never;
 
 /**
- * Params of an i18next message: every `{{name}}` placeholder as `string | number`. A formatted
- * placeholder is named by the text before its comma (`{{price, currency(EUR)}}` needs `price`); a
- * `datetime` one also takes a `Date`.
+ * Value of param `N`: what every typed use of it takes (their intersection, as in ICU), or a
+ * `string` when it is only ever printed plain.
+ */
+type PlaceholderValue<K extends string, N extends string> = [TypedUses<K, N>] extends [never]
+  ? string
+  : [TypedUses<K, N>] extends [(value: infer R) => void]
+    ? R
+    : never;
+
+/**
+ * Params of an i18next message: a plain `{{name}}` placeholder takes a `string`; `{{count}}` takes
+ * a `string | number`, and a `number` through a plural key. A formatted placeholder is named by
+ * the text before its comma (`{{price, currency(EUR)}}` needs `price`) and takes a
+ * `string | number`; a `datetime` one also takes a `Date`. A placeholder used in more than one way
+ * takes what all its typed uses take; a plain use beside a format adds nothing.
  */
 export type ParseI18nextParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
@@ -43,9 +66,10 @@ export type ParseI18nextParams<S extends string> = string extends S
     ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
       Record<never, never>
     : {
-        readonly [
-          K in RawPlaceholders<S> as PlaceholderName<K> extends "" ? never : PlaceholderName<K>
-        ]: PlaceholderValue<K>;
+        readonly [N in Exclude<PlaceholderName<RawPlaceholders<S>>, "">]: PlaceholderValue<
+          RawPlaceholders<S>,
+          N
+        >;
       };
 
 type PluralSuffix = "zero" | "one" | "two" | "few" | "many" | "other";

@@ -73,6 +73,34 @@ describe("enum params in messages", () => {
   });
 });
 
+describe("a number param printed plain", () => {
+  it("is accepted, though a call's plain {name} takes a string", () => {
+    // `Finish {step} ({total}).`: `total` is an integer the server sends, and `{total}` prints it.
+    expectTypeOf<Issues<typeof base>>().toEqualTypeOf<never>();
+    type Formatted = Issues<
+      Omit<typeof base, "template"> & {
+        template: {
+          in_use: (typeof base)["template"]["in_use"];
+          step: { message: "Finish {step} ({total, number})." };
+        };
+      }
+    >;
+    expectTypeOf<Formatted>().toEqualTypeOf<never>();
+  });
+
+  it("is still refused where text is selected on", () => {
+    type Selected = Issues<
+      Omit<typeof base, "template"> & {
+        template: {
+          in_use: (typeof base)["template"]["in_use"];
+          step: { message: "{step} {total, select, other {x}}" };
+        };
+      }
+    >;
+    expectTypeOf<Selected>().toEqualTypeOf<"[typedintl] errors.template.step.message uses {total} as text but integer params are numbers: write {total}, {total, number} or a plural">();
+  });
+});
+
 describe("the count of a list param", () => {
   it("is a number argument named <list>Count", () => {
     expectTypeOf<MessageArgsOf<ApiErrors, "template.in_use">>().toEqualTypeOf<{

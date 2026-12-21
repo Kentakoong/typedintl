@@ -37,7 +37,7 @@ const adapter: Adapter = {
       nested: () => t("nested.deep.title"),
       interpolation: () => t("greeting", INPUT.greeting),
       plural: () =>
-        t.match("items", pluralKey(intl.getLocale(), INPUT.count), { count: INPUT.count }),
+        t.match("items", pluralKey(intl.getLocale(), INPUT.count), { count: String(INPUT.count) }),
       select: () => t.match("invite", INPUT.gender),
       numberDate: () => {
         const locale = intl.getLocale();

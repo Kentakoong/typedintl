@@ -283,8 +283,8 @@ function injectingOrders(root: string): Plugin {
     transform(code, id) {
       if (!id.endsWith("/src/words.ts")) return null;
       return `import { ordersLine } from "./orders-line";\n${code.replace(
-        '("delivery", { days: 2 })',
-        '("delivery", { days: 2 }) + ordersLine(locale)',
+        '("delivery", { days: "2" })',
+        '("delivery", { days: "2" }) + ordersLine(locale)',
       )}`;
     },
   };

@@ -657,7 +657,7 @@ describe("namespaces in the browser: fallbacks load on demand", () => {
     const browser = inBrowser(() => defineI18n({ load: namespaces(), locales: ["en", "th"] }));
     await hydrateNamespaces(browser, request.dehydrate());
     expect(modules.calls.toSorted()).toEqual(["cart/en", "cart/th", "menu/th"]);
-    expect(browser.forLocale("th").t.scope(cart)("items_one", { count: 1 })).toBe("1 item");
+    expect(browser.forLocale("th").t.scope(cart)("items_one", { count: "1" })).toBe("1 item");
   });
 });
 
