@@ -46,4 +46,19 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     },
     120_000,
   );
+
+  // A bundled namespace whose words import another words file or a module of the app.
+  it.each(
+    (["words", "app"] as const).flatMap((kind) => [
+      ["vite83", 25, kind] as const,
+      ["vite83", 60, kind] as const,
+    ]),
+  )(
+    "%s: a bundled namespace in an app with %i entry namespaces runs, its words importing %s",
+    async (vite, statics, kind) => {
+      const { descriptors } = await expectSmallApp(vite, statics, 0, undefined, false, kind);
+      expect(descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
 });
