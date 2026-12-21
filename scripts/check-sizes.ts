@@ -108,7 +108,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +621 B: the browser-safe locale cookie helpers (`serializeLocaleCookie`, `localeCookie`, ~760 B alone, see below) and `persist.initial`. Measured 9739 B + 1%.
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 9861 B + ~0.5%.
     // 0.6.0, +~580 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 10450 B + 1%.
-    maxGzipBytes: 10560,
+    // 0.7.0, +~1025 B: the new exports `matchLocale` and `canonicalizeLocale` (~1320 B alone, see `typedintl (matchLocale)`; the core's own code shares part of it). Measured 11522 B + 1%.
+    maxGzipBytes: 11640,
   },
   {
     // An opt-in `onMissing`: bundled only by an app that imports it.
@@ -132,6 +133,16 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["serializeLocaleCookie", "localeCookie"],
     // Measured 775 B + 1%.
     maxGzipBytes: 785,
+  },
+  {
+    // Strict matching of a stored locale in browser code; `defineI18n` carries none of it.
+    name: "typedintl (matchLocale)",
+    entry: "packages/typedintl/dist/core/index.js",
+    exports: ["matchLocale", "canonicalizeLocale"],
+    // No `cookie`, header or `node:*` code: the matching is the module `/server` reads too.
+    forbidInputs: ["node_modules/cookie", "/server/"],
+    // Measured 1323 B + 1%.
+    maxGzipBytes: 1340,
   },
   {
     name: "@typedintl/core/config",
@@ -798,7 +809,7 @@ const README_ROWS: readonly ReadmeRow[] = [
   {
     path: "@typedintl/core",
     what: (size) =>
-      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, \`createMissingReporter\` (${size("typedintl (createMissingReporter)")}), \`escapingSyntax\` (${size("typedintl (escapingSyntax)")}), the locale cookie for the browser or a cookie collector (\`serializeLocaleCookie\`, \`localeCookie\`: ${size("typedintl (locale cookie helpers)")}), types`,
+      `\`defineI18n\` (${size("typedintl (defineI18n)")} with \`glob\`), \`createIntl\` (${size("typedintl (createIntl)")} alone), \`messagesOf\`, \`msg\`, \`composeCatalogs\`, \`simpleSyntax\`, \`createMissingReporter\` (${size("typedintl (createMissingReporter)")}), \`escapingSyntax\` (${size("typedintl (escapingSyntax)")}), \`matchLocale\` and \`canonicalizeLocale\` (${size("typedintl (matchLocale)")}), the locale cookie for the browser or a cookie collector (\`serializeLocaleCookie\`, \`localeCookie\`: ${size("typedintl (locale cookie helpers)")}), types`,
     gzip: (size) => size("typedintl (full barrel)"),
   },
   {

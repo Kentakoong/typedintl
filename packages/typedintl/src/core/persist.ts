@@ -99,14 +99,14 @@ const lookup = (tag: string, same: readonly string[]): string | undefined => {
 
 /**
  * The best of `locales` for the browser's languages (best first), with the rules of
- * `matchLocale` from `@typedintl/core/server`, which `defineI18n` does not bundle (~0.8 KB gzip):
+ * `matchLocale` from `@typedintl/core`, which `defineI18n` does not bundle (~0.8 KB gzip):
  * per language, among the locales of its likely script (`zh-TW` never matches `zh` or `zh-Hans`),
  * an exact match, then a truncated one (`de-CH` → `de`), then a later language's exact variant of
  * the same script, then the closest locale (same likely region, then `defaultLocale`, then
  * declaration order). Navigator tags are already canonical, so they are compared ignoring case.
  * A bare language after a regional tag of the same language reads in that tag's script
  * (`zh-TW, zh` is Traditional Chinese twice): the same rule as `withEchoScripts` in
- * `server/detect.ts`, which `matchLocale` applies. Change both together.
+ * `core/locale-match.ts`, which `matchLocale` applies. Change both together.
  */
 function matchBrowserLocale(
   languages: readonly string[],

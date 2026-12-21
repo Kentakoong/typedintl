@@ -44,6 +44,7 @@ export {
   type LocaleCookie,
   type SetLocaleCookieOptions,
 } from "./locale-cookie.js";
+export { canonicalizeLocale, matchLocale, type MatchLocaleOptions } from "./locale-match.js";
 export { simpleSyntax } from "./syntax.js";
 export { trustedCatalog } from "./trust.js";
 export type {
