@@ -42,7 +42,8 @@ const at = (words: unknown, path: readonly unknown[]): unknown => {
  * @param register - `registerCompiled`, in a build that precompiles ICU messages.
  * @param shared - Guards a wait on a read that another caller started (see {@link sharedWordsLoad}).
  * @returns `(id, stem, locales, rest)`: the namespace `id`, whose words in each of `locales` are in
- *   the file `<stem>.json`, the `*` of `stem` being the locale, with the loaders of `rest` for the locales that are code.
+ *   the file `<stem>.json`, the `*` of `stem` being the locale, with the loaders of `rest` for the
+ *   locales that are code. Its `read` reads a file as they do: once, the words by namespace id.
  */
 // oxlint-disable-next-line max-params -- Positional: the call is in every app's entry, minified
 export function wordsFiles(
@@ -54,7 +55,7 @@ export function wordsFiles(
     pending: Promise<Record<string, unknown>>,
     again: () => Promise<Record<string, unknown>>,
   ) => Promise<Record<string, unknown>>,
-): (id: string, stem: string, locales?: readonly string[], rest?: Loaders) => Namespace<never> {
+): WordsFilesDefine {
   const files = new Map<string, Promise<Record<string, unknown>>>();
   const settled = new Set<string>();
   const open = (found: unknown): Record<string, unknown> => {
@@ -90,7 +91,7 @@ export function wordsFiles(
     if (known === undefined) return start(file);
     return shared === undefined || settled.has(file) ? known : shared(known, () => start(file));
   };
-  return (id, stem, locales = all, rest) => {
+  const define = (id: string, stem: string, locales = all, rest?: Loaders): Namespace<never> => {
     const loaders: Record<string, () => Promise<unknown>> = { ...rest };
     for (const locale of locales) {
       // The shape of a loaded module: its default export is the words.
@@ -99,6 +100,14 @@ export function wordsFiles(
     }
     return defineNamespace(id, loaders);
   };
+  return Object.assign(define, { read: load });
+}
+
+/** What {@link wordsFiles} returns. */
+interface WordsFilesDefine {
+  (id: string, stem: string, locales?: readonly string[], rest?: Loaders): Namespace<never>;
+  /** Reads a file once, as the namespaces' loads do: namespace id → its words. */
+  read: (file: string) => Promise<Record<string, unknown>>;
 }
 
 /** Reads a words file of the client build: its text, or the parsed JSON. */

@@ -445,6 +445,7 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
   const wordFiles = wordFilesPlugin({
     options,
     ready: namespaceHost.ready,
+    namesFiles: () => index.namesFiles(),
     registers: async (environment) => precompilesIn(state, await ready(state), environment),
     entryPointsOf,
   });
@@ -454,11 +455,19 @@ export function typedintl(options: TypedintlPluginOptions = {}): Plugin[] {
     wordsPlugin(registers),
     wordFiles.plugin,
     relatedPlugin(index),
-    hoistPlugin(namespaceHost, index, { loaderFunctions: options.loaderFunctions }),
+    hoistPlugin(namespaceHost, index, { loaderFunctions: options.loaderFunctions, wordFiles }),
     groupingPlugin(index),
     chunksPlugin({
       options,
-      namespaces: () => index.load().then(() => index),
+      namespaces: async () => {
+        await index.load();
+        const { catalogOf, usedBy, bundledIn } = index;
+        // A page carries the words of its bundled namespaces, so nothing is hinted for them,
+        // but where only the browser reads compiled messages: a server has none to carry, the
+        // browser requests the files, and the hints have them fetched with the app.
+        const hinted = options.precompile === "client" && (await ready(state)).precompile;
+        return { catalogOf, usedBy, bundledIn: hinted ? bundledIn : undefined };
+      },
       words: wordFiles.words,
     }),
   ];

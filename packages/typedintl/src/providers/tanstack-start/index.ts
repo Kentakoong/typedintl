@@ -422,6 +422,8 @@ export function localeFunctionMiddleware(
  * chunks of the routes, read from the router the set was set up with.
  */
 const ROUTE_CHUNKS = Symbol.for("typedintl.routeChunks");
+/** The same symbol as `namespace/preload.ts`: `set[PAGE_LOCALE]()` gives the page's locale. */
+const PAGE_LOCALE = Symbol.for("typedintl.pageLocale");
 
 /** The key of the router's dehydrated state that carries the namespaces. */
 const STATE_KEY = "typedintlNamespaces";
@@ -470,7 +472,9 @@ export interface NamespaceHydrationOptions {
   /**
    * Called in the browser with each namespace load that fails before hydrating. The page then
    * hydrates with what loaded, and a namespace that failed loads again when a component asks for
-   * it (its `useTranslations` suspends until it does). Rethrow to stop hydrating instead.
+   * it (its `useTranslations` suspends until it does). Rethrow to stop hydrating instead. Also
+   * called when a file of a bundled namespace fails, then or later (a switch to another
+   * language): once per file, until it loads.
    *
    * @default `reportError` (the browser's, which monitoring tools catch as an uncaught error),
    * else `console.error`
@@ -497,12 +501,12 @@ const report = (message: string, cause: unknown): void => {
   else console.error(error);
 };
 
-/** The default `onLoadError`: an error naming the namespaces, with the load's error as its cause. */
+/**
+ * The default `onLoadError`: an error naming the namespaces, with the load's error as its cause.
+ * Before the page hydrates, or after it for a bundled namespace's file.
+ */
 const reportLoadError = (error: unknown, { locale, namespaces }: NamespaceLoadFailure): void => {
-  report(
-    `Namespaces of "${locale}" failed to load before hydrating (${namespaces.join(", ")})`,
-    error,
-  );
+  report(`Namespaces of "${locale}" failed to load (${namespaces.join(", ")})`, error);
 };
 
 const ignoreUnpreloaded = (): void => {};
@@ -578,6 +582,9 @@ export function setupNamespaceHydration(
     Reflect.set(namespaces, ROUTE_CHUNKS, (routeIds: readonly string[]): string[] =>
       chunksOfRoutes(router.ssr, routeIds),
     );
+    // And the page's locale, where the app says how to read it: the hints of what the browser
+    // loads in that locale as it starts (`eager` of the chunk map).
+    if (isFn(options.locale)) Reflect.set(namespaces, PAGE_LOCALE, options.locale);
     const own = routerOptions.dehydrate;
     routerOptions.dehydrate = async () => {
       const base: unknown = await own?.();

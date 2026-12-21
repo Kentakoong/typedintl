@@ -265,7 +265,7 @@ describe("setupNamespaceHydration with TanStack Router's SSR handler", () => {
     expect(reported).toHaveLength(1);
     const [report] = reported;
     if (!(report instanceof Error)) throw new TypeError("reportError was not given an Error");
-    expect(report.message).toContain('Namespaces of "th" failed to load before hydrating (common)');
+    expect(report.message).toContain('Namespaces of "th" failed to load (common)');
     expect(report.cause).toBe(failing);
   });
 
@@ -344,6 +344,28 @@ describe("routeChunks", () => {
         locale: "th",
       }),
     ).toEqual([]);
+  });
+
+  it("tells the set the page's locale, so a head() that names none hints what the app loads in it", () => {
+    const { i18n } = namespaceApp();
+    const namespaces = createNamespaceSet(i18n);
+    let path = "th";
+    const router: NamespaceHydrationRouter = { isServer: true, options: {}, ssr: undefined };
+    setupNamespaceHydration(router, { i18n, namespaces, locale: () => path });
+    const chunks = {
+      base: "/",
+      files: ["assets/fatal-th.js"],
+      locales: { th: {} },
+      eager: { th: [0] },
+    };
+    // Nothing rendered yet, and no `locale` option: the locale the app reads for the page.
+    expect(namespacePreloadLinks(chunks, namespaces)).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-th.js" },
+    ]);
+    path = "en";
+    expect(namespacePreloadLinks(chunks, namespaces)).toEqual([]);
+    // A set no router was set up with, outside a request: no locale, no hint.
+    expect(namespacePreloadLinks(chunks, createNamespaceSet(i18n))).toEqual([]);
   });
 
   it("gives namespacePreloadLinks the route's chunks, whose words it hints", () => {

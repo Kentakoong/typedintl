@@ -7,15 +7,19 @@ import { evaluateWords } from "../../src/plugins/vite-word-files.js";
 import {
   type AppBuild,
   buildApp,
+  closeWatchers,
   coreDist,
   filesMatching,
   filesWith,
   fixtureCopy,
+  listsOf,
+  padNamespaces,
   groupOf,
   isRender,
   type Render,
   runBuilt,
   takeFetched,
+  watchApp,
   wordsFileProblems,
   wordsFileRe,
 } from "../helpers/namespace-build.js";
@@ -196,6 +200,104 @@ describe.skipIf(!existsSync(coreDist))("words files of a client build", () => {
         "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
       );
       await expect(render("en", "checkout")).resolves.toBe("Hello Ada | Checkout | Pay 12 now");
+    },
+    TIMEOUT,
+  );
+});
+
+describe("a large app: the entry names words files", () => {
+  it(
+    "build --watch: a page that left the app leaves no list behind",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const file = path.join(root, "src/main.ts");
+      const both = readFileSync(file, "utf8");
+      const next = await watchApp(root, { name: "watch-lists" });
+      try {
+        const first = await next();
+        expect(listsOf(first)).toHaveLength(2);
+        // The entry no longer imports the account page.
+        const one = await next(() => {
+          writeFileSync(
+            file,
+            both.replace(/ {2}account: \(\) => import\("\.\/routes\/account"\),\r?\n/u, ""),
+          );
+        }, file);
+        expect(readFileSync(file, "utf8")).not.toContain("routes/account");
+        expect(one.warnings).toEqual([]);
+        const lists = listsOf(one);
+        expect(lists).toHaveLength(1);
+        expect(lists[0]).toMatch(/^typedintl-\*-[\da-f]{8}$/u);
+        const render = await renderer(one);
+        await expect(render("de", "checkout")).resolves.toBe(
+          "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+        );
+        // Back again: the page's list is one again.
+        const again = await next(() => {
+          writeFileSync(file, both);
+        }, file);
+        expect(listsOf(again)).toHaveLength(2);
+      } finally {
+        await closeWatchers();
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a page that reads namespaces of two files is named by both: the first whole, the other by its hash",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const file = path.join(root, "src/routes/checkout.ts");
+      // The checkout page reads the account page's namespace too: another file, which both use.
+      writeFileSync(
+        file,
+        `${readFileSync(file, "utf8")}\nimport account from "#locales/account";\nexport const other = account;\n`,
+      );
+      const run = await buildApp(root, { name: "two-files" });
+      expect(run.warnings).toEqual([]);
+      const groups = [
+        groupOf(filesWith(run, "Zur Kasse gehen")[0] ?? "?"),
+        groupOf(filesWith(run, "Dein Konto")[0] ?? "?"),
+      ].toSorted();
+      expect(new Set(groups).size).toBe(2);
+      const entry = run.files.get("main.js") ?? "";
+      const at = /preloadNamespaces\(\[[\w$]+\("(\d+)"\)\]\),[^\n]*checkout-/u.exec(entry)?.[1];
+      expect(listsOf(run)[Number(at ?? "-1")]).toBe(
+        `typedintl-*-${groups[0] ?? "?"},${groups[1] ?? "?"}`,
+      );
+      const render = await renderer(run);
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a namespace with a locale that stays code is loaded ahead by its definition, beside a page named by its file",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const file = path.join(root, "src/locales/de/checkout.ts");
+      writeFileSync(
+        file,
+        readFileSync(file, "utf8").replace("payment:", "later: undefined,\n  payment:"),
+      );
+      const run = await buildApp(root, { name: "mixed-named" });
+      const entry = run.files.get("main.js") ?? "";
+      const hoisted = (page: string): string =>
+        new RegExp(String.raw`preloadNamespaces\(\[([^\]]*)\]\),[^\n]*${page}-`, "u").exec(
+          entry,
+        )?.[1] ?? "";
+      expect(hoisted("checkout")).toMatch(/^[\w$]+$/u);
+      expect(hoisted("account")).toMatch(/^[\w$]+\("\d+"\)$/u);
+      const render = await renderer(run);
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
     },
     TIMEOUT,
   );

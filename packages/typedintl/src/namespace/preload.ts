@@ -1,5 +1,5 @@
-import { isFn, isObj, own } from "@typedintl/shared";
-import { type DehydratedNamespaces, isName } from "./hydrate.js";
+import { isFn, isObj, own, parentLocales } from "@typedintl/shared";
+import { type DehydratedNamespaces, isName, pageLocale } from "./hydrate.js";
 
 /**
  * The built chunks of an app's namespaces: `namespaceChunks` of `@typedintl/core/namespace/chunks`,
@@ -31,6 +31,13 @@ export interface NamespaceChunks {
    * app's root renders), not those a route definition reads for its page, which the page's lists.
    */
   readonly code?: Readonly<Record<string, readonly string[]>> | undefined;
+  /**
+   * Locale → indexes into `files`: the chunks a browser loads in that locale as the app starts,
+   * whatever the page: the words of the bundled namespaces, where a page cannot carry them (a
+   * build whose browser alone reads compiled messages, `precompile: "client"`). Every page of the
+   * locale hints them, so they are fetched with the entry. Absent where pages carry the words.
+   */
+  readonly eager?: Readonly<Record<string, readonly number[]>> | undefined;
 }
 
 /**
@@ -217,22 +224,36 @@ export function namespacePreloadLinks(
   // A relative base: the files are under the page's own chunk URLs, or not hinted (a wrong URL
   // costs a request and hints nothing).
   const relative = !ABSOLUTE_RE.test(chunks.base);
+  const hint = (indexes: readonly number[]): void => {
+    for (const index of indexes) {
+      const file = chunks.files[index];
+      if (file === undefined || seen.has(index)) continue;
+      let href: string;
+      if (ABSOLUTE_RE.test(file)) href = file;
+      else if (!relative) href = chunks.base + file;
+      else if (prefix === undefined) continue;
+      else href = prefix + file;
+      seen.add(index);
+      links.push(linkOf(href));
+    }
+  };
+  // First, what the app loads in the page's locale before it hydrates: one locale's, the one
+  // the browser starts in. The page's `locale`, else what its router integration or the request
+  // says, else the only locale the page rendered in. A page that rendered in several and names
+  // none hints none of these: a guess would fetch a language the visitor does not read.
+  const rendered = [...byLocale.keys()];
+  const starts =
+    options.locale ?? pageLocale(namespaces) ?? (rendered.length === 1 ? rendered[0] : undefined);
+  // With its parents' (`de` for `de-CH`): a regional locale reads their words too.
+  if (typeof starts === "string") {
+    for (const locale of [starts, ...parentLocales(starts, () => true)]) {
+      hint(indexesOf(own(chunks.eager ?? {}, locale)));
+    }
+  }
   for (const [locale, names] of byLocale) {
     const modules = own(chunks.locales, locale);
     if (!isObj(modules)) continue;
-    for (const name of names) {
-      for (const index of indexesOf(own(modules, name))) {
-        const file = chunks.files[index];
-        if (file === undefined || seen.has(index)) continue;
-        let href: string;
-        if (ABSOLUTE_RE.test(file)) href = file;
-        else if (!relative) href = chunks.base + file;
-        else if (prefix === undefined) continue;
-        else href = prefix + file;
-        seen.add(index);
-        links.push(linkOf(href));
-      }
-    }
+    for (const name of names) hint(indexesOf(own(modules, name)));
   }
   return links;
 }

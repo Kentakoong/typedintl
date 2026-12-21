@@ -66,16 +66,40 @@ async function shownBy(show: unknown): Promise<Record<string, unknown>> {
   return shown;
 }
 
+/** What a server's `bundledState` sends with a page in `locale`, as the page holds it. */
+function pageState(dehydrate: unknown, locale: string): string {
+  if (typeof dehydrate !== "function") throw new TypeError("no state");
+  return JSON.stringify(Reflect.apply(dehydrate, undefined, [locale]));
+}
+
+/** What a browser build's page in `locale` shows once it hydrated with `state`, in a process of its own. */
+function hydratedIn(client: { readonly outDir: string }, state: string, locale: string): string {
+  const entry = pathToFileURL(path.join(client.outDir, "app.js")).href;
+  const code =
+    "const [entry, state, locale] = process.argv.slice(1);" +
+    "await import(entry);" +
+    "process.stdout.write(await globalThis.bundledHydrated(JSON.parse(state), locale));";
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", code, entry, state, locale],
+    { encoding: "utf8" },
+  );
+  return run.status === 0 ? run.stdout : run.stderr;
+}
+
 describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (vite) => {
   it(
-    "client build: every language in one copy, in the code, with no chunk or hint of its own",
+    "client build: the main language in the code, each other one a chunk the active locale loads",
     async () => {
       const root = fixtureCopy("ns-bundled");
       const run = await buildApp(root, { name: "client", vite, entry: "src/app.mjs" });
       expect(run.warnings).toEqual([]);
-      // One copy, which the entry and the lazy route share.
-      expect(filesWith(run, "Etwas ist kaputt")).toEqual(["app.js"]);
+      // One copy, which the entry and the lazy route share: the main language's with the code,
+      // the other language's in a chunk of its own, which a visitor of another locale never gets.
       expect(filesWith(run, "Something broke")).toEqual(["app.js"]);
+      const german = filesWith(run, "Etwas ist kaputt");
+      expect(german).toHaveLength(1);
+      expect(german[0]).toMatch(/^assets\/.+\.js$/u);
       const route = filesMatching(run, /^assets\/route-/u);
       expect(route).toHaveLength(1);
       // The other namespace still loads, one words file per locale.
@@ -87,15 +111,26 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       expect(words).toHaveLength(3);
       // The lazy route's import() starts the namespace that loads, and no other.
       expect(run.files.get("app.js")).toMatch(/preloadNamespaces\(\[[\w$]+\]\), /u);
-      await expect(shownBy(await runBuilt(run, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);
-      expect(namespacesOn("bundledImports")["fatal"]?.locales).toEqual([]);
+      const active = await runBuilt(run, "app.js", "bundledActive");
+      const read: unknown = Reflect.get(globalThis, "bundledTitle");
+      const title = (locale: string): unknown =>
+        typeof read === "function" ? Reflect.apply(read, undefined, [locale]) : undefined;
+      // Before the app is in German: the main language's words, synchronously, with no request.
+      expect(title("de")).toBe("Something broke");
+      expect(title("en")).toBe("Something broke");
+      // The switch waits for the locale's words: read synchronously right after, by a
+      // translator and by `bundledWords`, with nothing rendered that reads the namespace.
+      await expect(shownBy(active)).resolves.toEqual(SHOWN);
+      // Back in English, what loaded stays: an error page in German needs no request.
+      expect(title("de")).toBe("Etwas ist kaputt");
+      expect(namespacesOn("bundledImports")["fatal"]?.locales.toSorted()).toEqual(["de", "en"]);
       expect(namespacesOn("bundledImports")["fatal"]?.id).toMatch(/:fatal$/u);
     },
     TIMEOUT,
   );
 
   it(
-    "server build: the same words, in the code; a cold page hints the words that load, not these",
+    "server build: the same words, in the code; a page hints the words that load, and no bundled ones",
     async () => {
       const root = fixtureCopy("ns-bundled");
       const client = await buildApp(root, { name: "client", vite, entry: "src/app.mjs" });
@@ -115,14 +150,81 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       expect(map).not.toContain(":fatal");
       const ids = Object.values(namespacesOn("bundledImports")).map((found) => found?.id ?? "");
       expect(ids).toHaveLength(2);
-      expect(Reflect.apply(links, undefined, [{ de: ids }])).toEqual([
-        {
-          rel: "preload",
-          as: "fetch",
-          crossOrigin: "anonymous",
-          href: `/${filesWith(client, "Trautes Heim")[0] ?? "?"}`,
-        },
-      ]);
+      const loads = {
+        rel: "preload",
+        as: "fetch",
+        crossOrigin: "anonymous",
+        href: `/${filesWith(client, "Trautes Heim")[0] ?? "?"}`,
+      };
+      // The bundled words go with the page (below): no file of them is hinted, in any locale.
+      expect(Reflect.apply(links, undefined, [{ de: ids }])).toEqual([loads]);
+      for (const locale of ["de", "en", "th"]) {
+        expect(Reflect.apply(links, undefined, [{}, { locale }])).toEqual([]);
+      }
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a page carries its locale's words, compiled messages included: the browser hydrates with no request for them",
+    async () => {
+      const root = fixtureCopy("ns-bundled");
+      const client = await buildApp(root, { name: "client", vite, entry: "src/app.mjs" });
+      const server = await buildApp(root, {
+        name: "ssr",
+        vite,
+        ssr: true,
+        entry: "src/server.mjs",
+        plugin: { clientOutDir: path.relative(root, client.outDir) },
+      });
+      const dehydrate = await runBuilt(server, "server.js", "bundledState");
+      const state = pageState(dehydrate, "de");
+      expect(state).toContain("Etwas ist kaputt");
+      // The main language's words are in the browser's code: a page in it carries nothing.
+      expect(pageState(dehydrate, "en")).not.toMatch(/Something broke|Etwas ist kaputt/u);
+      // A process of its own, as a browser is: it has no compiled message the server registered.
+      const german = "Versuche es noch einmal, Ada | Etwas ist kaputt";
+      expect(hydratedIn(client, state, "de")).toBe(german);
+      // With the file of the German words gone, a request for it would fail: none is made.
+      rmSync(path.join(client.outDir, filesWith(client, "Etwas ist kaputt")[0] ?? "?"));
+      expect(hydratedIn(client, state, "de")).toBe(german);
+      // A page that carried nothing, offline: it hydrates all the same, in the main language.
+      expect(hydratedIn(client, '{"de":[]}', "de")).toBe("Try again, Ada | Something broke");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "where only the browser reads compiled messages, the page's words are requested, and hinted",
+    async () => {
+      const root = fixtureCopy("ns-bundled");
+      const plugin = { precompile: "client" } as const;
+      const client = await buildApp(root, { name: "client", vite, entry: "src/app.mjs", plugin });
+      const server = await buildApp(root, {
+        name: "ssr",
+        vite,
+        ssr: true,
+        entry: "src/server.mjs",
+        plugin: { ...plugin, clientOutDir: path.relative(root, client.outDir) },
+      });
+      const state = pageState(await runBuilt(server, "server.js", "bundledState"), "de");
+      const links: unknown = Reflect.get(globalThis, "bundledLinks");
+      if (typeof links !== "function") throw new TypeError("no links");
+      const file = filesWith(client, "Etwas ist kaputt")[0] ?? "?";
+      // The server has no compiled message to send: the browser loads the file, fetched with
+      // the app on a page of that locale, or of a regional one of it.
+      const bundled = { rel: "modulepreload", href: `/${file}` };
+      expect(Reflect.apply(links, undefined, [{}, { locale: "de" }])).toEqual([bundled]);
+      expect(Reflect.apply(links, undefined, [{}, { locale: "de-AT" }])).toEqual([bundled]);
+      expect(Reflect.apply(links, undefined, [{}, { locale: "en" }])).toEqual([]);
+      expect(Reflect.apply(links, undefined, [{}, { locale: "th" }])).toEqual([]);
+      const german = "Versuche es noch einmal, Ada | Etwas ist kaputt";
+      expect(hydratedIn(client, state, "de")).toBe(german);
+      // Offline, the words the page carried are not enough for a translator (a message has no
+      // compiled form): the main language, never a message that cannot be formatted. Read as
+      // plain data they are what the page carried, as written.
+      rmSync(path.join(client.outDir, file));
+      expect(hydratedIn(client, state, "de")).toBe("Try again, Ada | Etwas ist kaputt");
     },
     TIMEOUT,
   );
@@ -158,7 +260,9 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
         german,
         `import { brand } from "../../brand.mjs";\n${readFileSync(german, "utf8").replace('"Etwas ist kaputt"', "brand")}`,
       );
-      const run = await buildApp(root, { name: "client", vite, entry: "src/app.mjs" });
+      // A server's code imports every language's file as it evaluates (a browser build loads
+      // this one later, when the reader is there).
+      const run = await buildApp(root, { name: "server", vite, entry: "src/app.mjs", ssr: true });
       await expect(runBuilt(run, "app.js", "bundledApp")).rejects.toThrow(said);
       const server = await serveApp(vite, root);
       await expect(server.ssrLoadModule("/src/app.mjs")).rejects.toThrow(said);
@@ -245,12 +349,16 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: build --watch", (vite) 
         const run = await next(at === 0 ? undefined : write(bundled), file);
         const words = filesWith(run, "Trautes Heim");
         expect(words).toHaveLength(1);
-        expect(words[0] === "app.js").toBe(bundled);
+        // Bundled: a chunk of code the active locale loads. Not bundled: a words file.
+        expect(/^assets\/.+\.js$/u.test(words[0] ?? "")).toBe(bundled);
+        expect(filesWith(run, "Home sweet home")[0] === "app.js").toBe(bundled);
         expect(wordsFileRe("de").test(words[0] ?? "")).toBe(!bundled);
         // The route starts the namespace where it loads, and hints its words file.
         expect(run.files.get("app.js")?.includes("preloadNamespaces([")).toBe(!bundled);
         // oxlint-disable-next-line no-await-in-loop -- As above.
-        await expect(shownBy(await runBuilt(run, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);
+        await expect(shownBy(await runBuilt(run, "app.js", "bundledActive"))).resolves.toEqual(
+          SHOWN,
+        );
       }
     },
     TIMEOUT,
@@ -325,7 +433,9 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: words another module ho
       const root = withImportedValues();
       const plugin = { precompile };
       const client = await buildApp(root, { name: "client", vite, entry: "src/app.mjs", plugin });
-      await expect(shownBy(await runBuilt(client, "app.js", "bundledApp"))).resolves.toEqual(SHOWN);
+      await expect(shownBy(await runBuilt(client, "app.js", "bundledActive"))).resolves.toEqual(
+        SHOWN,
+      );
       const server = await buildApp(root, {
         name: "ssr",
         vite,

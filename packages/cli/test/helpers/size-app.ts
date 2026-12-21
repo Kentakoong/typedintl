@@ -29,8 +29,10 @@ const nameOf = (index: number): string => `n${String(index).padStart(2, "0")}`;
  * Writes the app into `root` (an empty directory from which `@typedintl/core` resolves).
  *
  * @param root - The app's directory.
+ * @param bundled - With one more namespace, a bundled one (`fatal`, three short messages in
+ *   each locale), which the entry reads as plain data.
  */
-export function writeSizeApp(root: string): void {
+export function writeSizeApp(root: string, bundled = false): void {
   const write = (file: string, text: string): void => {
     mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
     writeFileSync(path.join(root, file), text);
@@ -63,6 +65,23 @@ export function writeSizeApp(root: string): void {
     "src/i18n.ts",
     `import { defineI18n } from "@typedintl/core";\nimport { namespaces } from "@typedintl/core/namespace";\nimport config from "../typedintl.config";\nexport const i18n = defineI18n({ config, load: namespaces() });\n`,
   );
+  if (bundled) {
+    for (const locale of SIZE_APP_LOCALES) {
+      const words = `{ title: "${locale} broke", body: "${locale} try again", retry: "${locale} retry" }`;
+      write(
+        `src/locales/${locale}/fatal.ts`,
+        locale === "en"
+          ? `import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages(${words}, { bundled: true });\n`
+          : `import type { TranslationOf } from "@typedintl/core";\nimport type source from "#locales/fatal";\n\nexport default ${words} satisfies TranslationOf<typeof source>;\n`,
+      );
+    }
+  }
+  const fatal = bundled
+    ? [
+        'import { bundledWords } from "@typedintl/core/namespace";\nimport fatal from "#locales/fatal";\n',
+        "(globalThis as { fatal?: unknown }).fatal = (locale: string) => bundledWords(fatal)[locale as never];\n",
+      ]
+    : ["", ""];
   const routes: string[] = [];
   for (let route = 0; route < SIZE_APP_ROUTES; route++) {
     const used = [
@@ -80,7 +99,7 @@ export function writeSizeApp(root: string): void {
   }
   write(
     "src/main.ts",
-    `import n00 from "#locales/n00";\nimport n01 from "#locales/n01";\nimport { i18n } from "./i18n";\n\nconst routes = {\n${routes.join("\n")}\n};\n\nexport async function render(locale: string, page: keyof typeof routes): Promise<string> {\n  await i18n.intl.setLocale(locale as never);\n  const [a, b] = await Promise.all([i18n.intl.loadNamespace(n00), i18n.intl.loadNamespace(n01)]);\n  const route = await routes[page]();\n  return [a("title"), b("title"), await route.render()].join(" | ");\n}\n(globalThis as { render?: unknown }).render = render;\n`,
+    `${fatal[0] ?? ""}import n00 from "#locales/n00";\nimport n01 from "#locales/n01";\nimport { i18n } from "./i18n";\n\nconst routes = {\n${routes.join("\n")}\n};\n\nexport async function render(locale: string, page: keyof typeof routes): Promise<string> {\n  await i18n.intl.setLocale(locale as never);\n  const [a, b] = await Promise.all([i18n.intl.loadNamespace(n00), i18n.intl.loadNamespace(n01)]);\n  const route = await routes[page]();\n  return [a("title"), b("title"), await route.render()].join(" | ");\n}\n(globalThis as { render?: unknown }).render = render;\n${fatal[1] ?? ""}`,
   );
   write(
     "index.html",

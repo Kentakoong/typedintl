@@ -131,3 +131,98 @@ describe("collectNamespaceChunks: the namespaces of each code chunk", () => {
     expect(plain.code?.["assets/home.js"]).toBeUndefined();
   });
 });
+
+const fatalWords = (locale: string): string => `/src/locales/${locale}/fatal.ts?typedintl-words`;
+const lateWords = (locale: string): string => `/src/locales/${locale}/late.ts?typedintl-words`;
+const bundledModule = (moduleId: string): NamespaceModule | undefined => {
+  const found = /\/locales\/(?<locale>\w+)\/(?<name>fatal|late)\.ts/u.exec(moduleId)?.groups;
+  return found === undefined
+    ? undefined
+    : { locale: found["locale"] ?? "", id: found["name"] ?? "" };
+};
+
+describe("the chunk map's `eager`: the bundled words a browser loads as the app starts", () => {
+  const built: readonly BuiltChunk[] = [
+    chunk("assets/main.js", {
+      isEntry: true,
+      dynamicImports: ["assets/fatal-de.js", "assets/fatal-th.js", "assets/page.js"],
+      moduleIds: ["/src/main.ts", fatalWords("en")],
+    }),
+    chunk("assets/fatal-de.js", { imports: ["assets/shared.js"], moduleIds: [fatalWords("de")] }),
+    chunk("assets/fatal-th.js", { imports: ["assets/main.js"], moduleIds: [fatalWords("th")] }),
+    chunk("assets/shared.js", { moduleIds: ["/src/brand.ts"] }),
+    // A bundled namespace only a lazy page imports: it loads with the page, not at startup.
+    chunk("assets/page.js", {
+      dynamicImports: ["assets/late-de.js"],
+      moduleIds: ["/src/page.ts", lateWords("en")],
+    }),
+    chunk("assets/late-de.js", { moduleIds: [lateWords("de")] }),
+  ];
+  const options = { base: "/", catalogOf: () => undefined, usedBy: () => undefined };
+
+  it("lists, by locale, the chunks of the words the entry does not hold, with what they import", () => {
+    const eagerMap = collectNamespaceChunks(built, { ...options, bundledIn: bundledModule });
+    const filesOf = (locale: string): string[] =>
+      (eagerMap.eager?.[locale] ?? []).map((index) => eagerMap.files[index] ?? "?");
+    expect(filesOf("de")).toEqual(["assets/fatal-de.js", "assets/shared.js"]);
+    // Not the entry, which the page loads anyway.
+    expect(filesOf("th")).toEqual(["assets/fatal-th.js"]);
+    expect(eagerMap.eager?.["en"]).toBeUndefined();
+    expect(eagerMap.files).not.toContain("assets/late-de.js");
+  });
+
+  it("a page hints them in its locale first, once, whatever it rendered", () => {
+    const eagerMap = collectNamespaceChunks(built, { ...options, bundledIn: bundledModule });
+    expect(namespacePreloadLinks(eagerMap, {}, { locale: "de" })).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-de.js" },
+      { rel: "modulepreload", href: "/assets/shared.js" },
+    ]);
+    // Without `locale`: the only locale the page rendered in.
+    expect(namespacePreloadLinks(eagerMap, { th: [] })).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-th.js" },
+    ]);
+    // One locale's, ever: a page that rendered in two and names none hints neither.
+    expect(namespacePreloadLinks(eagerMap, { th: [], de: [] })).toEqual([]);
+    expect(namespacePreloadLinks(eagerMap, { th: [], de: [] }, { locale: "th" })).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-th.js" },
+    ]);
+    expect(namespacePreloadLinks(eagerMap, {}, { locale: "en" })).toEqual([]);
+    expect(namespacePreloadLinks(eagerMap, {})).toEqual([]);
+    // A regional locale reads its parents' words too: their files are hinted with it.
+    expect(namespacePreloadLinks(eagerMap, {}, { locale: "de-CH" })).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-de.js" },
+      { rel: "modulepreload", href: "/assets/shared.js" },
+    ]);
+  });
+
+  it("a page that names no locale and rendered nothing yet hints them in the request's locale", () => {
+    const eagerMap = collectNamespaceChunks(built, { ...options, bundledIn: bundledModule });
+    const slot = Symbol.for("typedintl.localeStorage");
+    const before: unknown = Reflect.get(globalThis, slot);
+    Reflect.set(globalThis, slot, { getStore: () => "th" });
+    try {
+      expect(namespacePreloadLinks(eagerMap, {})).toEqual([
+        { rel: "modulepreload", href: "/assets/fatal-th.js" },
+      ]);
+      // The request's, not every locale the page rendered in.
+      expect(namespacePreloadLinks(eagerMap, { de: [], th: [] })).toEqual([
+        { rel: "modulepreload", href: "/assets/fatal-th.js" },
+      ]);
+      // A locale the page names wins.
+      expect(namespacePreloadLinks(eagerMap, {}, { locale: "en" })).toEqual([]);
+      expect(namespacePreloadLinks(eagerMap, { th: [] }, { locale: "de" })).toEqual([
+        { rel: "modulepreload", href: "/assets/fatal-de.js" },
+        { rel: "modulepreload", href: "/assets/shared.js" },
+      ]);
+    } finally {
+      Reflect.set(globalThis, slot, before);
+    }
+  });
+
+  it("is left out of a build with no bundled namespace", () => {
+    expect(collectNamespaceChunks(built, options).eager).toBeUndefined();
+    expect(
+      collectNamespaceChunks(built, { ...options, bundledIn: () => undefined }).eager,
+    ).toBeUndefined();
+  });
+});

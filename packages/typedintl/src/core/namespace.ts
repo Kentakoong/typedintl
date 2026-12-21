@@ -5,15 +5,26 @@ import type { BundledNamespace, CatalogObject, Namespace } from "./types.js";
 declare const Deno: unknown;
 
 /**
- * The words of a bundled namespace (`./bundled.ts`), in every locale.
+ * The words of a bundled namespace (`./bundled.ts`): in every locale, or, in a browser build, in
+ * the main language and in each locale that loaded since.
  *
  * @internal
  */
 export interface BundledWords {
   /** Every locale of the app and of the namespace's project, the main language first. */
   readonly locales: readonly string[];
-  /** The words of each locale that has a file. */
-  readonly words: Readonly<Record<string, CatalogObject>>;
+  /** The words of each locale that has a file (and, when the others load, has loaded). */
+  readonly words: Record<string, CatalogObject>;
+  /**
+   * What each locale's file hands its loader to register (compiled messages), where the plugin
+   * says a page can carry it in place of the file.
+   */
+  readonly compiled: Record<string, unknown>;
+  /**
+   * In a browser build, the words a page carried for a locale that has not loaded: what
+   * `bundledWords` reads then, with no wait.
+   */
+  readonly carried?: ((locale: string) => CatalogObject | undefined) | undefined;
 }
 
 /**
@@ -76,6 +87,14 @@ export interface NamespaceWatcher {
 export interface Registry {
   readonly byId: Map<string, HandleState>;
   readonly watchers: Set<NamespaceWatcher>;
+  /**
+   * What the page last hydrated from (`hydrateNamespaces`): its `onLoadError`, then its states as
+   * they were sent (two when the rendered namespaces are streamed), where a locale's list may
+   * hold the words the page carried of its bundled namespaces. The last call's alone, so it does
+   * not grow. From a page, so unchecked: only `./bundled.ts` reads it, where a browser build
+   * defined a bundled namespace, and checks what it takes.
+   */
+  carried?: unknown[];
 }
 
 const REGISTRY = Symbol.for("typedintl.namespaces");

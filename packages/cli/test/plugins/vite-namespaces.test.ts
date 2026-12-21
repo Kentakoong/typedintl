@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, createLogger, createServer, normalizePath, type ViteDevServer } from "vite";
@@ -14,6 +22,9 @@ import {
   filesMatching,
   filesWith,
   fixtureCopy,
+  listsOf,
+  padNamespaces,
+  takeFetched,
   fixtures,
   isRender,
   type Render,
@@ -21,6 +32,7 @@ import {
   groupOf,
   wordsFileProblems,
   wordsFileRe,
+  workspaceCopy,
 } from "../helpers/namespace-build.js";
 
 // Real builds of apps whose namespaces are their catalog modules: an import of a default-locale
@@ -748,4 +760,162 @@ describe("typedintl() namespaces (dev server)", () => {
       rmSync(added, { force: true });
     }
   });
+});
+
+describe("a large app: the entry names words files", () => {
+  // The fixture lists 3 namespaces of its own. What counts is the namespaces the config's
+  // catalogs list (one per catalog module, whatever imports it and however many locales it has):
+  // the plugin decides while it transforms, before the build knows which of them are imported.
+  it.each([
+    [99, false],
+    [100, true],
+    [101, true],
+  ] as const)(
+    "an app that lists %i namespaces: its entry names words files, %s",
+    async (listed, named) => {
+      const root = fixtureCopy("vite-ns-app");
+      expect(readdirSync(path.join(root, "src/locales/en"))).toHaveLength(3);
+      padNamespaces(root, listed - 3);
+      // More files, not more namespaces: a translation of one that is listed already.
+      writeFileSync(
+        path.join(root, "src/locales/de/pad0.ts"),
+        'export default { pad: "Polster" };\n',
+      );
+      const run = await buildApp(root, { name: `gate-${listed}` });
+      expect(run.warnings).toEqual([]);
+      const entry = run.files.get("main.js") ?? "";
+      // The lists' chunk, and a group in the entry's hoisted code; or neither, and handles.
+      expect(listsOf(run).length > 0).toBe(named);
+      expect(/preloadNamespaces\(\[[\w$]+\("\d+"\)\]\)/u.test(entry)).toBe(named);
+      expect(/preloadNamespaces\(\[[\w$]+\]\)/u.test(entry)).toBe(!named);
+      expect(entry.includes(JSON.stringify(idOf(root, "checkout")))).toBe(!named);
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it.each([
+    ["depends on", true],
+    ["only shares the workspace with", false],
+  ] as const)(
+    "an app that %s a package of 100 namespaces: its entry names words files, %s",
+    async (_how, depends) => {
+      const top = workspaceCopy();
+      const web = path.join(top, "apps/web");
+      for (let at = 0; at < 100; at++) {
+        writeFileSync(
+          path.join(top, `packages/kit/locales/en/pad${at}.ts`),
+          'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ pad: "Pad" });\n',
+        );
+      }
+      // What the app can import is what its package.json depends on, not what is beside it.
+      const manifest = path.join(web, "package.json");
+      writeFileSync(
+        manifest,
+        readFileSync(manifest, "utf8").replace(
+          '"private": true,',
+          `"private": true,\n  "${depends ? "dependencies" : "unrelated"}": { "@fixture/kit": "workspace:*" },`,
+        ),
+      );
+      expect(readFileSync(manifest, "utf8")).toContain("workspace:*");
+      writeFileSync(
+        path.join(web, "src/lazy.ts"),
+        'import forms from "@fixture/kit/locales/forms";\n\nexport const page = forms;\n',
+      );
+      const main = path.join(web, "src/main.ts");
+      writeFileSync(
+        main,
+        `${readFileSync(main, "utf8")}\nReflect.set(globalThis, "lazyPage", () => import("./lazy"));\n`,
+      );
+      const run = await buildApp(web, { name: `kit-${depends ? "dep" : "beside"}` }, top);
+      expect(run.warnings).toEqual([]);
+      expect(listsOf(run).length > 0).toBe(depends);
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a large app's entry names the words file of each lazy page, whose namespace stays in its chunk",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const run = await buildApp(root, { name: "named" });
+      expect(run.warnings).toEqual([]);
+      const entry = run.files.get("main.js") ?? "";
+      for (const route of ["checkout", "account"] as const) {
+        // The list's place, in the entry; the list itself, in the lists' chunk.
+        const call = new RegExp(
+          String.raw`preloadNamespaces\(\[[\w$]+\("(\d+)"\)\]\),[^\n]*?import\("\./assets/${route}-[\w-]+\.js"\)`,
+          "u",
+        );
+        expect(listsOf(run)[Number(call.exec(entry)?.[1] ?? "-1")]).toBe(
+          `typedintl-*-${groupOf(filesWith(run, GERMAN[route])[0] ?? "?")}`,
+        );
+        expect(entry).not.toContain(JSON.stringify(idOf(root, route)));
+        const page = [...run.files].find(([name]) => name.startsWith(`assets/${route}-`))?.[1];
+        expect(page).toContain(`(${JSON.stringify(idOf(root, route))}, "typedintl-*-`);
+      }
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "a browser reads a lazy page's words right after its import(), from the words file the entry names",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      padNamespaces(root);
+      const main = path.join(root, "src/main.ts");
+      writeFileSync(
+        main,
+        [
+          'import { i18n } from "./i18n";',
+          "const defer = <T>(load: () => Promise<T>): (() => Promise<T>) => load;",
+          'const checkout = defer(() => import("./routes/checkout"));',
+          'Reflect.set(globalThis, "openPage", async (locale: "en" | "de") => {',
+          "  await i18n.intl.setLocale(locale);",
+          "  // Read synchronously: the page's words loaded with its chunk.",
+          "  return (await checkout()).title();",
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const page = path.join(root, "src/routes/checkout.ts");
+      writeFileSync(
+        page,
+        `${readFileSync(page, "utf8")}\nexport const title = (): string => i18n.intl.t.scope(checkout)("title");\n`,
+      );
+      const run = await buildApp(root, { name: "browser", plugin: { loaderFunctions: ["defer"] } });
+      expect(run.warnings).toEqual([]);
+      const entry = run.files.get("main.js") ?? "";
+      expect(entry).not.toContain(JSON.stringify(idOf(root, "checkout")));
+      const warn = vi.spyOn(console, "warn");
+      vi.stubGlobal("window", {});
+      try {
+        const open = await runBuilt(run, "main.js", "openPage");
+        if (!isRender(open)) throw new TypeError("no openPage");
+        takeFetched();
+        await expect(open("de")).resolves.toBe("Zur Kasse gehen");
+        // One request in the page's locale: the page's words file. (An instance an earlier test
+        // left alive reads the file of its own locale.)
+        const group = groupOf(filesWith(run, "Zur Kasse gehen")[0] ?? "?");
+        expect(takeFetched().filter((file) => file.startsWith("typedintl-de-"))).toEqual([
+          `typedintl-de-${group}.json`,
+        ]);
+        expect(warn).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        warn.mockRestore();
+      }
+    },
+    TIMEOUT,
+  );
 });

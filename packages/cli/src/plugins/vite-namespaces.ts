@@ -222,7 +222,10 @@ export function namespacesPlugin(
         // may have read the words (`bundledWords`) as it evaluated.
         if (await index.isBundled(file)) {
           inFiles?.forget(id);
-          return bundledCode(files, { specifierOf: wordsOf, loaded });
+          // An app's browser build downloads the page's locale, not every locale's words.
+          const { config } = this.environment;
+          const lazy = !serving && config.consumer === "client" && config.build.lib === false;
+          return bundledCode(files, { specifierOf: wordsOf, loaded, lazy });
         }
         // A build writes the words into files, where it can (see vite-word-files.ts).
         const filed = serving ? undefined : await inFiles?.definition(this, id, files, loaded);
@@ -255,6 +258,7 @@ interface ChunkModuleInfo {
   readonly importers: readonly string[];
   readonly dynamicImporters: readonly string[];
   readonly importedIds?: readonly string[];
+  readonly dynamicallyImportedIds?: readonly string[];
 }
 
 /**
@@ -295,7 +299,7 @@ const hashOf = (text: string, length: number): string =>
 
 /** What the words grouping reads of the index: its catalog modules, and the namespaces it plans. */
 export type GroupingIndex = Pick<NamespaceIndex, "catalogOf"> &
-  Partial<Pick<NamespaceIndex, "resolvedNamespaces">>;
+  Partial<Pick<NamespaceIndex, "resolvedNamespaces" | "namedFiles">>;
 
 /**
  * The shared chunks of the small groups of one module graph: a file-routed app has a group per
@@ -450,9 +454,9 @@ export function createWordsGrouping(
 export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
 
 /**
- * The fewest descriptors an entry reaches for them to share a chunk. Fewer are a few requests
- * the entry's own chunk holds as well, and a small app's entry keeps its descriptors (and its
- * runtime) as it always has.
+ * The fewest descriptors an entry reaches for them to share a chunk (the fewest of the whole
+ * build, when its entry names words files). Fewer are a few requests the entry's own chunk holds
+ * as well, and a small app's entry keeps its descriptors (and its runtime) as it always has.
  */
 const MIN_DESCRIPTORS = 24;
 
@@ -479,22 +483,24 @@ const isDescriptorModule = (id: string): boolean =>
  * module.
  */
 export function createDescriptorsGrouping(
-  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf" | "namedFiles">>,
   client = true,
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
   let enough: boolean | undefined;
   let runtime: ReadonlySet<string> | undefined;
   return (id, getModuleInfo) => {
     if (!client) return null;
+    // An entry that names words files reaches few definitions: the build's count stands in.
     enough ??=
-      (index.resolvedNamespaces?.() ?? []).filter(
-        ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
+      definedIn(index, getModuleInfo).filter(
+        (define) => index.namedFiles?.() === true || reachesEntry(define, getModuleInfo),
       ).length >= MIN_DESCRIPTORS;
     if (!enough) return null;
     runtime ??= runtimeOf(index, getModuleInfo);
     if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
-      // A bundled definition imports its words: with words that import something, which stay
-      // with the entry, the chunk would import the entry that imports it. It stays with them.
+      // A bundled definition imports its words (and loads its other locales'): with words that
+      // import something, which stay with the entry, the chunk would import the entry that
+      // imports it. It stays with them.
       return reachesEntry(id, getModuleInfo) && importsOnlyOurs(id, runtime, getModuleInfo)
         ? DESCRIPTORS_CHUNK
         : null;
@@ -506,6 +512,15 @@ export function createDescriptorsGrouping(
   };
 }
 
+/** The definitions of the namespaces that are in a build's module graph. */
+const definedIn = (
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces">>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): string[] =>
+  (index.resolvedNamespaces?.() ?? [])
+    .map(({ define }) => define)
+    .filter((define) => getModuleInfo(define) !== null);
+
 /**
  * Whether every module a module imports is a descriptor module, in the runtime, or imports
  * nothing (a words file of its own that {@link isOwnWords} takes along).
@@ -515,7 +530,9 @@ function importsOnlyOurs(
   runtime: ReadonlySet<string>,
   getModuleInfo: (id: string) => ChunkModuleInfo | null,
 ): boolean {
-  return (getModuleInfo(id)?.importedIds ?? []).every(
+  const info = getModuleInfo(id);
+  // And what it loads: the words of a bundled namespace's other locales, in a browser build.
+  return [...(info?.importedIds ?? []), ...(info?.dynamicallyImportedIds ?? [])].every(
     (imported) =>
       isDescriptorModule(imported) ||
       runtime.has(imported) ||
@@ -549,12 +566,7 @@ function runtimeOf(
   getModuleInfo: (id: string) => ChunkModuleInfo | null,
 ): ReadonlySet<string> {
   const found = new Set<string>();
-  const queue = [
-    ...(index.resolvedNamespaces?.() ?? [])
-      .map(({ define }) => define)
-      .filter((define) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo)),
-    ...DESCRIPTOR_LOADERS,
-  ];
+  const queue = [...definedIn(index, getModuleInfo), ...DESCRIPTOR_LOADERS];
   const seen = new Set(queue);
   while (queue.length > 0) {
     for (const imported of getModuleInfo(queue.pop() ?? "")?.importedIds ?? []) {

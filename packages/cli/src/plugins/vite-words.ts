@@ -34,9 +34,18 @@ const COMPILED_EXPORT = "__typedintl_compiled";
 const WORDS_ID_RE = /[?&]typedintl-words(?:&|$)/u;
 const CORE_SPECIFIER = "@typedintl/core";
 
-/** The code of a words loader module. */
+/**
+ * The code of a words loader module. Its default export wraps the loaders of a namespace, and
+ * two more serve a bundled one. `bundled` registers what its modules hand over; where messages
+ * are compiled, a module the plugin rewrote (it has one of the exports) is answered as its words
+ * and what it registers, which is all a page needs to carry in its place (a module of another
+ * shape registers as it evaluates, so a page cannot stand in for it). `later` wraps the loaders
+ * of the locales a browser loads: each takes the module a page carried, where the page could
+ * (without compiled messages, a browser that reads only those requests the file).
+ */
 function loaderCode(id: string): string {
   const compiled = id === COMPILED_WORDS_LOADER_ID;
+  const carried = compiled ? `carried?.${COMPILED_EXPORT}` : "carried";
   return [
     `import { trustedCatalog } from ${JSON.stringify(TRUST_SPECIFIER)};`,
     ...(compiled ? [`import { registerCompiled } from ${JSON.stringify(RUNTIME_SPECIFIER)};`] : []),
@@ -50,8 +59,27 @@ function loaderCode(id: string): string {
     "  return module;",
     "};",
     "export const bundled = (modules) => {",
-    "  for (const locale of Object.keys(modules)) loaded(modules[locale]);",
-    "  return modules;",
+    ...(compiled
+      ? [
+          "  const out = {};",
+          "  for (const locale of Object.keys(modules)) {",
+          "    const module = loaded(modules[locale]);",
+          `    const registers = module.${COMPILED_EXPORT} ?? (module.${TRUSTED_EXPORT} && []);`,
+          `    out[locale] = registers ? { default: module.default, ${COMPILED_EXPORT}: registers } : module;`,
+          "  }",
+          "  return out;",
+        ]
+      : [
+          "  for (const locale of Object.keys(modules)) loaded(modules[locale]);",
+          "  return modules;",
+        ]),
+    "};",
+    "export const later = (loaders) => {",
+    "  const out = {};",
+    "  for (const locale of Object.keys(loaders)) {",
+    `    out[locale] = (carried) => (${carried} ? Promise.resolve(carried) : loaders[locale]()).then(loaded);`,
+    "  }",
+    "  return out;",
     "};",
     "export default (loaders) => {",
     "  const out = {};",

@@ -1,6 +1,13 @@
-import { isFn } from "@typedintl/shared";
+import { isFn, isObj } from "@typedintl/shared";
+import { registry } from "../core/namespace.js";
 import type { Namespace } from "../core/types.js";
-import { type DehydratedNamespaces, isName, type StreamedNamespaces } from "./hydrate.js";
+import {
+  type CarriedWords,
+  type DehydratedNamespaces,
+  isName,
+  pageLocale,
+  type StreamedNamespaces,
+} from "./hydrate.js";
 import { MAX_PATHS, type Modules, tracked } from "./runtime.js";
 
 /** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
@@ -49,8 +56,12 @@ export interface NamespaceSet<TLocale extends string = string> {
   /**
    * The namespaces recorded so far, by locale (the page's locale first), with the fallback
    * namespaces the page needs: send them with the page and pass them to `hydrateNamespaces`.
+   * Each locale's list ends with the words of the app's bundled namespaces in that locale, in its
+   * parent languages and in the app's `fallbackLocale`, where they are not the main language's
+   * (which a browser's code holds): the browser then requests no file for them. The page's locale has a list even when nothing was recorded in it, where
+   * the request says which it is (`runWithLocale`, or the router integration's `locale`).
    *
-   * @returns JSON-safe `{ [locale]: ids }`.
+   * @returns JSON-safe `{ [locale]: [...ids, words?] }`.
    */
   dehydrate(this: void): DehydratedNamespaces;
   /**
@@ -109,9 +120,9 @@ class Recorder {
     }
   }
 
-  dehydrate(): DehydratedNamespaces {
+  dehydrate(): Record<string, (string | CarriedWords)[]> {
     if (this.fallbacks && this.modules !== undefined) this.addFallbacks(this.modules);
-    const state: Record<string, readonly string[]> = {};
+    const state: Record<string, (string | CarriedWords)[]> = {};
     for (const [locale, entry] of this.recorded) state[locale] = entry.list.slice();
     return state;
   }
@@ -139,6 +150,42 @@ class Recorder {
       this.recorded.set(locale, entry);
     }
     return entry;
+  }
+}
+
+/**
+ * Adds, to each locale's list of `state`, the bundled namespaces that have words in that locale,
+ * in a parent of it (`de` for `de-CH`) or in `fallback` (the app's `fallbackLocale`), other than
+ * the main language, which the browser's code holds: their names, so the browser loads them before it hydrates, and then those words, so
+ * that load requests no file. Every bundled namespace the server holds: one is there for what
+ * renders when nothing can load (an error page), which no request reads until it fails.
+ */
+function carryBundled(state: Record<string, (string | CarriedWords)[]>, fallback: unknown): void {
+  const sent = new Set<string>();
+  for (const [locale, list] of Object.entries(state)) {
+    const carried: Record<string, Record<string, readonly [object, unknown?]>> = {};
+    // The locale, then each parent (`de-CH`, `de`), then the app's `fallbackLocale`: the browser
+    // loads a bundled namespace in each of them, as the server reads it.
+    const files: string[] = [];
+    for (let file = locale; file !== ""; file = file.slice(0, Math.max(file.lastIndexOf("-"), 0))) {
+      files.push(file);
+    }
+    if (typeof fallback === "string") files.push(fallback);
+    for (const { id, bundled } of registry().byId.values()) {
+      if (bundled === undefined) continue;
+      for (const file of files) {
+        const words = Object.hasOwn(bundled.words, file) ? bundled.words[file] : undefined;
+        if (words === undefined || file === bundled.locales[0]) continue;
+        if (!list.includes(id)) list.push(id);
+        const key = `${file}\0${id}`;
+        if (sent.has(key)) continue;
+        sent.add(key);
+        (carried[file] ??= {})[id] = Object.hasOwn(bundled.compiled, file)
+          ? [words, bundled.compiled[file]]
+          : [words];
+      }
+    }
+    if (Object.keys(carried).length > 0) list.push(carried);
   }
 }
 
@@ -184,13 +231,23 @@ export function createNamespaceSet<TLocale extends string>(
   const recorder = new Recorder(i18n, modules, tracking?.policy.records === true);
   const { recorded } = recorder;
   const keyOf: unknown = Reflect.get(i18n.intl, NAMESPACE_KEY);
+  // What `defineI18n` was given (`Symbol.for`: the same in every bundle copy).
+  const setup: unknown = Reflect.get(i18n, Symbol.for("typedintl.i18nSetup"));
   const keysOf = (namespaces: readonly unknown[]): string[] =>
     namespaces.map((namespace) => (isFn(keyOf) ? String(keyOf(namespace)) : String(namespace)));
   const isLoaded = (locale: string, namespaces: readonly unknown[]): boolean =>
     i18n.isLocale(locale) &&
     modules !== undefined &&
     keysOf(namespaces).every((id) => modules.isComplete(locale, id));
-  const dehydrate = (): DehydratedNamespaces => recorder.dehydrate();
+  const dehydrate = (): DehydratedNamespaces => {
+    const state = recorder.dehydrate();
+    // The page's locale too, where the request or its router says it: a page that read only
+    // bundled namespaces recorded none.
+    const page: unknown = pageLocale(set);
+    if (typeof page === "string" && i18n.isLocale(page)) state[page] ??= [];
+    carryBundled(state, isObj(setup) ? setup["fallbackLocale"] : undefined);
+    return state;
+  };
   const getLocale: unknown = Reflect.get(i18n.intl, "getLocale");
   const info: SetInfo = {
     isLocale: (value): value is string => typeof value === "string" && i18n.isLocale(value),
@@ -227,7 +284,7 @@ export function createNamespaceSet<TLocale extends string>(
           () => undefined,
         )
         .then(() => {
-          dehydrate();
+          recorder.dehydrate();
           const late: Record<string, readonly string[]> = {};
           for (const [locale, entry] of recorded) {
             const from = sent.get(locale) ?? 0;

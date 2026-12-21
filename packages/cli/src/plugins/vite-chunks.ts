@@ -23,7 +23,7 @@ export type { WordsEntry } from "./namespace-chunks.js";
 export interface ChunksHost {
   readonly options: { readonly clientOutDir?: string | undefined };
   /** Which modules are namespace modules, once the namespaces are known. */
-  readonly namespaces: () => Promise<Pick<CollectOptions, "catalogOf" | "usedBy">>;
+  readonly namespaces: () => Promise<Pick<CollectOptions, "catalogOf" | "usedBy" | "bundledIn">>;
   /** The words files of the client build being written, by namespace (see vite-word-files.ts). */
   readonly words: (context: {
     readonly environment: Environment;
@@ -229,7 +229,7 @@ export function chunksPlugin(state: ChunksHost): Plugin {
 
     async generateBundle(_options, bundle) {
       if (this.environment.config.consumer !== "client") return;
-      const { catalogOf, usedBy } = await state.namespaces();
+      const { catalogOf, usedBy, bundledIn } = await state.namespaces();
       const words = state.words(this);
       const chunks = collectNamespaceChunks(
         Object.values(bundle).filter((file) => isBuiltChunk(file)),
@@ -239,6 +239,7 @@ export function chunksPlugin(state: ChunksHost): Plugin {
           usedBy,
           moduleInfo: (moduleId) => this.getModuleInfo(moduleId),
           words,
+          bundledIn,
         },
       );
       builtClients.set(outDirOf(this.environment), {

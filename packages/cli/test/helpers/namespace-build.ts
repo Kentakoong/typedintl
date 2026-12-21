@@ -74,6 +74,20 @@ export function fixtureCopy(name: string): string {
 }
 
 /**
+ * Makes a fixture a large app: `count` more namespaces (`src/locales/en/pad<n>.ts`) that nothing
+ * imports. A client build of an app that lists at least 100 names the words files of its lazy
+ * pages in its entry, in place of their namespaces.
+ */
+export function padNamespaces(root: string, count = 100): void {
+  for (let at = 0; at < count; at++) {
+    writeFileSync(
+      path.join(root, `src/locales/en/pad${at}.ts`),
+      'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ pad: "Pad" });\n',
+    );
+  }
+}
+
+/**
  * Links a workspace package into an app's `node_modules`, as a package manager links a workspace
  * dependency (a junction on Windows: no privilege needed).
  */
@@ -475,6 +489,18 @@ export const filesWith = (run: AppBuild, text: string): string[] =>
 /** Words files of one locale (`assets/typedintl-<locale>-<hash>.json`). */
 export const wordsFileRe = (locale: string): RegExp =>
   new RegExp(String.raw`^assets/typedintl-${locale}-[\da-f]{8}\.json$`, "u");
+
+/**
+ * The lists of words files a large app's build names (see `padNamespaces`): the lists' own chunk
+ * holds them, and the entry a list's place (`group("0")`).
+ */
+export function listsOf(run: AppBuild): string[] {
+  for (const code of run.files.values()) {
+    const found = /["`]((?:typedintl-\*-[\da-f,]+\|?)*)["`]\.split\(["`]\|["`]\)/u.exec(code);
+    if (found !== null) return (found[1] ?? "").split("|");
+  }
+  return [];
+}
 
 /** The group of a words file: the hash in its name, the same for every locale of the group. */
 export const groupOf = (file: string): string =>

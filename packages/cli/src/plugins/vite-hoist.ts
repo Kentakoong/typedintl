@@ -21,6 +21,7 @@ import {
   TANSTACK_OPTIONS,
   type TanstackOption,
 } from "./route-reads.js";
+import { GROUPS_ID } from "./vite-word-files.js";
 
 // Namespaces loaded ahead of the code that reads them: hoisted beside each `import()` (started with
 // the chunk), and a route's reads outside components (loaded before that code runs).
@@ -504,6 +505,24 @@ export interface HoistOptions {
    * the namespaces its module reaches loaded too (`loadWithWords`).
    */
   readonly loaderFunctions?: readonly string[] | undefined;
+  /**
+   * In an app's client build, the namespaces whose words are files are loaded ahead by their
+   * files, without their definitions (see `WordFiles.list` in vite-word-files.ts).
+   */
+  readonly wordFiles?: WordLists | undefined;
+}
+
+/** What the hoisting reads of the words files. */
+interface WordLists {
+  readonly listed: (
+    context: {
+      readonly environment: Environment;
+      load(options: { id: string }): Promise<{ readonly code: string | null }>;
+    },
+    defines: readonly string[],
+    by: string,
+  ) => Promise<{ readonly token: string | undefined; readonly others: readonly string[] }>;
+  readonly unlisted: (environment: Environment, by: string) => void;
 }
 
 /**
@@ -594,19 +613,15 @@ export function hoistPlugin(
         busy.set(id, own);
         try {
           const edits = createEdits(code, prologueEnd(parse().program));
+          const list = listIn(this, edits, serving ? undefined : options.wordFiles, id);
           if (hoistContext !== undefined) {
-            const waits = loaders.waits(calls);
-            await hoistImports({ context: this, id, edits, waits }, requests, walkIn(hoistContext));
+            const target = { context: this, id, edits, list, waits: loaders.waits(calls) };
+            await hoistImports(target, requests, walkIn(hoistContext));
           }
           if (found !== undefined) {
             if (serving) hoisting.add(id);
-            const files = await routeReadsOf(this, id, found.route, {
-              whole: walkIn(found.walk),
-              importsOf: (file: string) => importsOf(found.walk, file),
-              exportReads,
-            });
-            logger?.info(`[typedintl] ${this.environment.name} ${id}: ${describeReads(files)}`);
-            addRouteReads(edits, found.route, files, { testing, server: found.server });
+            const walks = { walkIn, importsOf, exportReads };
+            await readRoute(this, { id, ...found }, walks, { edits, list, testing, logger });
           }
           const result = edits.result();
           if (result !== null && serving) hoisting.add(id);
@@ -619,6 +634,83 @@ export function hoistPlugin(
     },
   };
 }
+
+/**
+ * A list of namespaces as code, for a module of a build: with words files, the namespaces that
+ * have one in every locale are named by their files, the others by their handles.
+ */
+const listIn = (
+  context: Parameters<WordLists["listed"]>[0],
+  edits: Edits,
+  wordFiles: WordLists | undefined,
+  by: string,
+): ListOf => {
+  // The module's code is written again: what it listed before is not its lists.
+  wordFiles?.unlisted(context.environment, by);
+  return listedOf(context, edits, wordFiles, by);
+};
+
+const listedOf =
+  (
+    context: Parameters<WordLists["listed"]>[0],
+    edits: Edits,
+    wordFiles: WordLists | undefined,
+    by: string,
+  ): ListOf =>
+  async (files) => {
+    if (wordFiles === undefined) return edits.listOf(files);
+    const defines = files.map((file) => `${DEFINE_PREFIX}${file}`);
+    const { token, others } = await wordFiles.listed(context, defines, by);
+    return edits.listOf(
+      files.filter((file) => others.includes(`${DEFINE_PREFIX}${file}`)),
+      token,
+    );
+  };
+
+/** Hands a route module its reads (see {@link addRouteReads}), found by walking its imports. */
+async function readRoute(
+  context: Resolver & { readonly environment: Environment },
+  found: NonNullable<ReturnType<typeof routeOf>> & { readonly id: string },
+  walks: {
+    readonly walkIn: (context: WalkContext) => (root: string) => Promise<string[]>;
+    readonly importsOf: (context: WalkContext, id: string) => Promise<readonly string[]>;
+    readonly exportReads: ReturnType<typeof createExportReads>;
+  },
+  out: {
+    readonly edits: Edits;
+    readonly list: ListOf;
+    readonly testing: boolean;
+    readonly logger: { readonly info: (message: string) => void } | undefined;
+  },
+): Promise<void> {
+  const files = await routeReadsOf(context, found.id, found.route, {
+    whole: walks.walkIn(found.walk),
+    importsOf: (file: string) => walks.importsOf(found.walk, file),
+    exportReads: walks.exportReads,
+  });
+  out.logger?.info(`[typedintl] ${context.environment.name} ${found.id}: ${describeReads(files)}`);
+  const uses = usesHanded(found, files) ? await out.list(files.uses) : "";
+  addRouteReads(
+    out.edits,
+    found.route,
+    { ...files, uses },
+    { testing: out.testing, server: found.server },
+  );
+}
+
+/**
+ * Whether a route is handed the namespaces of its components (`uses`): a TanStack route with
+ * reads, in a browser's code. Only a browser waits for them.
+ */
+const usesHanded = (
+  found: { readonly route: RouteAnalysis; readonly server: boolean | undefined },
+  files: RouteFiles,
+): boolean =>
+  found.route.kind === "tanstack" &&
+  found.route.route !== undefined &&
+  found.server !== true &&
+  files.reads.length > 0 &&
+  files.uses.length > 0;
 
 /** The namespace files a route's code outside components reads, and those of the rest of its module. */
 interface RouteFiles {
@@ -742,6 +834,8 @@ function createEdits(code: string, importsAt: number) {
   const output = new MagicString(code);
   const handles = new Map<string, string>();
   const runtime = new Set<string>();
+  /** Whether the code names words files: it imports the module that reads them. */
+  let grouped = false;
   /** The local name of a namespace's handle, numbered in the order the code first needs it. */
   const nameOf = (file: string): string => {
     let name = handles.get(file);
@@ -750,6 +844,18 @@ function createEdits(code: string, importsAt: number) {
       handles.set(file, name);
     }
     return name;
+  };
+  /**
+   * A list of namespaces as code: their handles, and what stands for the words files of the
+   * others (`token`: the stems of the files, once chunks render).
+   */
+  const listOf = (files: readonly string[], token?: string): string => {
+    const items = files.map((file) => nameOf(file));
+    if (token !== undefined) {
+      grouped = true;
+      items.push(`__typedintl_group(${JSON.stringify(token)})`);
+    }
+    return `[${items.join(", ")}]`;
   };
   /** The transformed module, or `null` when nothing changed. */
   const result = (): { code: string; map: ReturnType<MagicString["generateMap"]> } | null => {
@@ -768,15 +874,20 @@ function createEdits(code: string, importsAt: number) {
         ? []
         : [`import { ${internal.join(", ")} } from ${JSON.stringify(INTERNAL_SPECIFIER)};\n`]),
     ];
+    if (grouped)
+      imports.push(`import { group as __typedintl_group } from ${JSON.stringify(GROUPS_ID)};\n`);
     const added = `${lines.join("")}${imports.join("")}`;
     if (importsAt === 0) output.prepend(added);
     else output.appendLeft(importsAt, `\n${added}`);
     return { code: output.toString(), map: output.generateMap({ hires: "boundary" }) };
   };
-  return { code, output, runtime, nameOf, result };
+  return { code, output, runtime, nameOf, listOf, result };
 }
 
 type Edits = ReturnType<typeof createEdits>;
+
+/** A list of namespaces as code (see `listOf` of {@link createEdits}), for the build it is in. */
+type ListOf = (files: readonly string[]) => Promise<string> | string;
 
 /**
  * Starts the namespaces each `import()` reaches beside it: `(preload([...]), import(...))`. One that
@@ -789,11 +900,13 @@ async function hoistImports(
     id,
     edits,
     waits,
+    list,
   }: {
     readonly context: Resolver;
     readonly id: string;
     readonly edits: Edits;
     readonly waits: (start: number) => boolean;
+    readonly list: ListOf;
   },
   requests: readonly {
     readonly start: number;
@@ -810,12 +923,19 @@ async function hoistImports(
     // oxlint-disable-next-line no-await-in-loop -- Each walk may share modules with the one before.
     const files = await walk(resolved.id);
     if (files.length === 0) continue;
-    const names = files.map((file) => edits.nameOf(file));
-    const preload = `(__typedintl_preload([${names.join(", ")}]), `;
+    // oxlint-disable-next-line no-await-in-loop -- Handle names are numbered in import order.
+    const preload = `(__typedintl_preload(${await list(files)}), `;
     edits.runtime.add("preloadNamespaces as __typedintl_preload");
     if (waits(entry.start)) {
       edits.output.prependLeft(entry.start, `__typedintl_loadWithWords(() => ${preload}`);
-      edits.output.appendRight(entry.end, "))");
+      // The namespaces a group of words files holds load once the module defined them.
+      // Those of this import alone: another page's words hold nothing back.
+      const groups = [...preload.matchAll(/__typedintl_group\(("[^"]*")\)/gu)].map(
+        (found) => found[1] ?? "",
+      );
+      const settled =
+        groups.length > 0 ? `.then(__typedintl_group.settled(${groups.join(", ")}))` : "";
+      edits.output.appendRight(entry.end, `)${settled})`);
       edits.runtime.add("loadWithWords as __typedintl_loadWithWords");
     } else {
       edits.output.prependLeft(entry.start, preload);
@@ -842,7 +962,9 @@ interface RouteMode {
 function addRouteReads(
   edits: Edits,
   route: RouteAnalysis,
-  files: RouteFiles,
+  files: Omit<RouteFiles, "uses"> & {
+    /** The route's `uses`, as code (`""` for none). */ readonly uses: string;
+  },
   mode: RouteMode,
 ): void {
   if (files.reads.length === 0) return;
@@ -854,7 +976,7 @@ function addRouteReads(
     const byOption = Object.entries(files.options ?? { beforeLoad: files.reads })
       .filter(([, optionReads]) => optionReads.length > 0)
       .map(([option, optionReads]) => `${option}: ${list(optionReads)}`);
-    const uses = files.uses.length > 0 ? `, ${list(files.uses)}` : "";
+    const uses = files.uses === "" ? "" : `, ${files.uses}`;
     edits.runtime.add("routeReads as __typedintl_routeReads");
     lines.push(`__typedintl_routeReads(${route.route}, { ${byOption.join(", ")} }${uses});`);
   }

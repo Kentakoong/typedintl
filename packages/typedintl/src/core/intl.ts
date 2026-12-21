@@ -845,10 +845,12 @@ interface LoaderDeps {
  */
 export interface IntlInternals {
   /**
-   * `false` when loads of `locale` leave `fallback` of its chain out (it loads on demand). Without
-   * it, every locale of the chain loads with the locale.
+   * `false` when loads of `namespace` in `locale` leave `fallback` of its chain out (it loads on
+   * demand). Without it, every locale of the chain loads with the locale.
    */
-  readonly loadsFallback?: ((locale: string, fallback: string) => boolean) | undefined;
+  readonly loadsFallback?:
+    | ((locale: string, fallback: string, namespace: string) => boolean)
+    | undefined;
   /** Receives a reader of the stored catalogs: `locale`'s value at dotted `path`. */
   readonly reader?:
     | ((
@@ -915,7 +917,7 @@ const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDep
         if (done.has(key)) continue;
         if (
           candidate !== locale &&
-          (internals?.loadsFallback?.(locale, candidate) === false ||
+          (internals?.loadsFallback?.(locale, candidate, namespace) === false ||
             (namespace && isObj(getVal(catalogs.get(candidate), namespace))))
         )
           continue;
