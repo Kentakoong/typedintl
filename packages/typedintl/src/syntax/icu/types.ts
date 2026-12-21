@@ -151,6 +151,13 @@ type RequireOther<Keys extends string, Result, Name extends string> = "other" ex
   ? Result
   : readonly [[MissingOtherKey, Name], []];
 
+/**
+ * Entry value of a plain `{name}` use. It adds nothing to the intersection of an argument's uses,
+ * so one that is also formatted keeps the formatted type (`{n, plural, …} {n}` is a `number`), and
+ * one only ever printed plain comes out of {@link MergeEntryValue} as `unknown`: a `string`.
+ */
+type PlainUse = unknown;
+
 type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${infer AfterComma}`
   ? Trim<RawName> extends ""
     ? readonly [never, []]
@@ -185,7 +192,7 @@ type ParseArgBlock<Block extends string> = Block extends `${infer RawName},${inf
           : readonly [[UnsupportedKey, Trim<AfterComma>], []]
   : Trim<Block> extends ""
     ? readonly [never, []]
-    : readonly [[Trim<Block>, string | number], []];
+    : readonly [[Trim<Block>, PlainUse], []];
 
 type ScanQueue<
   Queue extends readonly string[],
@@ -222,12 +229,15 @@ type ScanQueue<
 
 /**
  * Intersects every type an argument is used with (contravariant inference over a union of
- * functions): `{x, number} {x}` gives `number`, `{n, plural…} {n, select…}` gives `never`.
+ * functions): `{x, number} {x}` gives `number`, `{n, plural…} {n, select…}` gives `never`, and an
+ * argument with plain uses only ({@link PlainUse}) gives `string`.
  */
 type MergeEntryValue<Entries, K extends string> = [
   Entries extends readonly [K, infer V] ? (value: V) => void : never,
 ] extends [(value: infer R) => void]
-  ? R
+  ? unknown extends R
+    ? string
+    : R
   : never;
 
 type BuildICUParams<Entries, Tags extends string> = [Entries] extends [never]
@@ -249,7 +259,7 @@ type SimpleArgStop = "{" | "}" | "<" | "'" | "," | WS;
 /**
  * Names of the arguments of a message whose only syntax is `{name}` (no format, select, plural,
  * tag, quote or padding), else `false`. Such messages are about half of those with params; their
- * params (`string | number` each) are read without the full scan, at about a quarter of its cost.
+ * params (a `string` each) are read without the full scan, at about a quarter of its cost.
  */
 type SimpleArgNames<
   S extends string,
@@ -276,15 +286,16 @@ type SimpleArgs<S extends string> = S extends
 
 /**
  * Params of an ICU message: `number` for number/plural/selectordinal, `Date | number` for
- * date/time, select keys (plus any string when `other` exists), `string | number` for plain
- * arguments, and renderers for tags. Unsupported argument types and messages beyond the parser's
+ * date/time, select keys (plus any string when `other` exists), `string` for an argument only ever
+ * printed plain (`{name}`: a number goes through `{n, number}`, so it is formatted for the
+ * locale), and renderers for tags. Unsupported argument types and messages beyond the parser's
  * limits produce a required `[typedintl] …` key so calls fail to type-check.
  */
 export type ParseICUParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }
   : S extends `${string}${"{" | "<"}${string}`
     ? SimpleArgs<S> extends infer Names extends string
-      ? { readonly [K in Names]: string | number }
+      ? { readonly [K in Names]: string }
       : ScanQueue<[StripQuoted<S>]> extends readonly [infer Entries, infer Tags extends string]
         ? BuildICUParams<Entries, Tags>
         : { readonly [key: string]: unknown }

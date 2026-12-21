@@ -200,7 +200,7 @@ describe("formErrors(handle)", () => {
     const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"] });
     const error = formErrors(signup);
     const required = error("name.required");
-    const short = error("name.short", { min: 3 });
+    const short = error("name.short", { min: "3" });
     const en = await i18n.intl.loadNamespace(signup);
     expect(formatError(required, en)).toBe("Name is required");
     expect(formatError(short, en)).toBe("At least 3 letters");

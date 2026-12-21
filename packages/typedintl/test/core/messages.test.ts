@@ -28,7 +28,7 @@ describe("messagesOf", () => {
 
   it("formats like t(), with the same fallbacks and reports", () => {
     expect(m.plain()).toBe("Willkommen");
-    expect(m.nested.deep.title({ x: 1 })).toBe("Tief 1");
+    expect(m.nested.deep.title({ x: "1" })).toBe("Tief 1");
     events.length = 0;
     expect(m.greeting({ name: "Ada" })).toBe("Hello Ada!");
     expect(events).toEqual([{ locale: "de", key: "greeting", fallbackLocale: "en" }]);
@@ -45,7 +45,7 @@ describe("messagesOf", () => {
   it("follows the active locale and scopes", async () => {
     await intl.setLocale("en");
     expect(m.plain()).toBe("Welcome");
-    expect(messagesOf(intl.t.scope("nested")).deep.title({ x: 2 })).toBe("Deep 2");
+    expect(messagesOf(intl.t.scope("nested")).deep.title({ x: "2" })).toBe("Deep 2");
     await intl.setLocale("de");
   });
 

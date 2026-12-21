@@ -47,6 +47,8 @@ describe("typedintl/providers/react types", () => {
     t("greeting", { name: "Ada", extra: 1 });
 
     const tCart = bound.useTranslations("cart");
+    tCart("total", { sum: "1" });
+    // @ts-expect-error a placeholder takes a string, not a number
     tCart("total", { sum: 1 });
     expectTypeOf(tCart("empty")).toEqualTypeOf<LocalizedString>();
 

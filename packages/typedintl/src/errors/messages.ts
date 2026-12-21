@@ -32,12 +32,27 @@ export type ErrorCatalogBase = { readonly [key: string]: unknown };
 
 type Prefix = "[typedintl] errors.";
 
+/**
+ * What a registry param may be for `{TKey}` of `TMessage`: its call type, and for an argument only
+ * printed plain (a `string` to a call of `t`) a number too. A call can format its own number or
+ * write `{n, number}`; a registry param arrives as its declared type, and a syntax without number
+ * formats has only `{n}` to print one with, so `{n}` takes a number param, as in `typedintl check`.
+ */
 type IcuValue<TSyntax extends string, TMessage extends string, TKey extends string> =
   InferSyntaxParams<TSyntax, TMessage> extends infer TParams
     ? TKey extends keyof TParams
-      ? TParams[TKey]
+      ? PrintedValue<TParams[TKey]>
       : never
     : never;
+
+/** `TValue`, with `number` added when it is the `string` of a plain argument (a select has cases). */
+type PrintedValue<TValue> = [string] extends [TValue]
+  ? [TValue] extends [string]
+    ? [CaseNames<TValue>] extends [never]
+      ? TValue | number
+      : TValue
+    : TValue
+  : TValue;
 
 /** Readable explanation of a type mismatch between a placeholder and its param type. */
 type TypeIssue<TCode extends string, TKey extends string, TDef> = TDef extends {

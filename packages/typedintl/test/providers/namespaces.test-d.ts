@@ -78,14 +78,16 @@ describe("forms and errors over a namespace", () => {
   it("formErrors(namespace) encodes the namespace's codes with their params", () => {
     const error = formErrors(checkout);
     error("title");
+    error("total", { amount: "1" });
+    error("payment.card.expired", { days: "2" });
+    // @ts-expect-error -- a placeholder takes a string, not a number
     error("total", { amount: 1 });
-    error("payment.card.expired", { days: 2 });
     // @ts-expect-error -- `total` needs `amount`
     error("total");
     // @ts-expect-error -- not a key of the namespace
     error("nope");
     const sameError = formErrors<typeof checkout>();
-    sameError("total", { amount: 1 });
+    sameError("total", { amount: "1" });
     // @ts-expect-error -- `total` needs `amount`
     sameError("total");
   });
@@ -93,7 +95,7 @@ describe("forms and errors over a namespace", () => {
   it("formErrors(namespace, subtree) encodes the codes below the subtree", () => {
     const error = formErrors(checkout, "payment.card");
     error("label");
-    error("expired", { days: 2 });
+    error("expired", { days: "2" });
     // @ts-expect-error -- `expired` needs `days`
     error("expired");
     // @ts-expect-error -- a key of the namespace, not below `payment.card`

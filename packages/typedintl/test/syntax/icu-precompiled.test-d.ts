@@ -42,7 +42,7 @@ describe("typedintl/syntax/icu/precompiled types", () => {
     expectTypeOf(withPlugin.t).toEqualTypeOf(withParser.t);
     expectTypeOf<precompiled.ParseICUParams<typeof en.items>>().toEqualTypeOf<{
       readonly count: number;
-      readonly user: string | number;
+      readonly user: string;
     }>();
 
     withPlugin.t("items", { count: 1, user: "Ada" });

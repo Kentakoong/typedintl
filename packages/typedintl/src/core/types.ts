@@ -136,7 +136,7 @@ type BuildSimpleParams<Placeholders extends string, Tags extends string> = ([Pla
   never,
 ]
   ? unknown
-  : { readonly [K in Placeholders]: string | number }) &
+  : { readonly [K in Placeholders]: string }) &
   ([Tags] extends [never] ? unknown : TagRenderers<Tags>);
 
 /** Flattens an intersection of object types into one object type. */
@@ -159,7 +159,7 @@ export type ParseSimpleParams<S extends string> = string extends S
 type PlaceholderParams<K extends string> = [K] extends [never]
   ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
     Record<never, never>
-  : { readonly [N in K]: string | number };
+  : { readonly [N in K]: string };
 
 type ParseMarkupParams<S extends string> = [ExtractPlaceholders<S> | ExtractTags<S>] extends [never]
   ? // oxlint-disable-next-line typescript/no-generated-empty-object-type -- Empty parameter map requires keyof = never for HasRequiredParams.
@@ -1263,7 +1263,7 @@ export interface TranslationFn<
    * Never matches: a string key called without the params its message needs ends here, as the
    * last overload that takes one argument (the string-key overload below then takes two), so its
    * error names the params, e.g. `'"home.greeting" & { readonly "typedintl: this message needs
-   * params": { readonly name: string | number; }; }'`. Only failing calls reach it.
+   * params": { readonly name: string; }; }'`. Only failing calls reach it.
    */
   <TPath extends LeafPaths<TCatalog> | (keyof ExtraKeys<TCatalog, TSyntaxId> & string)>(
     // Inline, not an alias: the error then shows the property name, which reads as the message.

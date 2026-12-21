@@ -26,7 +26,7 @@ export async function words(i18n: I18n, locale: Locale): Promise<string> {
   return [
     t.scope(shell)("hello", { name: "Ada" }),
     t.scope(cart)("title"),
-    t.scope(cart, "summary.total")("label", { amount: 12 }),
+    t.scope(cart, "summary.total")("label", { amount: "12" }),
     t.scope(account)("title"),
   ].join(" | ");
 }

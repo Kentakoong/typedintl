@@ -304,7 +304,7 @@ describe("mocks over namespaces (imports of catalog modules)", () => {
     expect(t("title")).toBe("title");
     expect(useTranslations(checkout)).toBe(t);
     const card = useTranslations(checkout, "payment.card");
-    expect(card("expired", { days: 2 })).toBe("expired(days=2)");
+    expect(card("expired", { days: "2" })).toBe("expired(days=2)");
     expect(useTranslations(checkout, "payment.card")).toBe(card);
     expect(useTranslations(checkout, "payment")).not.toBe(card);
     expect(t.scope(checkout, "payment")("card.label")).toBe("card.label");
@@ -320,7 +320,7 @@ describe("mocks over namespaces (imports of catalog modules)", () => {
       messages: { expired: "Expired {days} days ago", "payment.card.label": "Card number" },
     });
     const card = useTranslations(checkout, "payment.card");
-    expect(card("expired", { days: 3 })).toBe("Expired 3 days ago");
+    expect(card("expired", { days: "3" })).toBe("Expired 3 days ago");
     expect(card.has("expired")).toBe(true);
     expect(card("label")).toBe("label");
     expect(card.has("label")).toBe(false);
@@ -332,7 +332,7 @@ describe("mocks over namespaces (imports of catalog modules)", () => {
     const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
     const useTranslations = createUseTranslationsMock({ intl: i18n.forLocale("en") });
     expect(useTranslations(checkout)("title")).toBe("Checkout");
-    expect(useTranslations(checkout, "payment.card")("expired", { days: 1 })).toBe(
+    expect(useTranslations(checkout, "payment.card")("expired", { days: "1" })).toBe(
       "Expired 1 days ago",
     );
   });
@@ -354,8 +354,8 @@ describe("echoNamespaces", () => {
     const i18n = defineI18n({ load: echoNamespaces(), locales: ["en", "th"] });
     const en = await i18n.intl.loadNamespace(checkout);
     expect(en("title")).toBe("title");
-    expect(en("payment.card.expired", { days: 2 })).toBe("payment.card.expired");
-    expect(i18n.intl.t.scope(checkout, "payment.card")("expired", { days: 2 })).toBe(
+    expect(en("payment.card.expired", { days: "2" })).toBe("payment.card.expired");
+    expect(i18n.intl.t.scope(checkout, "payment.card")("expired", { days: "2" })).toBe(
       "payment.card.expired",
     );
     const th = await i18n.intl.loadNamespace(checkout, "th");

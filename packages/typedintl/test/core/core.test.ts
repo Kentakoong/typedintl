@@ -200,13 +200,13 @@ describe("typedintl core", () => {
     const intl = createIntl({ defaultLocale: "en", locales: { en, th } });
     expect(intl.t("greeting", { name: "Ada" })).toBe("Hello Ada!");
     expect(intl.t(($) => $.greeting, { name: "Ada" })).toBe("Hello Ada!");
-    expect(intl.t(($) => $.common.something[123].aaaa, { val: 42 })).toBe("Numeric 42");
-    expect(intl.t("common.something.123.aaaa", { val: 42 })).toBe("Numeric 42");
+    expect(intl.t(($) => $.common.something[123].aaaa, { val: "42" })).toBe("Numeric 42");
+    expect(intl.t("common.something.123.aaaa", { val: "42" })).toBe("Numeric 42");
 
     const tCommon = intl.t.scope("common");
-    expect(tCommon("something.123.aaaa", { val: 7 })).toBe("Numeric 7");
-    expect(tCommon(($) => $.something[123].aaaa, { val: 9 })).toBe("Numeric 9");
-    expect(tCommon.scope("something")("123.aaaa", { val: 1 })).toBe("Numeric 1");
+    expect(tCommon("something.123.aaaa", { val: "7" })).toBe("Numeric 7");
+    expect(tCommon(($) => $.something[123].aaaa, { val: "9" })).toBe("Numeric 9");
+    expect(tCommon.scope("something")("123.aaaa", { val: "1" })).toBe("Numeric 1");
   });
 
   it("supports JSON-serializable msg() descriptors", () => {
@@ -216,8 +216,8 @@ describe("typedintl core", () => {
     const roundTripped = roundTripGreetingDescriptor(JSON.stringify(d1));
     expect(intl.t(roundTripped)).toBe("Hello Grace!");
 
-    const d2 = msg<typeof en>(($) => $.common.something[123].aaaa, { val: 99 });
-    expect(d2).toEqual({ $typedintl: 1, key: "common.something.123.aaaa", params: { val: 99 } });
+    const d2 = msg<typeof en>(($) => $.common.something[123].aaaa, { val: "99" });
+    expect(d2).toEqual({ $typedintl: 1, key: "common.something.123.aaaa", params: { val: "99" } });
     expect(intl.t(d2)).toBe("Numeric 99");
 
     const d3 = msg("plain");

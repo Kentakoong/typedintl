@@ -21,6 +21,8 @@ export const errors = [
   t.scope("home")("titel"),
   t(msg("home.titel")),
   icu("icu.two"),
+  icu("icu.two", { first: "Ada", last: 1 }),
+  t("home.greeting", { name: 1 }),
 ];
 `;
 
@@ -34,22 +36,20 @@ describe("type error messages", () => {
     // number of arguments, so a key called without its params names them, and every other error
     // reads as it does with one string-key overload declared last.
     const errors = tscErrors({ "usage.ts": usage }, "usage.ts");
-    expect(errors).toHaveLength(9);
+    expect(errors).toHaveLength(11);
     expect(errors[0]).toBe(
       `${lastOverload}Argument of type '"home.titel"' is not assignable to parameter of type '"home.greeting" | "home.title" | "icu.count" | "icu.two"'.`,
     );
     expect(errors[1]).toBe(
-      `${lastOverload}Argument of type '"home.greeting"' is not assignable to parameter of type '"home.greeting" & { readonly "typedintl: this message needs params": { readonly name: string | number; }; }'.\nType 'string' is not assignable to type '{ readonly "typedintl: this message needs params": { readonly name: string | number; }; }'.`,
+      `${lastOverload}Argument of type '"home.greeting"' is not assignable to parameter of type '"home.greeting" & { readonly "typedintl: this message needs params": { readonly name: string; }; }'.\nType 'string' is not assignable to type '{ readonly "typedintl: this message needs params": { readonly name: string; }; }'.`,
     );
     expect(errors[2]).toBe(
-      `${lastOverload}Object literal may only specify known properties, but 'nam' does not exist in type 'Exact<{ readonly name: string | number; }, { readonly name: string | number; }>'. Did you mean to write 'name'?`,
+      `${lastOverload}Object literal may only specify known properties, but 'nam' does not exist in type 'Exact<{ readonly name: string; }, { readonly name: string; }>'. Did you mean to write 'name'?`,
     );
     expect(errors[3]).toContain(
       `${lastOverload}Property 'last' is missing in type '{ first: string; }' but required in type`,
     );
-    expect(errors[4]).toBe(
-      `${lastOverload}Type 'boolean' is not assignable to type 'string | number'.`,
-    );
+    expect(errors[4]).toBe(`${lastOverload}Type 'boolean' is not assignable to type 'string'.`);
     expect(errors[5]).toBe(`${lastOverload}Type 'string' is not assignable to type 'number'.`);
     expect(errors[6]).toBe(
       `${lastOverload}Argument of type '"titel"' is not assignable to parameter of type '"greeting" | "title"'.`,
@@ -61,5 +61,8 @@ describe("type error messages", () => {
       `'"icu.two" & { readonly "typedintl: this message needs params": { readonly first: `,
     );
     expect(errors[8]).toContain("readonly last: ");
+    // A number for a plain placeholder: the error names both types.
+    expect(errors[9]).toBe(`${lastOverload}Type 'number' is not assignable to type 'string'.`);
+    expect(errors[10]).toBe(`${lastOverload}Type 'number' is not assignable to type 'string'.`);
   });
 });

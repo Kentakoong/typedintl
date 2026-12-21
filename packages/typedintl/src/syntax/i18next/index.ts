@@ -25,17 +25,24 @@ type RawPlaceholders<S extends string> = S extends `${string}{{${infer K}}}${inf
 /** Param name of a placeholder body: the text before a `,` format, trimmed. */
 type PlaceholderName<K extends string> = Trim<K extends `${infer N},${string}` ? N : K>;
 
-/** Param value of a placeholder body: dates for a `datetime` format, else strings and numbers. */
+/**
+ * Param value of a placeholder body: dates for a `datetime` format, strings and numbers for any
+ * other format, a number for a plain `{{count}}` (i18next's plural number) and a string for every
+ * other plain placeholder.
+ */
 type PlaceholderValue<K extends string> = K extends `${string},${infer F}`
   ? Trim<F> extends `datetime${string}`
     ? Date | number | string
     : string | number
-  : string | number;
+  : Trim<K> extends "count"
+    ? number
+    : string;
 
 /**
- * Params of an i18next message: every `{{name}}` placeholder as `string | number`. A formatted
- * placeholder is named by the text before its comma (`{{price, currency(EUR)}}` needs `price`); a
- * `datetime` one also takes a `Date`.
+ * Params of an i18next message: every plain `{{name}}` placeholder as a `string` (`{{count}}`, the
+ * plural number, as a `number`). A formatted placeholder is named by the text before its comma
+ * (`{{price, currency(EUR)}}` needs `price`) and takes a `string | number`; a `datetime` one also
+ * takes a `Date`. A placeholder used in more than one way takes what any of its uses takes.
  */
 export type ParseI18nextParams<S extends string> = string extends S
   ? { readonly [key: string]: unknown }

@@ -236,7 +236,7 @@ describe("@typedintl/core/providers/react", () => {
   it("re-renders tear-free on live locale switching via useSyncExternalStore and <T />", async () => {
     const { createRoot } = await import("react-dom/client");
     const intl = createIntl({ defaultLocale: "en", locales: { en, fr } });
-    const toastMsg = msg<typeof en>(($) => $.toast.saved, { count: 3 });
+    const toastMsg = msg<typeof en>(($) => $.toast.saved, { count: "3" });
 
     let triggerSwitch: ((loc: "en" | "fr") => Promise<void>) | undefined;
     const setTriggerSwitch = (fn: (loc: "en" | "fr") => Promise<void>): void => {
@@ -1141,7 +1141,7 @@ describe("namespaces in React", () => {
     await i18n.preload("th", { namespaces: [home] });
     function Card(): React.ReactNode {
       const t = i18n.useTranslations(home, "card");
-      return createElement("p", null, t("label", { n: 2 }));
+      return createElement("p", null, t("label", { n: "2" }));
     }
     expect(
       renderToString(createElement(i18n.IntlProvider, { locale: "th" }, createElement(Card))),
@@ -1153,7 +1153,7 @@ describe("namespaces in React", () => {
     await i18n.preload("th", { namespaces: [home] });
     function Card(): React.ReactNode {
       const t = i18n.useTranslations(home);
-      return createElement("p", null, t.scope(home, "card")("label", { n: 2 }));
+      return createElement("p", null, t.scope(home, "card")("label", { n: "2" }));
     }
     expect(
       renderToString(createElement(i18n.IntlProvider, { locale: "th" }, createElement(Card))),

@@ -9,7 +9,7 @@ import {
 describe("simpleSyntax params", () => {
   it("names a spaced placeholder by its trimmed name", () => {
     expectTypeOf<ParseSimpleParams<"Hi { name }!">>().toEqualTypeOf<{
-      readonly name: string | number;
+      readonly name: string;
     }>();
   });
 
@@ -26,7 +26,7 @@ describe("simpleSyntax params", () => {
       readonly br: (children: string) => unknown;
     }>();
     expectTypeOf<ParseSimpleParams<"<b>{n}</b>">>().toEqualTypeOf<{
-      readonly n: string | number;
+      readonly n: string;
       readonly b: (children: string) => unknown;
     }>();
     expectTypeOf<TagChildren>().toEqualTypeOf<string | readonly unknown[]>();

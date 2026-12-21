@@ -19,7 +19,7 @@ describe("messagesOf", () => {
   it("types each message like t()", () => {
     expectTypeOf(m.plain()).toEqualTypeOf<LocalizedString>();
     expectTypeOf(m.greeting({ name: "Ada" })).toEqualTypeOf<LocalizedString>();
-    expectTypeOf(m.nested.deep.title({ x: 1 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(m.nested.deep.title({ x: "1" })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(m[123]()).toEqualTypeOf<LocalizedString>();
     expectTypeOf(m.rich({ b: (children) => `*${children}*` })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(m.rich({ b: () => 1 })).toEqualTypeOf<readonly (string | number)[]>();
@@ -54,7 +54,7 @@ describe("messagesOf", () => {
 
   it("follows scopes and syntaxes", () => {
     const scoped = messagesOf(t.scope("nested"));
-    expectTypeOf(scoped.deep.title({ x: 1 })).toEqualTypeOf<LocalizedString>();
+    expectTypeOf(scoped.deep.title({ x: "1" })).toEqualTypeOf<LocalizedString>();
     const icuEn = { count: "{n, plural, one {# item} other {# items}}" } as const;
     const icu = createIntl({ defaultLocale: "en", locales: { en: icuEn }, syntax: icuSyntax });
     const mi = messagesOf(icu.t);

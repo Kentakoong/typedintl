@@ -22,12 +22,22 @@ const en = {
 describe("typedintl/syntax/i18next types", () => {
   it("parses {{var}} placeholders via ParseI18nextParams and SyntaxParamMap", () => {
     expectTypeOf<ParseI18nextParams<"Hello {{name}}!">>().toEqualTypeOf<{
-      readonly name: string | number;
+      readonly name: string;
     }>();
 
-    expectTypeOf<ParseI18nextParams<"Hi {{ name }} & {{count}}">>().toEqualTypeOf<{
-      readonly name: string | number;
-      readonly count: string | number;
+    // `count` is i18next's plural number.
+    expectTypeOf<ParseI18nextParams<"Hi {{ name }} & {{count}} & {{ count }}">>().toEqualTypeOf<{
+      readonly name: string;
+      readonly count: number;
+    }>();
+
+    // A formatted placeholder takes what its format takes; used plain too, either.
+    expectTypeOf<
+      ParseI18nextParams<"{{price, currency(EUR)}} {{at, datetime}} {{n}} {{n, number}}">
+    >().toEqualTypeOf<{
+      readonly price: string | number;
+      readonly at: Date | number | string;
+      readonly n: string | number;
     }>();
 
     /* oxlint-disable typescript/no-generated-empty-object-type -- Verifies empty param map has keyof = never */
@@ -41,7 +51,7 @@ describe("typedintl/syntax/i18next types", () => {
     }>();
 
     expectTypeOf<InferSyntaxParams<"i18next", "Hello {{who}}!">>().toEqualTypeOf<{
-      readonly who: string | number;
+      readonly who: string;
     }>();
   });
 
@@ -56,7 +66,10 @@ describe("typedintl/syntax/i18next types", () => {
     expectTypeOf(intl.t("singleBrace")).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("emptyBrace")).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("greeting", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
-    expectTypeOf(intl.t("greeting", { name: 42 })).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error a plain placeholder takes a string, not a number
+    intl.t("greeting", { name: 42 });
+    // @ts-expect-error `count` takes a number, not a string
+    intl.t("spaced", { name: "Ada", count: "3" });
     expectTypeOf(intl.t("spaced", { name: "Ada", count: 3 })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(
       intl.t(($) => $.nested.item_one, { count: 1, user: "Ada" }),
@@ -64,7 +77,7 @@ describe("typedintl/syntax/i18next types", () => {
     expectTypeOf(
       intl.t.scope("nested")("item_other", { count: 2, user: "Ada" }),
     ).toEqualTypeOf<LocalizedString>();
-    const steps = intl.t.list("steps", { n: 1 });
+    const steps = intl.t.list("steps", { n: "1" });
     expectTypeOf(steps).toEqualTypeOf<readonly LocalizedString[]>();
     expectTypeOf(intl.t.match("status", "open", { who: "Ada" })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t.match("status", "closed")).toEqualTypeOf<LocalizedString>();

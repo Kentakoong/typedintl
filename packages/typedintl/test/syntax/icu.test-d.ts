@@ -32,7 +32,7 @@ describe("typedintl/syntax/icu types", () => {
     }>();
 
     expectTypeOf<ParseICUParams<"Hi {name}">>().toEqualTypeOf<{
-      readonly name: string | number;
+      readonly name: string;
     }>();
 
     expectTypeOf<
@@ -55,12 +55,12 @@ describe("typedintl/syntax/icu types", () => {
     }>();
 
     expectTypeOf<ParseICUParams<"It's '{notAParam}' and '<notATag>' for {name}">>().toEqualTypeOf<{
-      readonly name: string | number;
+      readonly name: string;
     }>();
 
     // `'>` starts quoted text too, as in formatjs: `{x}` is literal.
     expectTypeOf<ParseICUParams<"a '>{x}' c {y}">>().toEqualTypeOf<{
-      readonly y: string | number;
+      readonly y: string;
     }>();
 
     expectTypeOf<
@@ -75,7 +75,7 @@ describe("typedintl/syntax/icu types", () => {
   });
 
   it("types messages with only plain arguments as the full scan does", () => {
-    type Plain = { readonly first: string | number; readonly last: string | number };
+    type Plain = { readonly first: string; readonly last: string };
     // Plain `{name}` arguments only: read without the full scan.
     expectTypeOf<ParseICUParams<"Hi {first} {last}">>().toEqualTypeOf<Plain>();
     expectTypeOf<ParseICUParams<"{first}{last}, then {first} again">>().toEqualTypeOf<Plain>();
@@ -84,20 +84,88 @@ describe("typedintl/syntax/icu types", () => {
     expectTypeOf<ParseICUParams<"Hi { first } {last}">>().toEqualTypeOf<Plain>();
     expectTypeOf<ParseICUParams<"It's {first} '{x}' {last}">>().toEqualTypeOf<Plain>();
     expectTypeOf<ParseICUParams<"Hi <b>{first}</b> {last}">>().toEqualTypeOf<{
-      readonly first: string | number;
-      readonly last: string | number;
+      readonly first: string;
+      readonly last: string;
       readonly b: (children: string) => unknown;
     }>();
     expectTypeOf<ParseICUParams<"{first} {last} {n, number}">>().toEqualTypeOf<{
-      readonly first: string | number;
-      readonly last: string | number;
+      readonly first: string;
+      readonly last: string;
       readonly n: number;
     }>();
     expectTypeOf<ParseICUParams<"{n, plural, one {{first}} other {{last}}}">>().toEqualTypeOf<{
       readonly n: number;
-      readonly first: string | number;
-      readonly last: string | number;
+      readonly first: string;
+      readonly last: string;
     }>();
+  });
+
+  it("types an argument printed plain and formatted by its format", () => {
+    // A plain use adds nothing to a typed one: `#` and `{count}` print the same plural number.
+    expectTypeOf<
+      ParseICUParams<"{count, plural, one {{count} item} other {{count} items}}">
+    >().toEqualTypeOf<{ readonly count: number }>();
+    expectTypeOf<ParseICUParams<"{n} is {n, number}">>().toEqualTypeOf<{ readonly n: number }>();
+    expectTypeOf<ParseICUParams<"{d} is {d, date, short}">>().toEqualTypeOf<{
+      readonly d: Date | number;
+    }>();
+    expectTypeOf<ParseICUParams<"{role} is {role, select, admin {A} other {B}}">>().toEqualTypeOf<{
+      readonly role: "admin" | "other" | (string & Record<never, never>);
+    }>();
+    // Two typed uses still intersect.
+    expectTypeOf<
+      ParseICUParams<"{n, plural, other {#}} {n, select, a {A} other {B}}">
+    >().toEqualTypeOf<{ readonly n: never }>();
+  });
+
+  it("types each kind of ICU argument, and refuses a value of another type", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: {
+        en: {
+          plain: "Completed {title}",
+          num: "{n, number}",
+          plural: "{n, plural, one {# item} other {# items}}",
+          ordinal: "{n, selectordinal, one {#st} other {#th}}",
+          date: "{d, date}",
+          time: "{d, time}",
+          select: "{kind, select, a {A} b {B} other {C}}",
+          both: "{n, plural, one {{n} item} other {{n} items}}",
+        },
+      } as const,
+      syntax: icuSyntax,
+    });
+    const { t } = intl;
+    t("plain", { title: "Chapter 1" });
+    // @ts-expect-error plain: a string, not a number
+    t("plain", { title: 1 });
+    t("num", { n: 1 });
+    // @ts-expect-error number: a number, not a string
+    t("num", { n: "1" });
+    t("plural", { n: 1 });
+    // @ts-expect-error plural: a number, not a string
+    t("plural", { n: "1" });
+    t("ordinal", { n: 1 });
+    // @ts-expect-error selectordinal: a number, not a string
+    t("ordinal", { n: "1" });
+    t("date", { d: new Date() });
+    t("date", { d: 0 });
+    // @ts-expect-error date: a Date or a number, not a string
+    t("date", { d: "2026-01-01" });
+    t("time", { d: new Date() });
+    // @ts-expect-error time: a Date or a number, not a string
+    t("time", { d: "12:00" });
+    t("select", { kind: "a" });
+    t("select", { kind: "anything" });
+    // @ts-expect-error select: a string, not a number
+    t("select", { kind: 1 });
+    t("both", { n: 2 });
+    // @ts-expect-error an argument both plain and plural: a number, not a string
+    t("both", { n: "2" });
+
+    // @ts-expect-error a selector call checks the same types
+    t(($) => $.plain, { title: 1 });
+    t(($) => $.plain, { title: "Chapter 1" });
   });
 
   it("enforces strict ICU parameter contracts in createIntl", () => {
@@ -111,7 +179,18 @@ describe("typedintl/syntax/icu types", () => {
     expectTypeOf(intl.t("math")).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("escaped", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(intl.t("simple", { name: "Ada" })).toEqualTypeOf<LocalizedString>();
-    expectTypeOf(intl.t("simple", { name: 42 })).toEqualTypeOf<LocalizedString>();
+    // @ts-expect-error a plain argument takes a string: a number goes through {n, number}
+    intl.t("simple", { name: 42 });
+    // @ts-expect-error a plain argument beside a formatted one takes a string too
+    intl.t("items", { count: 3, user: 7 });
+    // @ts-expect-error so does one inside a tag
+    intl.t("rich", { label: 1, link: (c) => `[${c}]`, br: () => "\n" });
+    // @ts-expect-error and one in a select branch
+    intl.t("gender", { who: "female", friend: 2 });
+    // @ts-expect-error a plain argument takes no Date
+    intl.t("simple", { name: new Date() });
+    // @ts-expect-error nor a boolean
+    intl.t("simple", { name: true });
     expectTypeOf(intl.t("num", { price: 19.99 })).toEqualTypeOf<LocalizedString>();
     expectTypeOf(
       intl.t("when", { ts: new Date(), ts2: Date.now() }),
@@ -138,7 +217,7 @@ describe("typedintl/syntax/icu types", () => {
       readonly (string | { tag: string; c: string } | { tag: string })[]
     >();
 
-    intl.t("mathAndTag", { val: 10, b: (c) => `*${c}*` });
+    intl.t("mathAndTag", { val: "10", b: (c) => `*${c}*` });
 
     // @ts-expect-error plural requires number, not string
     intl.t("items", { count: "3", user: "Ada" });

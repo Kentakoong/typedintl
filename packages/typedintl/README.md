@@ -65,6 +65,42 @@ i18n.intl.t("inbox", { count: 2 }); // "2 messages"
 
 The CLI's build plugins precompile ICU, so the parser stays out of the browser bundle. See [Message syntax](https://github.com/Kentakoong/typedintl/wiki/Message-Syntax).
 
+### What each param takes
+
+A call's params are typed from the message, so a value of the wrong type fails the type check:
+
+| In the message                                           | The param is                                   |
+| -------------------------------------------------------- | ---------------------------------------------- |
+| `{name}`                                                 | a `string`                                     |
+| `{n, number}`, `{n, plural, …}`, `{n, selectordinal, …}` | a `number`                                     |
+| `{d, date}`, `{d, time}`                                 | a `Date` or a `number` (epoch milliseconds)    |
+| `{kind, select, …}`                                      | one of its cases; any `string` with an `other` |
+| `<tag>…</tag>`, `<tag/>`                                 | a function that renders the tag                |
+
+A plain `{name}` takes a string only, so `t("chapterCompleted", { title: 1 })` is an error for `"Completed {title}"`. Write a number as `{n, number}` or a plural, which format it for the reader's language (`1,234.5` in English, `1.234,5` in German). For a number that must print as it is (a year, an order number), pass `String(n)`. The simple syntax has no number format: pass a number already formatted (`createIntlFormatters` from `@typedintl/core/intl`) or `String(n)`.
+
+```ts
+import { createIntl } from "@typedintl/core";
+import { icuSyntax } from "@typedintl/core/syntax/icu";
+
+const en = {
+  chapterCompleted: "Completed {title}",
+  points: "You have {points, number} points",
+  order: "Order {id}",
+} as const;
+const { t } = createIntl({ defaultLocale: "en", locales: { en }, syntax: icuSyntax });
+
+t("chapterCompleted", { title: "Chapter 1" });
+// @ts-expect-error -- a plain {title} takes a string
+t("chapterCompleted", { title: 1 });
+t("points", { points: 12500 }); // "You have 12,500 points"
+t("order", { id: String(20481) }); // "Order 20481"
+```
+
+An argument a message both formats and prints plain keeps the formatted type: `count` is a `number` in `{count, plural, one {{count} item} other {{count} items}}`. In i18next style a plain `{{name}}` takes a string and `{{count}}`, the plural number, a number. Messages of an error registry are checked against each param's declared type instead, and there `{n}` still prints a number param.
+
+These are the types only. At run time a number passed to `{name}` still prints (ICU formats it as `{name, number}` does, the other syntaxes print it as it is), as [the run-time check](#missing-messages-and-bad-params) describes.
+
 Text outside any instance, such as an error page, a Worker or an email, can still use plurals and quoting: `formatMessage` formats one catalog message in one locale, with values typed from the message. Pass `{ escape: true }` when the result becomes HTML. Tag renderers must return strings. It never throws: a message it cannot format comes back as it is.
 
 ```ts
