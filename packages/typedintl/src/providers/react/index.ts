@@ -759,14 +759,14 @@ export function useReadyErrorClient(binding: object, client: unknown): unknown {
     () => ready?.ready ?? true,
     () => ready?.ready ?? true,
   );
-  if (ready !== undefined && !ready.ready) {
-    let attempt = attempts.get(binding);
-    if (attempt === undefined) {
-      attempt = ready.preload();
-      attempts.set(binding, attempt);
-    }
-    use(attempt);
+  let attempt = attempts.get(binding);
+  if (attempt === undefined && ready !== undefined && !ready.ready) {
+    attempt = ready.preload();
+    attempts.set(binding, attempt);
   }
+  // Called on every render once a load started, ready or not: a component that suspended in
+  // `use()` must call it again when it finishes. A settled promise never suspends again.
+  if (attempt !== undefined) use(attempt);
   return client;
 }
 

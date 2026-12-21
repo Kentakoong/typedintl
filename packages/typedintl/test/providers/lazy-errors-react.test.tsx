@@ -4,7 +4,7 @@ import { Writable } from "node:stream";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { Suspense, createElement } from "react";
 import { renderToPipeableStream, renderToString } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { bindErrors, createProblems } from "../../src/errors/index.js";
 import * as ClientNext from "../../src/providers/next/client.js";
 import * as ServerNext from "../../src/providers/next/server.js";
@@ -89,6 +89,37 @@ describe("a registry loader and React", () => {
     });
     expect(await screen.findByText(MESSAGE)).toBeTruthy();
     expect(loader.state.calls).toBe(1);
+  });
+
+  it("logs no React error through the load and a re-render", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const loader = gate();
+    const react = createReactI18n(setup(loader.load));
+    function Message({ tag }: { readonly tag: string }) {
+      const errors = react.useErrorClient();
+      return <p>{`${tag}: ${errors.present(errors.from(body)).message}`}</p>;
+    }
+    const tree = (tag: string) => (
+      <react.IntlProvider>
+        <Suspense fallback={<p>loading</p>}>
+          <Message tag={tag} />
+        </Suspense>
+      </react.IntlProvider>
+    );
+    let view!: ReturnType<typeof render>;
+    await act(async () => {
+      view = render(tree("a"));
+    });
+    await act(async () => {
+      loader.release();
+    });
+    expect(await screen.findByText(`a: ${MESSAGE}`)).toBeTruthy();
+    await act(async () => {
+      view.rerender(tree("b"));
+    });
+    expect(await screen.findByText(`b: ${MESSAGE}`)).toBeTruthy();
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
   });
 
   it("a registry that cannot load renders the generic copy, once, without looping", async () => {

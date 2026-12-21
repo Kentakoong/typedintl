@@ -686,6 +686,8 @@ function registrySource(
     );
     if (loaded === undefined) throw new TypeError("The loaded module has no error registry.");
     for (const listener of listeners) guarded(listener)();
+    // Later subscriptions are refused (the registry is loaded): nothing more to call.
+    listeners.clear();
   };
   let loaded = isLoader(registry) ? undefined : registry;
   const listeners = new Set<() => void>();
