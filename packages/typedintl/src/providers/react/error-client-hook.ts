@@ -30,6 +30,9 @@ const attempts = new WeakMap<object, Promise<void>>();
 /** Same well-known symbol as `errors/client.ts`: a loader's client gives a sibling that has no registry yet. */
 const HOLD = Symbol.for("typedintl.hold");
 
+/** Same well-known symbol as `errors/client.ts`: on a held client, makes it follow the real one. */
+const RELEASE = Symbol.for("typedintl.release");
+
 const NEVER = (): (() => void) => () => undefined;
 
 /** React 19 `use(promise)`; React 18 has none, and a promise could not suspend there. */
@@ -41,6 +44,23 @@ export function waitFor(promise: object, onReact18: string): unknown {
 
 const NO_REACT_19 =
   "[typedintl] useErrorClient({ suspense: true }) needs React 19 (on React 18, await errors.preload())";
+
+/** A loader's client without `suspense`: the function giving its held sibling. */
+function holdOf(ready: ReadyClient | undefined, suspense: boolean): (() => unknown) | undefined {
+  const hold: unknown = ready !== undefined && !suspense ? Reflect.get(ready, HOLD) : undefined;
+  return isFn(hold) ? () => Reflect.apply(hold, ready, []) : undefined;
+}
+
+/**
+ * Effects run after hydration: from then on a client kept from a hydrating render (in an event
+ * handler) gives the real results.
+ */
+function useReleaseOnMount(held: unknown): void {
+  useEffect(() => {
+    const release: unknown = isObj(held) ? Reflect.get(held, RELEASE) : undefined;
+    if (isFn(release)) release();
+  }, [held]);
+}
 
 /**
  * Makes a component render again when the client's registry arrives (a registry given as a
@@ -57,11 +77,11 @@ export function useReadyErrorClient(binding: object, client: unknown, suspense =
   const ready = isReadyClient(client) ? client : undefined;
   // Without `suspense`, the server and a hydrating browser read a loader's client as not ready (the
   // generic copy), loaded or not, so both render the same; the next render has the real messages.
-  const hold: unknown = ready !== undefined && !suspense ? Reflect.get(ready, HOLD) : undefined;
+  const hold = holdOf(ready, suspense);
   const isReady = useSyncExternalStore(
     ready?.subscribe ?? NEVER,
     () => ready?.ready ?? true,
-    () => (isFn(hold) ? false : (ready?.ready ?? true)),
+    () => (hold === undefined ? (ready?.ready ?? true) : false),
   );
   // The promise this component waited for: React needs a component that called `use()` to call
   // it in every later render, so it does (a settled promise never suspends again).
@@ -81,7 +101,9 @@ export function useReadyErrorClient(binding: object, client: unknown, suspense =
       if (!isReady) attempts.delete(binding);
     };
   }, [binding, wait, isReady, waited]);
-  return isFn(hold) && !isReady ? Reflect.apply(hold, ready, []) : client;
+  const held = hold?.();
+  useReleaseOnMount(held);
+  return held !== undefined && !isReady ? held : client;
 }
 
 /** The error of a hook that waits for a promise or an unloaded namespace on React 18. */
@@ -99,8 +121,8 @@ export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
  * component that suspended with `use()` and finished without it does not fire here: the tests in
  * `react-use.test.tsx` render each way a namespace loads and fail on any React warning.
  */
-export function useNamespaceWait(loading: unknown, who: string): void {
-  if (isThenable(loading)) waitFor(loading, needsReact19(who));
+export function useNamespaceWait(loading: unknown, who: string, onReact18?: string): void {
+  if (isThenable(loading)) waitFor(loading, onReact18 ?? needsReact19(who));
 }
 
 /**
@@ -160,7 +182,10 @@ export function useErrorNamespacesOf(
   );
   useNamespaceWait(
     suspense || hydrating ? loading.find((value) => isThenable(value)) : undefined,
-    "useErrorClient({ suspense: true })",
+    suspense ? "useErrorClient({ suspense: true })" : "useErrorClient()",
+    suspense
+      ? undefined
+      : "[typedintl] useErrorClient() needs React 19 to wait for an unloaded error namespace while server rendering or hydrating (on React 18, preload the namespace first, for example with `await intl.loadNamespace(namespace)`)",
   );
   for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
 }

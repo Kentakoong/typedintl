@@ -829,7 +829,14 @@ function buildClient(
   if (source.fixed === undefined && !isHeld) {
     let held: unknown;
     Object.defineProperty(client, HOLD, {
-      value: () => (held ??= buildClient(holdSource(source), options, true)),
+      value: () => {
+        if (held === undefined) {
+          const { held: heldSource, release } = holdSource(source);
+          held = buildClient(heldSource, options, true);
+          Object.defineProperty(held, RELEASE, { value: release });
+        }
+        return held;
+      },
     });
   }
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The erased implementation has the runtime shape of ErrorClient.
@@ -843,28 +850,41 @@ function buildClient(
  * render matches the server's whatever either has loaded by then.
  */
 const HOLD = Symbol.for("typedintl.hold");
+/** On a held client: a function that makes it follow the real one (hydration is over). */
+const RELEASE = Symbol.for("typedintl.release");
 
 /**
- * The source of a held client: the registry reads as missing until a `parse()` or
- * `throwIfProblem()` has waited for the load (so what they decode is not held back).
+ * The source of a held client, and the function that releases it. Once released (the hook calls
+ * it when hydration is over, or a `parse()` or `throwIfProblem()` has waited for the load) the
+ * held client reads the real registry, so a client a component kept from a hydrating render gives
+ * real results afterwards.
  */
-function holdSource(source: RegistrySource): RegistrySource {
+function holdSource(source: RegistrySource): {
+  readonly held: RegistrySource;
+  readonly release: () => void;
+} {
   let released = false;
+  const release = (): void => {
+    released = true;
+  };
   return {
-    fixed: undefined,
-    // Reading still starts the load, as the real client's does.
-    get: () => {
-      const registry = source.get();
-      return released ? registry : EMPTY_REGISTRY;
+    release,
+    held: {
+      fixed: undefined,
+      // Reading still starts the load, as the real client's does.
+      get: () => {
+        const registry = source.get();
+        return released ? registry : EMPTY_REGISTRY;
+      },
+      peek: () => (released ? source.peek() : EMPTY_REGISTRY),
+      ready: () => released && source.ready(),
+      load: () =>
+        source.load().then(() => {
+          release();
+          return undefined;
+        }),
+      subscribe: source.subscribe,
     },
-    peek: () => (released ? source.peek() : EMPTY_REGISTRY),
-    ready: () => released && source.ready(),
-    load: () =>
-      source.load().then(() => {
-        released = true;
-        return undefined;
-      }),
-    subscribe: source.subscribe,
   };
 }
 

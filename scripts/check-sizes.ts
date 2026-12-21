@@ -395,7 +395,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 9124 B.
     // +~120 B: `useErrorClient` re-renders when a registry given as a loader arrives, and `{ suspense: true }` waits for it (React 19, an attempt per binding). Measured 9244 B.
     // Raised: the error namespaces' loading moved into the error-client hook module and `useErrorClient` reads a loader's client as not ready on the server and while hydrating. Measured 9304 B + 1%.
-    maxGzipBytes: 9319,
+    // Raised again: a held client follows the real one once hydration is over, and the hook names itself in its React 18 error. Measured 9457 B + 1%.
+    maxGzipBytes: 9472,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -486,7 +487,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~570 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 11557 B + 1%.
     // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 11761 B.
     // Raised: Next.js's `useErrorClient` loads the error namespaces' messages (as React's does) and reads a loader's client as not ready on the server and while hydrating. Measured 12124 B + 1%.
-    maxGzipBytes: 12140,
+    // Raised again: as `typedintl/providers/react (defineI18n)`. Measured 12257 B + 1%.
+    maxGzipBytes: 12272,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -615,7 +617,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~70 B: `subscribe` on the client (readiness listeners). Measured 19617 B.
     // +~600 B: `errorFacts` and `isKnownCode`, `defineErrors` building each field of the registry on first read, the first-use check of an error client or problem factory. Measured 20218 B.
     // Raised: a loader's client has a held sibling for the server and hydration. Measured 20457 B + 1%.
-    maxGzipBytes: 20472,
+    // Raised again: the held client's release. Measured 20517 B + 1%.
+    maxGzipBytes: 20532,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -655,7 +658,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~10 B: the first-use registry check (a development-only call that production leaves empty). Measured 8365 B.
     // +~100 B: the client keeps the registry's `codes` and `enums` instead of reading them through the registry for every problem (a client from a loader follows its registry), which brings `from()` back to its speed before the lazy registry. Measured 8470 B + 1%.
     // Raised: a loader's client has a held sibling that reads as if the registry had not arrived (server renders and hydration). Measured 8585 B + 1%.
-    maxGzipBytes: 8600,
+    // Raised again: the held client's release. Measured 8638 B + 1%.
+    maxGzipBytes: 8653,
   },
   {
     name: "typedintl/errors (contract)",
@@ -817,7 +821,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 11708 B.
     // +~130 B: `useErrorClient({ suspense })` (a registry given as a loader is waited for only when asked) and a registry found by its brand. Measured 11838 B.
     // Raised: see `typedintl/providers/react (defineI18n)`. Measured 11896 B + 1%.
-    maxGzipBytes: 11911,
+    // Raised again: see `typedintl/providers/react (defineI18n)`. Measured 12044 B + 1%.
+    maxGzipBytes: 12059,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -849,7 +854,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~740 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 12311 B + 1%.
     // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 12479 B.
     // Raised: see `typedintl/providers/react (defineI18n)`. Measured 12657 B + 1%.
-    maxGzipBytes: 12672,
+    // Raised again: see `typedintl/providers/react (defineI18n)`. Measured 12809 B + 1%.
+    maxGzipBytes: 12824,
   },
   {
     name: "app: errors client + bindErrors",
@@ -868,7 +874,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~10 B: the first-use registry check (see the client budget). Measured 8411 B.
     // +~100 B: the client keeps the registry's `codes` and `enums` (see the client budget). Measured 8513 B + 1%.
     // Raised: see `typedintl/errors (client)`. Measured 8631 B + 1%.
-    maxGzipBytes: 8646,
+    // Raised again: see `typedintl/errors (client)`. Measured 8686 B + 1%.
+    maxGzipBytes: 8701,
   },
 ];
 

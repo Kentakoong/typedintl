@@ -3,7 +3,7 @@ import { Writable } from "node:stream";
 // @vitest-environment jsdom
 /* oxlint-disable unicorn/consistent-function-scoping, import/max-dependencies, typescript/require-await, typescript/strict-void-return, typescript/no-confusing-void-expression, react/react-in-jsx-scope -- automatic JSX runtime ("jsx": "react-jsx") */
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { Suspense, createElement } from "react";
+import { Suspense, createElement, useEffect } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToPipeableStream, renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -268,6 +268,39 @@ describe("a registry loader and React", () => {
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
     expect(container.textContent).toContain(MESSAGE);
+    container.remove();
+  });
+
+  it("a client kept from a hydrating render gives the real results once hydration is over", async () => {
+    const loader = gate();
+    const react = createReactI18n(setup(loader.load));
+    let handler: ((problem: unknown) => string) | undefined;
+    function Message() {
+      const errors = react.useErrorClient();
+      useEffect(() => {
+        handler = (problem) => errors.present(errors.from(problem)).message;
+      }, [errors]);
+      return <p>{errors.present(errors.from(body)).message}</p>;
+    }
+    const app = (
+      <react.IntlProvider>
+        <Message />
+      </react.IntlProvider>
+    );
+    const container = document.createElement("div");
+    container.innerHTML = renderToString(app);
+    document.body.append(container);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await act(async () => {
+      hydrateRoot(container, app);
+    });
+    expect(logged).not.toHaveBeenCalled();
+    logged.mockRestore();
+    await act(async () => {
+      loader.release();
+      await react.errors.preload();
+    });
+    expect(handler?.(body)).toBe(MESSAGE);
     container.remove();
   });
 

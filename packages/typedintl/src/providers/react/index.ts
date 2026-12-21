@@ -671,7 +671,9 @@ export type ReactErrorsPart<TRegistry> = [TRegistry] extends [never]
          * The error client of the nearest `IntlProvider`'s instance. Re-renders on locale change
          * and returns a new client then, so memoized `present()` / `message()` results recompute.
          *
-         * Never suspends by default. For a registry given as a loader it starts no load at mount:
+         * Never suspends on a client render by default (on the server and during hydration it waits
+         * for an unloaded error namespace, as `useTranslations` does; React 18 needs the namespace
+         * preloaded). For a registry given as a loader it starts no load at mount:
          * the client's first use (`parse`, `present`, ...) or `preload()` does, and the component
          * renders again when the registry arrives. The messages of an error namespace value
          * (`bindErrors(registry, { namespace })`) load at mount and the component renders again
