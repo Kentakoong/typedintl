@@ -164,6 +164,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { createNamespaceSet, defineNamespace, hydrateNamespaces, namespacePreloadLinks, namespaces } from "@typedintl/core/namespace";`,
         `import { namespaceChunks, namespacePreloadLinks as stubLinks } from "@typedintl/core/namespace/chunks";`,
         `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
+        `import { codeFromLegacyNumber, defineErrors as lightDefineErrors, errorFacts, isKnownCode } from "@typedintl/core/errors/registry";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
         `if (createTranslationMock({ namespace: "auth" })("title") !== "title" || createTranslationMock({ messages: { hi: "Hi { name }" } })("hi", { name: "Ada" }) !== "Hi Ada" || resolveTranslationMockPath("a.b", "a") !== "b") throw new Error("testing mock");`,
         `const intl = createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } });`,
@@ -194,6 +195,12 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `const body = problems.toBody(problems.problem("cart.limit", { max: 3 }), { locale: "de" }).body;`,
         `if (i18n.errors.message(i18n.errors.from(body)) !== "Max 3" || body.detail !== "Max 3") throw new Error("errors binding failed");`,
         `if (typeof glob !== "function" || typeof createErrorClient !== "function") throw new Error("exports missing");`,
+        // The light subpath is the same `defineErrors`: a registry from it works in the client and the facts API.
+        `if (lightDefineErrors !== defineErrors) throw new Error("light defineErrors differs");`,
+        `const lightReg = lightDefineErrors({ name: "light", version: "1.0.0", domains: ["cart"], codes: { "cart.limit": { status: 409, retryable: true } }, extensions: { "x-code-list": { legacyNumericCodes: { "cart.limit": [3000] } } } });`,
+        `const lightFacts = errorFacts(lightReg, "cart.limit");`,
+        `if (lightFacts?.status !== 409 || lightFacts.retryable !== true || errorFacts(lightReg, "cart.none") !== undefined || !isKnownCode(lightReg, "network.offline") || codeFromLegacyNumber(lightReg, 3000) !== "cart.limit") throw new Error("light errors failed");`,
+        `if (createProblems(lightReg).toBody(createProblems(lightReg).problem("cart.limit")).status !== 409) throw new Error("light registry in problems failed");`,
         // The subpath shares the barrel's registry: a catalog it marks is stored without a scan.
         `const marked = trustedCatalog({ hi: "Hallo" });`,
         `const trustIntl = createIntl({ defaultLocale: "en", locales: { en: {}, de: undefined }, load: () => marked });`,
@@ -318,6 +325,13 @@ export { createReactI18n } from "@typedintl/core/providers/react";`,
     label: "client:errors-barrel",
     code: `export * from "@typedintl/core/errors";`,
     forbid: CLIENT_FORBIDDEN,
+  },
+  {
+    // What a registry module loads at startup: never the error client, problem factory or validator.
+    label: "client:errors-registry",
+    code: `export * from "@typedintl/core/errors/registry";`,
+    forbid: CLIENT_FORBIDDEN,
+    forbidInputs: ["dist/errors/index.js"],
   },
   {
     // Server middleware: it may use `cookie` and `AsyncLocalStorage`, never the ICU parser.

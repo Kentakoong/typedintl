@@ -1,4 +1,4 @@
-import { defineErrors } from "../contract.js";
+import { defineErrors } from "../define.js";
 
 /**
  * Preset for request validation: `validation.{failed,required,min,max,greater_than,less_than,

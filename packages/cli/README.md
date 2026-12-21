@@ -254,7 +254,7 @@ A registry from `contract pull` or `import-registry` is the server's, so it decl
 
 ```ts nocheck
 // src/errors/client-errors.ts
-import { defineErrors, p } from "@typedintl/core/errors";
+import { defineErrors, p } from "@typedintl/core/errors/registry";
 import { apiErrors } from "./api-errors"; // contract pull --gen ts:src/errors/api-errors.ts
 
 export const clientErrors = defineErrors({

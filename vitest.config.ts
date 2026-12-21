@@ -24,6 +24,7 @@ const packageEntries: Record<string, string> = {
   "/namespace/chunks": "namespace/chunks/index.ts",
   "/namespace": "namespace/index.ts",
   "/internal": "internal/index.ts",
+  "/errors/registry": "errors/registry-entry.ts",
   "/errors": "errors/index.ts",
   "/forms": "forms/index.ts",
   "/testing": "testing/index.ts",

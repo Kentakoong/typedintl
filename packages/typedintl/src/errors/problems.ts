@@ -26,6 +26,7 @@ import type {
   ParamsInputOf,
   ServerCodeOf,
 } from "./registry/types.js";
+import { checkDefined } from "./registry/validate.js";
 import { setWireForm } from "./trust.js";
 import type { FieldPath } from "./types.js";
 import { mapIssueToCode } from "./zod-codes.js";
@@ -617,6 +618,7 @@ export function createProblems<TRegistry extends ErrorRegistry>(
   registry: TRegistry,
   options: CreateProblemsOptions<TRegistry> = {},
 ): Problems<TRegistry> {
+  checkDefined(registry);
   const env: Env = {
     registry,
     enums: enumSets(registry),

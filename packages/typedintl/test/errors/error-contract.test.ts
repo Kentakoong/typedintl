@@ -77,14 +77,18 @@ describe("defineErrors", () => {
     expect(registry.codes["network.offline"]).toEqual({ origin: "client", surface: "screen" });
   });
 
-  it("throws on invalid registries in development", () => {
+  it("throws on invalid registries in development, when a client or problem factory is made", () => {
+    const registry = defineErrors({
+      name: "x",
+      version: "1.0.0",
+      domains: ["auth"],
+      // The no-prefix rule is runtime-only (O(n²) at the type level).
+      codes: { "auth.email": { status: 409 }, "auth.email.taken": { status: 409 } },
+    });
+    expect(() => createProblems(registry)).toThrow(/"auth.email" is a prefix of this code/u);
     expect(() =>
-      defineErrors({
-        name: "x",
-        version: "1.0.0",
-        domains: ["auth"],
-        // The no-prefix rule is runtime-only (O(n²) at the type level).
-        codes: { "auth.email": { status: 409 }, "auth.email.taken": { status: 409 } },
+      createErrorClient(registry, {
+        intl: { getLocale: () => "en", has: () => false, t: (key: string) => key },
       }),
     ).toThrow(/"auth.email" is a prefix of this code/u);
   });

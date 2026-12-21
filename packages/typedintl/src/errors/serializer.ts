@@ -14,13 +14,14 @@ const SERVER_ERROR = 500;
 const DEFAULT_TYPE_BASE = "urn:typedintl:";
 
 /** What a `ProblemError` nobody can vouch for serializes to. */
-const UNEXPECTED = {
-  type: DEFAULT_TYPE_BASE + INTERNAL_UNEXPECTED,
-  title: UNEXPECTED_TITLE,
-  status: SERVER_ERROR,
-  code: INTERNAL_UNEXPECTED,
-  retryable: false,
-} as const;
+const unexpected = () =>
+  ({
+    type: DEFAULT_TYPE_BASE + INTERNAL_UNEXPECTED,
+    title: UNEXPECTED_TITLE,
+    status: SERVER_ERROR,
+    code: INTERNAL_UNEXPECTED,
+    retryable: false,
+  }) as const;
 
 /**
  * A decoded problem back as a wire document (its params were decoded by the registry): `type`
@@ -60,7 +61,7 @@ function serialize(error: ProblemError): SerializedProblemError {
   const { problem } = error;
   return {
     problem:
-      isMarkedDecoded(problem) && "retryable" in problem ? decodedToWire(problem) : UNEXPECTED,
+      isMarkedDecoded(problem) && "retryable" in problem ? decodedToWire(problem) : unexpected(),
   };
 }
 

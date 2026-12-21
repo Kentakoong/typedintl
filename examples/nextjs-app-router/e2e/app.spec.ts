@@ -131,6 +131,29 @@ test("a route handler answers in the request's locale", async ({ request }) => {
   expect(await en.json()).toEqual({ locale: "en", message: "Welcome back, Ada" });
 });
 
+test("a route handler reads error facts from a registry that never loads the error client", async ({
+  request,
+}) => {
+  const limit = await request.get("/api/error-facts?code=cart.limit");
+  expect(await limit.json()).toEqual({
+    known: true,
+    facts: {
+      code: "cart.limit",
+      status: 409,
+      retryable: false,
+      surface: "field",
+      origin: "server",
+      params: { max: { type: "integer" } },
+      extensions: { legacyNumericCodes: [3101] },
+    },
+    legacy: "cart.limit",
+  });
+  const busy = await request.get("/api/error-facts?code=cart.busy");
+  expect((await busy.json()).facts).toMatchObject({ status: 503, retryable: true });
+  const unknown = await request.get("/api/error-facts?code=cart.nope");
+  expect(await unknown.json()).toEqual({ known: false, facts: null, legacy: "cart.limit" });
+});
+
 test.describe("hot module replacement", () => {
   test.beforeEach(({}, info) => {
     test.skip(!modeOf(info).startsWith("dev"), "HMR exists in dev only");

@@ -1,5 +1,10 @@
 import { isObj } from "@typedintl/shared";
+import { DEFAULT_SURFACES, definitionOf } from "../define.js";
 import { isTransportCode } from "./transport.js";
+import type { RegistryInput } from "./types.js";
+
+/** Deno's global, read with `typeof` only: Deno runs as production (its `process.env` throws without `--allow-env`). */
+declare const Deno: unknown;
 
 /** One problem found by {@link validateRegistry}. */
 export interface RegistryIssue {
@@ -32,8 +37,6 @@ const UNSAFE_MESSAGE = "__proto__, constructor and prototype cannot be used as n
 
 /** First segments reserved for catalog sections (`errors.enums`, `errors.generic`, ...). */
 export const RESERVED_SEGMENTS: readonly string[] = ["enums", "generic", "support", "fields"];
-/** Surfaces used when a registry declares none. */
-export const DEFAULT_SURFACES: readonly string[] = ["toast", "field", "form", "screen"];
 
 const PARAM_TYPES = new Set([
   "integer",
@@ -489,24 +492,7 @@ function checkHeader(input: Record<string, unknown>, report: Report): void {
   }
 }
 
-/**
- * Validate a registry against the `typedintl/errors-registry@1` rules: shape (unknown fields are
- * rejected at every level, as the JSON Schema's `additionalProperties: false`), code naming
- * (2 to 4 segments, declared domain first, reserved sections), the no-prefix rule, retired codes
- * (valid, unique, never reused), deprecations (`replacedBy` names another non-retired code, never
- * an internal one for a public code), param types and enum references, and context params
- * (required, never the name of a code's param). `defineErrors` runs it in
- * development; the CLI runs it on JSON registries.
- *
- * @param input - A registry object (untrusted JSON is fine).
- * @returns Every issue found; empty when the registry is valid.
- * @example
- * ```ts
- * const issues = validateRegistry(JSON.parse(text));
- * if (issues.length > 0) throw new Error(issues.map((issue) => issue.message).join("\n"));
- * ```
- */
-export function validateRegistry(input: unknown): readonly RegistryIssue[] {
+function registryIssues(input: unknown): readonly RegistryIssue[] {
   const issues: RegistryIssue[] = [];
   const report: Report = (path, message) => {
     issues.push({ path, message });
@@ -536,6 +522,111 @@ export function validateRegistry(input: unknown): readonly RegistryIssue[] {
     checkContextNames(code, def, context, report);
   }
   return issues;
+}
+
+/** JSON of a definition with sorted keys; functions (the `optional()` builders) are dropped. */
+function shapeOf(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) =>
+    isObj(entry)
+      ? Object.fromEntries(
+          Object.entries(entry).toSorted(([left], [right]) => (left < right ? -1 : 1)),
+        )
+      : entry,
+  );
+}
+
+/** Enum values compare as a set. */
+const enumShape = (values: unknown): string =>
+  shapeOf(Array.isArray(values) ? values.map(String).toSorted() : values);
+
+/**
+ * Codes and enums two `extends` parents define differently (the merge would silently keep one).
+ * Own codes and enums override parents on purpose and are not compared.
+ */
+function extendsIssues(input: RegistryInput): RegistryIssue[] {
+  const issues: RegistryIssue[] = [];
+  const seen = {
+    codes: new Map<string, [number, string]>(),
+    enums: new Map<string, [number, string]>(),
+    context: new Map<string, [number, string]>(),
+  };
+  (input.extends ?? []).forEach((parent, index) => {
+    for (const field of ["codes", "enums", "context"] as const) {
+      const entries: Record<string, unknown> = isObj(parent[field]) ? parent[field] : {};
+      for (const [name, def] of Object.entries(entries)) {
+        const shape = field === "enums" ? enumShape(def) : shapeOf(def);
+        const first = seen[field].get(name);
+        if (first === undefined) seen[field].set(name, [index, shape]);
+        else if (first[1] !== shape) {
+          issues.push({
+            path: `extends.${index}.${field}.${name}`,
+            message: `conflicts with extends.${first[0]}, which defines "${name}" differently`,
+          });
+        }
+      }
+    }
+  });
+  return issues;
+}
+
+/**
+ * Validate a registry against the `typedintl/errors-registry@1` rules: shape (unknown fields are
+ * rejected at every level, as the JSON Schema's `additionalProperties: false`), code naming
+ * (2 to 4 segments, declared domain first, reserved sections), the no-prefix rule, retired codes
+ * (valid, unique, never reused), deprecations (`replacedBy` names another non-retired code, never
+ * an internal one for a public code), param types and enum references, and context params
+ * (required, never the name of a code's param). For a registry from `defineErrors` it also
+ * reports `extends` parents that define a name differently. An error client or problem factory
+ * runs it in development on first use; the CLI runs it on JSON registries.
+ *
+ * @param input - A registry object (untrusted JSON is fine).
+ * @returns Every issue found; empty when the registry is valid.
+ * @example
+ * ```ts
+ * const issues = validateRegistry(JSON.parse(text));
+ * if (issues.length > 0) throw new Error(issues.map((issue) => issue.message).join("\n"));
+ * ```
+ */
+export function validateRegistry(input: unknown): readonly RegistryIssue[] {
+  const definition = definitionOf(input);
+  const own = registryIssues(input);
+  return definition === undefined ? own : [...extendsIssues(definition.input), ...own];
+}
+
+/** Outcome of the first-use check of each defined registry: `true`, or what it threw. */
+const checked = new WeakMap<object, unknown>();
+
+/**
+ * The development-time check of a registry from `defineErrors`, run the first time an error
+ * client or problem factory is made from it (the result is kept, so a registry is read once).
+ * Nothing in production, for a registry defined with `validate: false` and for one that did not
+ * come from `defineErrors`.
+ *
+ * @param registry - The registry an error client or problem factory is made from.
+ */
+export function checkDefined(registry: unknown): void {
+  // The guard reads `process.env.NODE_ENV` literally, so bundlers fold it to `false` in
+  // production builds and drop the validator.
+  if (
+    typeof process === "object" &&
+    typeof Deno !== "object" &&
+    process.env.NODE_ENV !== "production"
+  ) {
+    const definition = definitionOf(registry);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `definition` exists only for an object.
+    const key = registry as object;
+    if (definition?.validate !== true) return;
+    if (!checked.has(key)) {
+      try {
+        assertValidRegistry(registry);
+        checked.set(key, true);
+      } catch (error) {
+        checked.set(key, error);
+      }
+    }
+    const result = checked.get(key);
+    if (result !== true) throw result;
+  }
 }
 
 /**

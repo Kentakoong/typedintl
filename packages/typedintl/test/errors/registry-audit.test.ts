@@ -192,15 +192,17 @@ describe("validateRegistry matches the JSON Schema", () => {
     expect(validateRegistry(toRegistryJson(registry))).toEqual([]);
   });
 
-  it("defineErrors throws on unknown fields in development", () => {
+  it("a registry with unknown fields throws in development when a problem factory is made", () => {
     expect(() =>
-      defineErrors({
-        name: "typo",
-        version: "1.0.0",
-        domains: ["auth"],
-        // @ts-expect-error -- `retriable` is not a field of a code
-        codes: { "auth.x": { status: 503, retriable: true } },
-      }),
+      createProblems(
+        defineErrors({
+          name: "typo",
+          version: "1.0.0",
+          domains: ["auth"],
+          // @ts-expect-error -- `retriable` is not a field of a code
+          codes: { "auth.x": { status: 503, retriable: true } },
+        }),
+      ),
     ).toThrow(/codes\.auth\.x\.retriable: unknown field "retriable"/u);
   });
 });
@@ -217,13 +219,15 @@ const parent = (status: number, values: readonly string[]) =>
 describe("extends collisions", () => {
   it("reports codes and enums two parents define differently", () => {
     expect(() =>
-      defineErrors({
-        name: "child",
-        version: "1.0.0",
-        extends: [parent(409, ["a", "b"]), parent(410, ["a", "c"])],
-        domains: [],
-        codes: {},
-      }),
+      createProblems(
+        defineErrors({
+          name: "child",
+          version: "1.0.0",
+          extends: [parent(409, ["a", "b"]), parent(410, ["a", "c"])],
+          domains: [],
+          codes: {},
+        }),
+      ),
     ).toThrow(
       /extends\.1\.codes\.shared\.code: conflicts with extends\.0[\s\S]*extends\.1\.enums\.kind: conflicts with extends\.0/u,
     );

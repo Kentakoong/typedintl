@@ -31,6 +31,8 @@ export default defineConfig({
     // Internal (not public API): what the CLI and the build plugins import.
     "internal/index": "src/internal/index.ts",
     "errors/index": "src/errors/index.ts",
+    // The registry module and its synchronous readers, without the error client (see `errors`).
+    "errors/registry/index": "src/errors/registry-entry.ts",
     "forms/index": "src/forms/index.ts",
     "testing/index": "src/testing/index.ts",
   },

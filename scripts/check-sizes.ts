@@ -611,7 +611,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~295 B: a registry given as a loader (`() => import("./api-errors")`): the load, its shared
     // result, `preload()` and `ready`, and the empty registry before it arrives. Measured 19547 B.
     // +~70 B: `subscribe` on the client (readiness listeners). Measured 19617 B.
-    maxGzipBytes: 19815,
+    // +~600 B: `errorFacts` and `isKnownCode`, `defineErrors` building each field of the registry on first read, the first-use check of an error client or problem factory. Measured 20218 B.
+    maxGzipBytes: 20420,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -648,7 +649,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~10 B: same (see core/errors). Measured 7890 B.
     // +~305 B: a registry given as a loader, `preload()` and `ready` (see core/errors). Measured 8211 B.
     // +~60 B: `subscribe` on the client (readiness listeners). Measured 8273 B.
-    maxGzipBytes: 8355,
+    // +~10 B: the first-use registry check (a development-only call that production leaves empty). Measured 8365 B.
+    maxGzipBytes: 8450,
   },
   {
     name: "typedintl/errors (contract)",
@@ -658,7 +660,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the `validation.{greater_than,less_than,min_date,max_date}` preset codes (~20 B).
     // +~10 B: `extends` merges context params.
     // +~37 B: `defineErrors` marks its registry (a registered symbol, not enumerable), which a loader reads to find it. Measured 1462 B.
-    maxGzipBytes: 1480,
+    // +~110 B: each field of the registry is built on its first read (and kept), and the definition is remembered for the first-use check. Measured 1572 B.
+    maxGzipBytes: 1590,
   },
   {
     name: "typedintl/errors (server)",
@@ -668,7 +671,27 @@ const BUDGETS: readonly SizeBudget[] = [
     // Includes the date / exclusive / bigint issue mapping and the new preset codes (~210 B), and
     // type-checked encoding with `validateParams: false` plus field-path hardening (~100 B).
     // +~15 B: context params in the shared registry helpers.
-    maxGzipBytes: 5670,
+    // +~50 B: the registry built on first read and the first-use check (see the contract budget). Measured 5708 B.
+    maxGzipBytes: 5765,
+  },
+  {
+    // What an app's registry module and the code that reads it synchronously load: the registry
+    // object, the facts API and the code-list readers, never the error client, the problem
+    // factory, the resolver or the validator.
+    name: "typedintl/errors/registry (define + facts)",
+    entry: "packages/typedintl/dist/errors/registry/index.js",
+    exports: ["defineErrors", "errorFacts", "isKnownCode", "codeFromLegacyNumber", "codeListField"],
+    forbidInputs: ["dist/errors/index.js"],
+    // Measured 1407 B + 1%.
+    maxGzipBytes: 1425,
+  },
+  {
+    // Every export of the subpath, as an app that imports `*` bundles it.
+    name: "@typedintl/core/errors/registry",
+    entry: "packages/typedintl/dist/errors/registry/index.js",
+    forbidInputs: ["dist/errors/index.js"],
+    // Measured 2088 B + 1%.
+    maxGzipBytes: 2110,
   },
   {
     name: "typedintl/forms (core helpers)",
@@ -835,7 +858,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~320 B: a registry given as a loader, in both `createErrorClient` and `bindErrors` (shared
     // by every client of a binding). Measured 8253 B.
     // +~60 B: `subscribe` on the client (readiness listeners). Measured 8323 B.
-    maxGzipBytes: 8410,
+    // +~10 B: the first-use registry check (see the client budget). Measured 8411 B.
+    maxGzipBytes: 8495,
   },
 ];
 
@@ -965,6 +989,12 @@ const README_ROWS: readonly ReadmeRow[] = [
       `Error contract: \`defineErrors\` (${size("typedintl/errors (contract)")}), \`createProblems\` (${size("typedintl/errors (server)")} with the contract), \`createErrorClient\` (${size("typedintl/errors (client)")}); \`createErrorResolver\` with one wire adapter (${size("typedintl/errors (1 adapter)")})`,
     gzip: (size) =>
       `${size("typedintl/errors (contract)").replace(" KB", "")} to ${size("typedintl/errors (client)")}`,
+  },
+  {
+    path: "@typedintl/core/errors/registry",
+    what: (size) =>
+      `\`defineErrors\`, \`p\`, \`validationCodes\`, \`errorFacts\`, \`isKnownCode\` and the code-list readers, without the error client or problem factory (${size("typedintl/errors/registry (define + facts)")} for \`defineErrors\` with the facts API): what a generated registry module imports`,
+    gzip: (size) => size("@typedintl/core/errors/registry"),
   },
   {
     path: "@typedintl/core/forms",
