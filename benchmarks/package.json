@@ -33,6 +33,6 @@
     "typescript": "7.0.2",
     "typescript-5.9": "npm:typescript@5.9.3",
     "use-intl": "4.15.2",
-    "vite": "8.4.1"
+    "vite": "8.4.3"
   }
 }
