@@ -2,9 +2,9 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   createDescriptorsGrouping,
+  DESCRIPTOR_RUNTIME_CHUNK,
   DEFINE_PREFIX,
   DESCRIPTORS_CHUNK,
-  DESCRIPTOR_RUNTIME_CHUNK,
   USE_PREFIX,
 } from "../../src/plugins/vite-namespaces.js";
 import {
@@ -17,6 +17,7 @@ import {
 import {
   expectPages,
   expectRoutedBuild,
+  expectSmallApp,
   expectStableRuntime,
   expectWordsAndDescriptors,
 } from "../helpers/routed-app.js";
@@ -28,7 +29,13 @@ interface Info {
   readonly isEntry: boolean;
   readonly importers: readonly string[];
   readonly dynamicImporters: readonly string[];
+  readonly importedIds?: readonly string[];
 }
+
+const vendorChunks = (id: string): string | undefined =>
+  id.includes("node_modules") ? "vendor" : undefined;
+
+const RUNTIME = "/node_modules/typedintl/registry.js";
 
 const source = (name: string): string => `/app/locales/en/${name}.ts`;
 
@@ -61,6 +68,17 @@ function graph(startup: readonly string[], lazy: readonly string[]): Map<string,
       dynamicImporters: [],
     });
   }
+  // The runtime every descriptor imports: pages that read a namespace import it too.
+  const defines = [...modules.keys()].filter((id) => id.startsWith(DEFINE_PREFIX));
+  for (const id of defines) {
+    const module = modules.get(id);
+    if (module) modules.set(id, { ...module, importedIds: [RUNTIME] });
+  }
+  modules.set(RUNTIME, {
+    isEntry: false,
+    importers: [...defines, ...lazy.map((name) => `/app/pages/${name}.ts`)],
+    dynamicImporters: [],
+  });
   return modules;
 }
 
@@ -109,39 +127,54 @@ describe("the descriptors' chunk", () => {
     expect(group(`${DEFINE_PREFIX}${source("a0")}`, info(modules))).toBeNull();
   });
 
-  it("holds the words loaders the descriptors import, and what they import as a leaf chunk of its own", () => {
-    const modules = graph(names("a", 30), []);
+  it("holds the words loaders the descriptors import, and the runtime they import in a leaf chunk", () => {
+    const modules = graph(names("a", 30), ["p"]);
     const importers = names("a", 30).map((name) => `${DEFINE_PREFIX}${source(name)}`);
-    for (const id of [
+    const loaders = [
       "\0typedintl-words-files",
       "\0typedintl-words-loader",
       "\0typedintl-words-loader-compiled",
-    ]) {
-      modules.set(id, { isEntry: false, importers, dynamicImporters: [] });
+    ];
+    for (const id of loaders) {
+      modules.set(id, { isEntry: false, importers, dynamicImporters: [], importedIds: [RUNTIME] });
     }
-    modules.set("/node_modules/@typedintl/core/runtime.js", {
+    modules.set(RUNTIME, {
       isEntry: false,
-      importers: ["\0typedintl-words-files"],
+      importers: [...importers, ...loaders],
+      dynamicImporters: [],
+      importedIds: ["/node_modules/typedintl/parser.js"],
+    });
+    modules.set("/node_modules/typedintl/parser.js", {
+      isEntry: false,
+      importers: [RUNTIME],
       dynamicImporters: [],
     });
     const group = createDescriptorsGrouping(indexOf(modules));
-    for (const id of [
-      "\0typedintl-words-files",
-      "\0typedintl-words-loader",
-      "\0typedintl-words-loader-compiled",
-    ]) {
-      expect(group(id, info(modules))).toBe(DESCRIPTORS_CHUNK);
-    }
-    expect(group("/node_modules/@typedintl/core/runtime.js", info(modules))).toBe(
+    for (const id of loaders) expect(group(id, info(modules))).toBe(DESCRIPTORS_CHUNK);
+    expect(group(RUNTIME, info(modules))).toBe(DESCRIPTOR_RUNTIME_CHUNK);
+    expect(group("/node_modules/typedintl/parser.js", info(modules))).toBe(
       DESCRIPTOR_RUNTIME_CHUNK,
     );
-    expect(group("/src/other.ts", info(modules))).toBeNull();
+    expect(group("/app/main.ts", info(modules))).toBeNull();
   });
 
-  it("makes no chunk for a server build", () => {
+  it("leaves the words an app's catalog holds out of the runtime chunk", () => {
     const modules = graph(names("a", 30), []);
-    const group = createDescriptorsGrouping(indexOf(modules), false);
-    expect(group(`${DEFINE_PREFIX}${source("a0")}`, info(modules))).toBeNull();
+    const define = `${DEFINE_PREFIX}${source("a0")}`;
+    const words = source("a0");
+    modules.set(define, {
+      isEntry: false,
+      importers: ["/app/main.ts"],
+      dynamicImporters: [],
+      importedIds: [RUNTIME, words],
+    });
+    modules.set(words, { isEntry: false, importers: [define], dynamicImporters: [] });
+    const group = createDescriptorsGrouping({
+      ...indexOf(modules),
+      catalogOf: (id: string) => (id === words ? { locale: "en", id: "a0" } : undefined),
+    });
+    expect(group(words, info(modules))).toBeNull();
+    expect(group(RUNTIME, info(modules))).toBe(DESCRIPTOR_RUNTIME_CHUNK);
   });
 
   it("leaves every other module to the other groups", () => {
@@ -157,6 +190,34 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
   it("builds with one startup chunk of descriptors, and every page renders in both languages", async () => {
     const startup = await expectRoutedBuild("vite");
     expect(startup.files).toBeLessThan(12);
+  }, 120_000);
+
+  it.each([
+    [2, 0],
+    [24, 1],
+    [60, 1],
+  ])(
+    "an app whose entry imports %i namespaces, and no lazy page, runs, with %i descriptors chunks",
+    async (count, chunks) => {
+      expect((await expectSmallApp("vite", count, 0)).descriptors).toBe(chunks);
+    },
+    120_000,
+  );
+
+  it.each([
+    [2, 0],
+    [60, 1],
+  ])(
+    "an app with %i lazy pages runs, with %i descriptors chunks",
+    async (count, chunks) => {
+      expect((await expectSmallApp("vite", 3, count)).descriptors).toBe(chunks);
+    },
+    120_000,
+  );
+
+  it("leaves an app's own manualChunks alone: no descriptors chunk, and it runs", async () => {
+    const built = await expectSmallApp("vite", 3, 30, { manualChunks: vendorChunks });
+    expect(built.descriptors).toBe(0);
   }, 120_000);
 
   it("keeps the runtime out of the descriptors chunk, and its name when the words change", async () => {

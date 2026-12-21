@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { coreDist, type ViteName } from "../helpers/namespace-build.js";
-import { expectRoutedBuild } from "../helpers/routed-app.js";
+import { expectRoutedBuild, expectSmallApp } from "../helpers/routed-app.js";
 
 // The routed app's descriptors on the other majors: Rollup (Vite 6 and 7) keeps them with the entry,
 // and Rolldown 1.2 (Vite 8.3, which an app on an older Vite 8 has) gets the one startup chunk of
@@ -16,6 +16,23 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     async (vite) => {
       const startup = await expectRoutedBuild(vite);
       expect(startup.files).toBeLessThan(12);
+    },
+    120_000,
+  );
+
+  // An entry that imports its namespaces itself (no chunk to share the runtime with), and one
+  // with lazy pages: both run in Node, in both languages, with any number of namespaces.
+  it.each(
+    MAJORS.flatMap((vite) => [
+      [vite, 2, 0] as const,
+      [vite, 60, 0] as const,
+      [vite, 3, 60] as const,
+    ]),
+  )(
+    "%s: a small app with %i entry namespaces and %i lazy pages runs",
+    async (vite, statics, lazy) => {
+      const { descriptors } = await expectSmallApp(vite, statics, lazy);
+      expect(descriptors).toBeLessThanOrEqual(1);
     },
     120_000,
   );

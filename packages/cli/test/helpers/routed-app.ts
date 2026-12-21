@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import type { Plugin } from "vite";
@@ -7,6 +7,7 @@ import {
   type AppBuild,
   buildApp,
   filesMatching,
+  fixtureCopy,
   isRender,
   loadVite,
   ROUTED_PAGES,
@@ -93,7 +94,7 @@ export async function expectRoutedBuild(vite: ViteName): Promise<{ files: number
 
 /** The runtime chunks of a build: the registry, and what reads the words files. */
 const runtimeFiles = (run: AppBuild): string[] =>
-  filesMatching(run, /^assets\/(?:registry|words-files)-/u);
+  filesMatching(run, /^assets\/(?:registry|typedintl-descriptor-runtime|words-files)-/u);
 
 /**
  * The descriptors chunk holds names and ids, not the runtime: the runtime is a chunk of its own,
@@ -107,7 +108,7 @@ export async function expectStableRuntime(): Promise<{ runtime: string[]; descri
   writeFileSync(file, readFileSync(file, "utf8").replace("ns4 en", "ns4 en, edited"));
   const after = await buildApp(root, { name: "stable-b", minify: true });
   const runtime = runtimeFiles(before);
-  const [registry] = filesMatching(before, /^assets\/registry-/u);
+  const [registry] = filesMatching(before, /^assets\/(?:registry|typedintl-descriptor-runtime)-/u);
   const chunk = before.files.get(filesMatching(before, DESCRIPTORS_RE)[0] ?? "") ?? "";
   // The runtime's own code is not in the descriptors chunk, which only imports it.
   expect(chunk).not.toContain("typedintl.namespace");
@@ -164,4 +165,87 @@ export async function expectWordsAndDescriptors(): Promise<string[]> {
   }
   expect(names[1]).toEqual(names[0]);
   return names[0] ?? [];
+}
+
+/**
+ * A small app: its entry imports `statics` namespaces itself (their descriptors are in its static
+ * imports), and `lazy` pages each read a namespace of their own after an `import()`.
+ */
+export function smallApp(statics: number, lazy: number): string {
+  const root = fixtureCopy("vite-ns-app");
+  const src = path.join(root, "src");
+  mkdirSync(path.join(src, "pages"), { recursive: true });
+  const stat = Array.from({ length: statics }, (_, at) => `s${at}`);
+  const pages = Array.from({ length: lazy }, (_, at) => `p${at}`);
+  for (const locale of ["en", "de"]) {
+    for (const name of [...stat, ...pages]) {
+      writeFileSync(
+        path.join(src, "locales", locale, `${name}.ts`),
+        [
+          'import { defineMessages } from "@typedintl/core";',
+          `export default defineMessages({ title: "${name} ${locale}" });`,
+        ].join("\n"),
+      );
+    }
+  }
+  for (const name of pages) {
+    writeFileSync(
+      path.join(src, "pages", `${name}.ts`),
+      [
+        `import ns from "#locales/${name}";`,
+        'import { i18n } from "../i18n";',
+        "export async function render(): Promise<string> {",
+        "  await i18n.intl.loadNamespace(ns);",
+        '  return i18n.intl.t.scope(ns)("title");',
+        "}",
+      ].join("\n"),
+    );
+  }
+  writeFileSync(
+    path.join(src, "main.ts"),
+    [
+      ...stat.map((name) => `import ${name} from "#locales/${name}";`),
+      'import { i18n } from "./i18n";',
+      `const pages = { ${pages.map((name) => `${name}: () => import("./pages/${name}")`).join(", ")} };`,
+      `const boot = [${stat.join(", ")}];`,
+      "async function render(locale: 'en' | 'de'): Promise<string> {",
+      "  await i18n.intl.setLocale(locale);",
+      "  await Promise.all(boot.map((ns) => i18n.intl.loadNamespace(ns)));",
+      "  const own = boot.map((ns) => i18n.intl.t.scope(ns)('title'));",
+      "  const lazy = await Promise.all(Object.values(pages).map(async (load) => (await load()).render()));",
+      "  return [...own, ...lazy].join(' | ');",
+      "}",
+      "globalThis.renderPage = render as never;",
+    ].join("\n"),
+  );
+  return root;
+}
+
+/** Builds a small app, runs it in Node, and checks every namespace's words in both languages. */
+export async function expectSmallApp(
+  vite: ViteName,
+  statics: number,
+  lazy: number,
+  output?: Record<string, unknown>,
+): Promise<{ descriptors: number }> {
+  const run = await buildApp(smallApp(statics, lazy), {
+    name: `small-${vite}-${statics}-${lazy}`,
+    vite,
+    minify: true,
+    output,
+  });
+  const render = await runBuilt(run, "main.js", "renderPage");
+  if (typeof render !== "function") throw new TypeError("no renderer");
+  for (const locale of ["en", "de"] as const) {
+    const other = locale === "en" ? "de" : "en";
+    // oxlint-disable-next-line no-await-in-loop -- Each render sets the language of the next.
+    const text: unknown = await Reflect.apply(render, undefined, [locale]);
+    const expected = [
+      ...Array.from({ length: statics }, (_, at) => `s${at} ${locale}`),
+      ...Array.from({ length: lazy }, (_, at) => `p${at} ${locale}`),
+    ].join(" | ");
+    expect(text).toBe(expected);
+    expect(text).not.toContain(` ${other}`);
+  }
+  return { descriptors: filesMatching(run, DESCRIPTORS_RE).length };
 }

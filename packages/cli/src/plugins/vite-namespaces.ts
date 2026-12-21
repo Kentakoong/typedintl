@@ -18,7 +18,7 @@ import {
   type NamespaceIndex,
 } from "./namespace-index.js";
 import { inlineRuntimeIntoWords } from "./vite-runtime.js";
-import { FILES_LOADER_RE } from "./vite-word-files.js";
+import { FILES_LOADER_ID, FILES_LOADER_RE } from "./vite-word-files.js";
 import { COMPILED_WORDS_LOADER_ID, WORDS_LOADER_ID, WORDS_LOADER_RE } from "./vite-words.js";
 
 export {
@@ -254,6 +254,7 @@ interface ChunkModuleInfo {
   readonly isEntry: boolean;
   readonly importers: readonly string[];
   readonly dynamicImporters: readonly string[];
+  readonly importedIds?: readonly string[];
 }
 
 /**
@@ -449,48 +450,79 @@ export function createWordsGrouping(
 export const DESCRIPTORS_CHUNK = "typedintl-descriptors";
 
 /**
- * The fewest descriptors an entry reaches for them to share a chunk: an app with fewer has no
- * fragments to join, and its runtime stays in the entry, where the descriptors' chunk would
- * import it back from the entry that imports the chunk.
+ * The fewest descriptors an entry reaches for them to share a chunk. Fewer are a few requests
+ * the entry's own chunk holds as well, and a small app's entry keeps its descriptors (and its
+ * runtime) as it always has.
  */
 const MIN_DESCRIPTORS = 24;
 
 /**
- * The chunk of the runtime the descriptors import (their `defineNamespace`): a leaf, so the chunk
- * of the descriptors never imports from the entry that imports it. It holds no words, so an edit
- * to the words never changes its name.
+ * The chunk of the runtime the descriptors import (`defineNamespace` and what it imports): named
+ * with every module of it, so it is a leaf chunk that imports nothing of the app. The chunk of
+ * the descriptors imports it, and never the entry that imports the chunk, whether the bundler
+ * would have merged the runtime into the entry or not. It holds no words, so an edit to the
+ * words does not rename it.
  */
 export const DESCRIPTOR_RUNTIME_CHUNK = "typedintl-descriptor-runtime";
 
 /** The modules a descriptor imports to define its namespace: small, and not the runtime. */
+const DESCRIPTOR_LOADERS = [FILES_LOADER_ID, WORDS_LOADER_ID, COMPILED_WORDS_LOADER_ID];
 const isDescriptorLoader = (id: string): boolean =>
   WORDS_LOADER_RE.test(id) || FILES_LOADER_RE.test(id);
+const isDescriptorModule = (id: string): boolean =>
+  id.startsWith(DEFINE_PREFIX) || id.startsWith(USE_PREFIX) || isDescriptorLoader(id);
 
 /**
- * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), for one
- * module graph of a client build, when the entry reaches at least {@link MIN_DESCRIPTORS}; `null`
- * for any other module.
+ * The chunk of each namespace descriptor an entry reaches (see {@link DESCRIPTORS_CHUNK}), and of
+ * the runtime they import (see {@link DESCRIPTOR_RUNTIME_CHUNK}), for one module graph of a
+ * client build, when the entry reaches at least {@link MIN_DESCRIPTORS}; `null` for any other
+ * module.
  */
 export function createDescriptorsGrouping(
-  index: Pick<GroupingIndex, "resolvedNamespaces">,
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
   client = true,
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
   let enough: boolean | undefined;
+  let runtime: ReadonlySet<string> | undefined;
   return (id, getModuleInfo) => {
     if (!client) return null;
-    const named = id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id);
-    const imports = (getModuleInfo(id)?.importers ?? []).some(
-      (importer) => importer.startsWith(DEFINE_PREFIX) || isDescriptorLoader(importer),
-    );
-    if (!named && !imports) return null;
-    if (!reachesEntry(id, getModuleInfo)) return null;
     enough ??=
       (index.resolvedNamespaces?.() ?? []).filter(
         ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
       ).length >= MIN_DESCRIPTORS;
     if (!enough) return null;
-    return named ? DESCRIPTORS_CHUNK : DESCRIPTOR_RUNTIME_CHUNK;
+    if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
+      return reachesEntry(id, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
+    }
+    runtime ??= runtimeOf(index, getModuleInfo);
+    return runtime.has(id) ? DESCRIPTOR_RUNTIME_CHUNK : null;
   };
+}
+
+/**
+ * Every module the descriptors import, and what those import in turn, but not the descriptors
+ * themselves, nor the app's own modules (a catalog's words).
+ */
+function runtimeOf(
+  index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): ReadonlySet<string> {
+  const found = new Set<string>();
+  const queue = [
+    ...(index.resolvedNamespaces?.() ?? []).map(({ define }) => define),
+    ...DESCRIPTOR_LOADERS,
+  ];
+  const seen = new Set(queue);
+  while (queue.length > 0) {
+    for (const imported of getModuleInfo(queue.pop() ?? "")?.importedIds ?? []) {
+      if (seen.has(imported) || isDescriptorModule(imported)) continue;
+      seen.add(imported);
+      if (index.catalogOf?.(imported) !== undefined) continue;
+      found.add(imported);
+      queue.push(imported);
+    }
+  }
+  return found;
 }
 
 /** Whether a module is in the static-import closure of an entry. */
@@ -581,7 +613,8 @@ function typedintlGroups(
     },
     {
       debugName: "typedintl descriptor runtime",
-      // With what it imports (the registry and the rest of the runtime): they are one leaf.
+      // Every module of it is named: nothing of the app follows it in, so it imports nothing back.
+      includeDependenciesRecursively: false,
       name: (id, context) => {
         const name = descriptors(id, (module) => context.getModuleInfo(module));
         return name === DESCRIPTOR_RUNTIME_CHUNK ? name : null;
