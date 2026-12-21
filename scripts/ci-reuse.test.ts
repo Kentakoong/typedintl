@@ -144,6 +144,7 @@ describe("ci reuse", () => {
       "verify",
       "scale",
       "minimum-node",
+      "latest-node",
       "minimum-types",
       "cross-platform",
       "examples",

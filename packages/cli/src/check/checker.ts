@@ -790,7 +790,7 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
   const type = plural.kind === "selectordinal" ? "ordinal" : "cardinal";
   const info = localePluralCategories(site.locale, type);
   const invalid = info.known
-    ? [...plural.cases].filter((cat) => !cat.startsWith("=") && !info.categories.includes(cat))
+    ? [...plural.cases].filter((cat) => !cat.startsWith("=") && !info.accepted.includes(cat))
     : [];
   if (invalid.length > 0) {
     // A dead branch never shows, but the text is no wrong output either, and the categories come
@@ -799,10 +799,10 @@ function checkIcuPlural(ctx: CheckContext, site: MessageSite, plural: PluralNode
       locale: site.locale,
       key: site.key,
       ...positionOf(site.leaf),
-      message: `Impossible ${type} plural ${invalid.length > 1 ? "categories" : "category"} ${quoteList(invalid)} for "${site.key}" (${plural.name}) in "${site.locale}": the locale only has ${quoteList(info.categories)}, so ${invalid.length > 1 ? "these branches are" : "this branch is"} never chosen. Use an exact \`=N\` branch for one number${type === "cardinal" ? ", or selectordinal for ranks" : ""}.`,
+      message: `Impossible ${type} plural ${invalid.length > 1 ? "categories" : "category"} ${quoteList(invalid)} for "${site.key}" (${plural.name}) in "${site.locale}": the locale only has ${quoteList(info.accepted)}, so ${invalid.length > 1 ? "these branches are" : "this branch is"} never chosen. Use an exact \`=N\` branch for one number${type === "cardinal" ? ", or selectordinal for ranks" : ""}.`,
     });
   }
-  const missing = info.categories.filter(
+  const missing = info.required.filter(
     (cat) => !plural.cases.has(cat) && !coveredByExactCases(info, cat, plural.cases, plural.offset),
   );
   if (missing.length === 0) return;
@@ -915,7 +915,7 @@ function checkBareCounts(
   const base = parsedByLocale.get(defaultLocale);
   for (const locale of ctx.locales) {
     const info = localePluralCategories(locale, "cardinal");
-    if (!info.known || info.categories.length < 2 || singularAfterNumbers(locale)) continue;
+    if (!info.known || info.required.length < 2 || singularAfterNumbers(locale)) continue;
     for (const [key, meta] of parsedByLocale.get(locale) ?? []) {
       const baseMeta = locale === defaultLocale ? undefined : base?.get(key);
       const names = bareCountNames(meta, locale, baseMeta, defaultLocale);
@@ -925,7 +925,7 @@ function checkBareCounts(
         locale,
         key,
         ...positionOf(leaf),
-        message: `"${key}" (${locale}) prints ${quoteList(names.map((name) => `{${name}}`))} as a plain number beside a word; "${locale}" has plural forms (${info.categories.join(", ")}), so the word cannot agree with it. Use {${names[0] ?? ""}, plural, ...}.`,
+        message: `"${key}" (${locale}) prints ${quoteList(names.map((name) => `{${name}}`))} as a plain number beside a word; "${locale}" has plural forms (${info.required.join(", ")}), so the word cannot agree with it. Use {${names[0] ?? ""}, plural, ...}.`,
       });
     }
   }
@@ -955,7 +955,7 @@ function checkI18nextPlurals(
   locale: string,
   groups: ReadonlyMap<string, I18nextPluralGroup>,
 ): void {
-  const required = localePluralCategories(locale, "cardinal").categories;
+  const required = localePluralCategories(locale, "cardinal").required;
   for (const [baseKey, group] of groups) {
     const missing = required.filter((cat) => !group.categories.has(cat));
     if (missing.length === 0) continue;
@@ -1155,7 +1155,7 @@ function checkPluralParity(
     const type = node.kind === "selectordinal" ? "ordinal" : "cardinal";
     const info = localePluralCategories(target.locale, type);
     // A locale with only `other` (ja, zh, th, ko) has nothing to agree: a plain {count} is right.
-    if (!info.known || info.categories.length < 2) continue;
+    if (!info.known || info.required.length < 2) continue;
     // So is one whose nouns stay singular after a number (tr "{count} dosya").
     if (type === "cardinal" && singularAfterNumbers(target.locale)) continue;
     lost.push(`{${node.name}, ${node.kind}}`);

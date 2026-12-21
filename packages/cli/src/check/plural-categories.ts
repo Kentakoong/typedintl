@@ -13,8 +13,16 @@ import { languageOf } from "./message-text.js";
 export type PluralType = "cardinal" | "ordinal";
 
 export interface LocalePluralCategories {
-  /** Every category the locale defines for the type, `other` included. */
+  /** Every category this runtime's ICU data defines for the type, `other` included. */
   readonly categories: readonly string[];
+  /**
+   * The categories a catalog must write: `categories` less the ones only newer CLDR data has
+   * (see `NEWER_CLDR_CATEGORIES`). A missing one falls back to `other`, so leaving it out is right
+   * on a runtime without it and harmless on one with it.
+   */
+  readonly required: readonly string[];
+  /** Categories some runtime defines for the locale: `categories` plus the newer-only ones. */
+  readonly accepted: readonly string[];
   /**
    * Categories that only ever match the listed whole numbers, by category. A category matching a
    * fraction (French `one` takes 1.5) or a repeating pattern (Russian `one` takes 1, 21, 31, …)
@@ -41,10 +49,43 @@ const FRACTION_BASES = 110;
 
 const cache = new Map<string, LocalePluralCategories>();
 
-const FALLBACK: LocalePluralCategories = { categories: ["other"], exact: new Map(), known: false };
+const FALLBACK: LocalePluralCategories = {
+  categories: ["other"],
+  required: ["other"],
+  accepted: ["other"],
+  exact: new Map(),
+  known: false,
+};
 
-function probe(rules: Intl.PluralRules): LocalePluralCategories {
+/**
+ * Categories that newer CLDR data (Node 26, CLDR 49) added to a language and that Node 22 and 24
+ * do not have, by `type:language`. The check runs on the developer's Node but the app may ship on
+ * another, so these are neither demanded (older data has no such branch to pick) nor reported as
+ * impossible (newer data does). Add a row when a new Node adds a category to a language.
+ */
+const NEWER_CLDR_CATEGORIES: Readonly<Record<string, readonly string[]>> = {
+  "cardinal:vi": ["one"],
+  "ordinal:es": ["one"],
+  "ordinal:af": ["few"],
+  "ordinal:bg": ["one", "two", "few"],
+};
+
+/** The slice of `Intl.PluralRules` the probe reads (so tests can pass fixed categories). */
+export interface PluralRulesLike {
+  select(count: number): string;
+  resolvedOptions(): { pluralCategories: readonly string[] };
+}
+
+/** Probe `rules` for `locale` and `type`: categories, the required subset and exact sets. */
+export function probePluralRules(
+  rules: PluralRulesLike,
+  locale: string,
+  type: PluralType,
+): LocalePluralCategories {
   const categories = rules.resolvedOptions().pluralCategories;
+  const newer = NEWER_CLDR_CATEGORIES[`${type}:${languageOf(locale)}`] ?? [];
+  const required = categories.filter((cat) => !newer.includes(cat));
+  const accepted = [...categories, ...newer.filter((cat) => !categories.includes(cat))];
   const hits = new Map<string, number[]>();
   for (let count = 0; count < EXACT_LIMIT; count++) {
     const category = rules.select(count);
@@ -61,7 +102,7 @@ function probe(rules: Intl.PluralRules): LocalePluralCategories {
   for (const [category, numbers] of hits) {
     if (!unbounded.has(category)) exact.set(category, numbers);
   }
-  return { categories, exact, known: true };
+  return { categories, required, accepted, exact, known: true };
 }
 
 /** The locale's plural categories for `type`, with their exact whole-number sets (cached). */
@@ -71,7 +112,7 @@ export function localePluralCategories(locale: string, type: PluralType): Locale
   if (cached !== undefined) return cached;
   let result: LocalePluralCategories;
   try {
-    result = probe(new Intl.PluralRules(locale, { type }));
+    result = probePluralRules(new Intl.PluralRules(locale, { type }), locale, type);
     // A code the host has no data for (`jp`, `cn`) silently gets the host's own rules: not CLDR's.
     if (Intl.PluralRules.supportedLocalesOf([locale]).length === 0) {
       result = { ...result, known: false };

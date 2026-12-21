@@ -12,8 +12,13 @@ import {
   type DurationStyle,
 } from "../../src/intl/index.js";
 
-/** Locale data separates with thin or no-break spaces; the assertions read plain ones. */
-const spaced = (text: string): string => text.replaceAll(/[\u202F\u2009\u00A0]/gu, " ");
+/**
+ * Locale data separates with thin or no-break spaces; the assertions read plain ones. Newer CLDR
+ * data (Node 26) also writes Thai times as "01:00 น." where older data has "01:00": the assertions
+ * read the older form, so the result does not depend on the host's ICU version.
+ */
+const spaced = (text: string): string =>
+  text.replaceAll(/[\u202F\u2009\u00A0]/gu, " ").replaceAll(/(?<=\d) น\./gu, "");
 
 /** A real app's range rule: an en dash for a hyphen, and other marks kept. */
 const enDash = (mark: string): string => mark.replace("-", "–");
@@ -544,7 +549,11 @@ describe("formatDateRange keeps what Intl writes", () => {
 });
 
 /** `text` with the thin and no-break spaces Intl writes (they differ between ICU versions) as plain ones. */
-const plain = (text: string): string => text.replaceAll(/[\u00A0\u2009\u202F]/gu, " ");
+/**
+ * Plain spaces, Thai times without the newer-CLDR "น." mark, and one spaced en dash for the range
+ * mark: ICU data differs by version in the mark (Russian em dash) and its spaces (Indonesian).
+ */
+const plain = (text: string): string => spaced(text).replaceAll(/\s*[\u2013\u2014]\s*/gu, " – ");
 
 describe("formatDateRange of one day across a zone-label change", () => {
   // New York leaves daylight saving at 02:00 on 1 November 2026: GMT-4 before, GMT-5 after.
@@ -561,9 +570,9 @@ describe("formatDateRange of one day across a zone-label change", () => {
   } as const;
 
   it("writes the time and label alone on the second end", () => {
-    expect(formatDateRange("th", start, end, { ...options, month: "short", separator: "–" })).toBe(
-      "1 พ.ย. 2569 01:00 GMT-4–02:00 GMT-5",
-    );
+    expect(
+      plain(formatDateRange("th", start, end, { ...options, month: "short", separator: "–" })),
+    ).toBe("1 พ.ย. 2569 01:00 GMT-4 – 02:00 GMT-5");
   });
 
   it.each([
@@ -590,14 +599,15 @@ describe("formatDateRange of one day across a zone-label change", () => {
     ["ko", "long", "2026년 11월 1일 01:00 GMT-4 ~ 02:00 GMT-5"],
     ["ru", "long", "1 ноября 2026 г. в 01:00 GMT-4 – 02:00 GMT-5"],
     ["es", "long", "1 de noviembre de 2026 a las 01:00 GMT-4 – 02:00 GMT-5"],
-    ["vi", "long", "lúc 01:00 GMT-4 1 tháng 11, 2026 – 02:00 GMT-5"],
+    ["vi", "long", "lúc 01:00 GMT-4 1 tháng 11 2026 – 02:00 GMT-5"],
   ] as const)("%s, %s month: writes the date once", (locale, month, expected) => {
     const range = formatDateRange(locale, start, end, {
       ...options,
       month,
       separator: (mark) => mark.replace("-", "–"),
     });
-    expect(plain(range)).toBe(expected);
+    // Newer CLDR data (Node 26) drops the comma Vietnamese long dates had before the year.
+    expect(plain(range).replace("tháng 11, 2026", "tháng 11 2026")).toBe(expected);
   });
 
   it("keeps the date on both ends when they fall on different days", () => {
