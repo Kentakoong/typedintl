@@ -16,7 +16,11 @@ import {
   type CatalogDuplicateKey,
   type MutableLocaleCatalog,
 } from "./flatten.js";
-import { isNamespaceSource, parseCatalogModule } from "./namespace-module.js";
+import {
+  isNamespaceSource,
+  parseCatalogModule,
+  prepareCatalogModules,
+} from "./namespace-module.js";
 
 /** Re-exported for the checker, which reads duplicates and positions with the loaded catalogs. */
 export type { CatalogDuplicateKey, CatalogPosition } from "./flatten.js";
@@ -1338,10 +1342,21 @@ async function mergeCatalogFiles(
   const onDuplicate = (duplicate: CatalogDuplicateKey): void => {
     acc.duplicates.push(duplicate);
   };
-  // Read and parse in parallel; return the merge step, so merges run in listing order (the
-  // output must not depend on which read finishes first).
-  const loadFile = async (file: string, locale: string, namespace: string): Promise<() => void> => {
-    const content = await sources.readFile(file);
+  // Read in parallel, then have the files the parse gate is unsure of tried together. Parse each
+  // into the merge step, so merges run in listing order (the output must not depend on which read
+  // finishes first).
+  const contents = await Promise.all(listed.map((it) => sources.readFile(it.file)));
+  // A file whose parse the cache holds for this very content needs no answer from a child.
+  prepareCatalogModules(
+    listed.flatMap((it, at) => {
+      const source = contents[at] ?? "";
+      const key = parseCache?.keyOf(sources, it.file);
+      return key !== undefined && parseCache?.entries.get(key)?.content === source
+        ? []
+        : [{ file: it.file, source }];
+    }),
+  );
+  const load = (file: string, locale: string, namespace: string, content: string): (() => void) => {
     if (isNamespaceModuleSource(content, file)) acc.handles.add(file);
     let root: ParsedValueNode;
     try {
@@ -1359,7 +1374,7 @@ async function mergeCatalogFiles(
       flattenCatalogNode(root, namespace, { file, target, onDuplicate, keys });
     };
   };
-  const merges = await Promise.all(listed.map((it) => loadFile(it.file, it.locale, it.namespace)));
+  const merges = listed.map((it, at) => load(it.file, it.locale, it.namespace, contents[at] ?? ""));
   for (const merge of merges) merge();
   reportNamespaceOverlaps(listed, acc);
   // Merge order decides which value wins; a locale's files stay in path order for reports.

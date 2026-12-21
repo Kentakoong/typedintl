@@ -62,7 +62,8 @@ describe("the parse gate's processes", { timeout: 60_000 }, () => {
           workers: false,
         },
       );
-      expect(starts()).toBe(2);
+      // The catalogs the gate is not sure of are tried together, in one process.
+      expect(starts()).toBe(1);
     },
   );
 

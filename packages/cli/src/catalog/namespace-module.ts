@@ -1,7 +1,7 @@
 import type { Argument, Expression, Program, Statement } from "oxc-parser";
 import { parseCatalogModule } from "./parse-gate.js";
 
-export { parseCatalogModule } from "./parse-gate.js";
+export { parseCatalogModule, prepareCatalogModules } from "./parse-gate.js";
 import { buildLineStarts } from "./value-tree.js";
 
 /**
