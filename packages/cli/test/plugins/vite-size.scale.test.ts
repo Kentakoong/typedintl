@@ -52,12 +52,15 @@ const V031 = { rootFiles: 1, tablesGzip: 3190 };
  * the param check. Measured locally 12519 on Vite 8, 13143 on Vite 6, 12874 on Vite 7.
  * 0.6.0, +~40 B: `t()` keeps up to twice as many keys per scope (a second generation). Measured
  * locally 12559 on Vite 8, 13179 on Vite 6, 12918 on Vite 7.
+ * +~20 B: the store loads the bundled namespaces of a browser build in the page's locale (at
+ * startup, at hydration, and before a locale switch happens): three reads of the registry's list
+ * of them. Measured 12598 to 12601 on Vite 8 (12580 before), within the ceilings on Vite 6 and 7.
  */
 const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
-  vite: 12_590,
+  vite: 12_615,
   vite6: 13_215,
   vite7: 12_950,
-  vite83: 12_590,
+  vite83: 12_615,
 };
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;
