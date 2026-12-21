@@ -59,11 +59,6 @@ const (
 	CodeValidationMinLength Code = "validation.min_length"
 )
 
-// enumJSON holds every enum value as JSON, for the enum types' MarshalJSON to slice.
-var enumJSON = []byte("" +
-	`"characters""items"` + // length_unit
-	`"enterprise""free""pro"`) // plan_tier
-
 // LengthUnit is the length_unit enum.
 type LengthUnit string
 
@@ -77,9 +72,9 @@ const (
 func (v LengthUnit) MarshalJSON() ([]byte, error) {
 	switch v {
 	case LengthUnitCharacters:
-		return enumJSON[0:12:12], nil
+		return []byte(`"characters"`), nil
 	case LengthUnitItems:
-		return enumJSON[12:19:19], nil
+		return []byte(`"items"`), nil
 	}
 	return nil, enumError("length_unit", string(v))
 }
@@ -98,11 +93,11 @@ const (
 func (v PlanTier) MarshalJSON() ([]byte, error) {
 	switch v {
 	case PlanTierEnterprise:
-		return enumJSON[19:31:31], nil
+		return []byte(`"enterprise"`), nil
 	case PlanTierFree:
-		return enumJSON[31:37:37], nil
+		return []byte(`"free"`), nil
 	case PlanTierPro:
-		return enumJSON[37:42:42], nil
+		return []byte(`"pro"`), nil
 	}
 	return nil, enumError("plan_tier", string(v))
 }

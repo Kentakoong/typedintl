@@ -421,27 +421,11 @@ class GoEmitter {
     const enums = this.#model.enums;
     if (enums.length === 0) return [];
     const error = this.#full ? "enumError" : "typedintlEnumError";
-    const table = this.#full ? "enumJSON" : "typedintlEnumJSON";
-    // Every value JSON-encoded once (values are [A-Za-z0-9_], nothing to escape): MarshalJSON
-    // returns a slice of it, capped so an append copies, and allocates nothing.
-    const lines = [
-      `// ${table} holds every enum value as JSON, for the enum types' MarshalJSON to slice.`,
-      `var ${table} = []byte("" +`,
-      ...enums.map(
-        ({ name, values }, index) =>
-          `\t\`${values.map((value) => `"${value}"`).join("")}\`${index === enums.length - 1 ? ")" : " +"} // ${commentText(name)}`,
-      ),
-      "",
-    ];
-    let offset = 0;
-    const spans = enums.map(({ values }) =>
-      values.map((value) => {
-        const start = offset;
-        offset += value.length + 2;
-        return `${start}:${offset}:${offset}`;
-      }),
-    );
-    for (const [enumIndex, { name, values }] of enums.entries()) {
+    // Values are [A-Za-z0-9_]: their JSON is the value in quotes, with nothing to escape. Each
+    // MarshalJSON returns a fresh slice (one allocation), so a caller writing to it changes nothing
+    // else.
+    const lines: string[] = [];
+    for (const { name, values } of enums) {
       const type = this.#enumTypes.get(name) ?? "";
       const constants = this.#enumValues.get(name) ?? [];
       const rows = values.map((value, index) => [
@@ -463,7 +447,7 @@ class GoEmitter {
         "\tswitch v {",
         ...constants.flatMap((constant, index) => [
           `\tcase ${constant}:`,
-          `\t\treturn ${table}[${spans[enumIndex]?.[index] ?? ""}], nil`,
+          `\t\treturn []byte(\`"${values[index] ?? ""}"\`), nil`,
         ]),
         "\t}",
         `\treturn nil, ${error}(${quoteString(name)}, string(v))`,

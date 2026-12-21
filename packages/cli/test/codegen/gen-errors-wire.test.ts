@@ -604,6 +604,7 @@ const GO_ALLOCS_TEST = `package apierrors
 import (
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -625,8 +626,8 @@ func TestEnumMarshalJSON(t *testing.T) {
 			if err != nil || string(got) != string(want) || cap(got) != len(got) {
 				t.Errorf("%s %d: %s (cap %d), %v; want %s", name, index, got, cap(got), err, want)
 			}
-			if allocs := testing.AllocsPerRun(200, func() { _, _ = value.MarshalJSON() }); allocs != 0 {
-				t.Errorf("%s %d: MarshalJSON allocates %.0f times", name, index, allocs)
+			if allocs := testing.AllocsPerRun(200, func() { _, _ = value.MarshalJSON() }); allocs != 1 {
+				t.Errorf("%s %d: MarshalJSON allocates %.0f times, want 1", name, index, allocs)
 			}
 		}
 	}
@@ -639,6 +640,33 @@ func TestEnumMarshalJSON(t *testing.T) {
 	if err != nil || string(out) != \`{"tier":"pro"}\` {
 		t.Errorf("%s, %v", out, err)
 	}
+}
+
+// A caller may write to what MarshalJSON returns: no later marshal, here or in another
+// goroutine, sees it. Run with -race.
+func TestEnumMarshalJSONOwned(t *testing.T) {
+	var wg sync.WaitGroup
+	for worker := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 500 {
+				got, err := LengthUnitCharacters.MarshalJSON()
+				if err != nil || string(got) != \`"characters"\` {
+					t.Errorf("worker %d: %s, %v", worker, got, err)
+					return
+				}
+				got[1] = 'C'
+				got = append(got[:0], "overwritten"...)
+				out, err := json.Marshal(map[string]any{"u": LengthUnitCharacters, "t": PlanTierPro})
+				if err != nil || string(out) != \`{"t":"pro","u":"characters"}\` {
+					t.Errorf("worker %d: %s, %v (after writing %s)", worker, out, err, got)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func BenchmarkEnumMarshalJSON(b *testing.B) {
@@ -1158,7 +1186,7 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
     });
   }, 180_000);
 
-  it("RenderProblem without options allocates no more than before the options, and enum values encode without allocating", async () => {
+  it("RenderProblem without options allocates no more than before the options, and enum values encode in one allocation, owned by the caller", async () => {
     const dir = await goModule(FIXTURE, "package main\n\nfunc main() {}\n");
     writeFileSync(join(dir, "apierrors/alloc_test.go"), GO_ALLOCS_TEST);
     expect(run("gofmt", ["-l", "."], dir)).toBe("");
@@ -1168,7 +1196,7 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
         "test",
         "-count=1",
         "-run",
-        "TestRenderAllocations|TestEnumMarshalJSON",
+        "TestRenderAllocations|TestEnumMarshalJSON$",
         "-bench",
         "BenchmarkEnumMarshalJSON",
         "-benchtime",
@@ -1181,9 +1209,15 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
     expect(out).toMatch(/3 field errors: \d+ allocs/u);
     expect(out).toMatch(/--- PASS: TestEnumMarshalJSON/u);
     expect(out).toMatch(
-      /BenchmarkEnumMarshalJSON\S*\s+1000\s+\S+ ns\/op\s+0 B\/op\s+0 allocs\/op/u,
+      /BenchmarkEnumMarshalJSON\S*\s+1000\s+\S+ ns\/op\s+16 B\/op\s+1 allocs\/op/u,
     );
-  }, 180_000);
+    const raced = run(
+      "go",
+      ["test", "-race", "-run", "TestEnumMarshalJSONOwned", "-v", "./apierrors"],
+      dir,
+    );
+    expect(raced).toMatch(/--- PASS: TestEnumMarshalJSONOwned/u);
+  }, 240_000);
 
   it("--params none compiles in a package with its own New<Code> and params types", async () => {
     const dir = tempDir();
