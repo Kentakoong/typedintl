@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -357,6 +358,46 @@ export class NamespaceIndex {
     return found === undefined || !this.resolved.has(found.id)
       ? undefined
       : { locale: found.module.locale, id: found.id };
+  };
+
+  /**
+   * The namespaces an import resolved to, each with its definition module's id and its catalog
+   * files with their sizes: what the chunk grouping plans from. Empty before the listing.
+   */
+  resolvedNamespaces = (): readonly {
+    readonly id: string;
+    readonly define: string;
+    readonly files: readonly {
+      readonly file: string;
+      readonly locale: string;
+      readonly bytes: number;
+    }[];
+  }[] => {
+    const out: {
+      id: string;
+      define: string;
+      files: { file: string; locale: string; bytes: number }[];
+    }[] = [];
+    for (const [id, namespace] of this.indexed?.byId ?? []) {
+      if (!this.resolved.has(id)) continue;
+      const defaultFile = [...namespace.locales.values()].find(
+        (file) =>
+          this.indexed?.byFile.get(fileKey(file))?.defaultLocale ===
+          this.indexed?.byFile.get(fileKey(file))?.module.locale,
+      );
+      if (defaultFile === undefined) continue;
+      const files = [...namespace.locales].map(([locale, file]) => {
+        let bytes = 0;
+        try {
+          bytes = statSync(file).size;
+        } catch {
+          // A file that is gone counts for nothing: the build reports it.
+        }
+        return { file, locale, bytes };
+      });
+      out.push({ id, define: `${DEFINE_PREFIX}${defaultFile}`, files });
+    }
+    return out;
   };
 
   /** The id of the namespace a module uses: the module an import of its catalog resolved to. */
