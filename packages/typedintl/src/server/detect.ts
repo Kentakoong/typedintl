@@ -19,6 +19,7 @@ import {
   normalizeBasePath,
   stripBase,
 } from "../seo/path-locale.js";
+import { DOT_SEGMENT_RE } from "../seo/route-rules.js";
 
 export { decodeUnreserved, firstSegment, normalizeBasePath, stripBase };
 export { canonicalizeLocale, matchLocale, negotiateLocale, type MatchLocaleOptions };
@@ -205,9 +206,6 @@ export function parseAcceptLanguage(header: string | null | undefined): AcceptLa
 
   return dedupeByLocale(parsed);
 }
-
-/** A `.` or `..` segment, plain or escaped, between slashes (or backslashes, which URLs read as slashes). */
-const DOT_SEGMENT_RE = /(?:^|[/\\])(?:\.|%2e){1,2}(?:[/\\]|$)/iu;
 
 /**
  * The request's pathname, or `explicitPathname` (with a leading slash added when it has none) as

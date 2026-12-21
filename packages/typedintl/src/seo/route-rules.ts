@@ -32,3 +32,18 @@ export function isIgnoredRoutedPath(routed: string, ignored: IgnoredPaths | unde
     ? ignored(routed)
     : isFilePath(routed) || isIgnoredPath(routed, ignored);
 }
+
+/** A `.` or `..` segment, plain or escaped, between slashes (or backslashes, which URLs read as slashes). */
+export const DOT_SEGMENT_RE = /(?:^|[/\\])(?:\.|%2e){1,2}(?:[/\\]|$)/iu;
+
+/** The localized path (internal): base, locale, then the rest, with no repeated slashes. */
+export function localizedPath(
+  base: string,
+  locale: string,
+  rest: string,
+  trailingSlash: boolean,
+): string {
+  const path = `${base}/${locale}${rest}`.replaceAll(/\/{2,}/gu, "/");
+  if (trailingSlash) return path.endsWith("/") ? path : `${path}/`;
+  return path.length > 1 && path.endsWith("/") ? path.replace(/\/+$/u, "") : path;
+}

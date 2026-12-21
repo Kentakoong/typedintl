@@ -29,6 +29,7 @@ export {
   MissError,
   preloadAll,
   watchMisses,
+  type FailOnMisses,
   type FailOnMissesOptions,
   type MissKind,
   type MissMatch,

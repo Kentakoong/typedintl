@@ -221,15 +221,25 @@ export interface FailOnMissesOptions {
   readonly strict?: StrictMisses | undefined;
 }
 
+/** What {@link failOnMisses} returns: the recorder, and the way to take the set-up away. */
+export interface FailOnMisses extends MissRecorder {
+  /**
+   * Stops listening and stops failing tests, so a second set-up does not stack on this one. The
+   * runner's hook stays registered (a runner cannot drop one) but does nothing.
+   */
+  readonly stop: () => void;
+}
+
 /**
  * The whole set-up of "a test fails when it reads a message before its words loaded", in one call
  * from a test set-up file: a strict recorder hears the misses of every instance built with
  * `onMissing: relayMisses` (see {@link watchMisses}), and after each test it is verified, then
- * cleared. Takes the runner's `afterEach`, so `/testing` imports no test framework.
+ * cleared. Takes the runner's `afterEach`, so `/testing` imports no test framework. Call it once
+ * per set-up; call `stop()` before putting another in place.
  *
  * @param afterEach - The runner's `afterEach` (Vitest, Jest, `node:test`'s `afterEach`, ...).
  * @param options - `strict` kinds that fail a test.
- * @returns The recorder, for a test that wants to read what was recorded.
+ * @returns The recorder, for a test that wants to read what was recorded, with `stop()`.
  * @example
  * ```ts
  * // src/test-setup.ts
@@ -242,17 +252,25 @@ export interface FailOnMissesOptions {
 export function failOnMisses(
   afterEach: (hook: () => void) => unknown,
   options: FailOnMissesOptions = {},
-): MissRecorder {
+): FailOnMisses {
   const misses = createMissRecorder({ strict: options.strict ?? true });
-  watchMisses(misses.onMissing);
+  const unwatch = watchMisses(misses.onMissing);
+  let active = true;
   afterEach(() => {
+    if (!active) return;
     try {
       misses.verify();
     } finally {
       misses.clear();
     }
   });
-  return misses;
+  return {
+    ...misses,
+    stop: () => {
+      active = false;
+      unwatch();
+    },
+  };
 }
 
 /** Where the assertions read misses from: a recorder, a test instance, or a list of events. */

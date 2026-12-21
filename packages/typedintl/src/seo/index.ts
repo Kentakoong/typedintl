@@ -15,7 +15,7 @@ export {
 } from "./routes.js";
 
 export { localizeSiteHref, type LocalizeSiteHrefOptions } from "./href.js";
-export type { IgnoredPaths } from "./ignored-paths.js";
+export type { IgnoredPaths } from "./route-rules.js";
 
 export {
   getSeoMetadata,

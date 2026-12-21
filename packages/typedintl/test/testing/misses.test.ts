@@ -322,4 +322,29 @@ describe("failOnMisses", () => {
       strict.endTest();
     }).toThrow(MissError);
   });
+
+  it("does not stack: stop() takes its recorder and hook away and the one before listens again", () => {
+    const first = runner();
+    const second = runner();
+    const a = failOnMisses(first.afterEach);
+    const b = failOnMisses(second.afterEach);
+    relayMisses(unloaded);
+    // Only the newest recorder hears.
+    expect(a.events).toEqual([]);
+    expect(b.events).toEqual([unloaded]);
+    b.stop();
+    // Its hook is still registered but does nothing.
+    expect(() => {
+      second.endTest();
+    }).not.toThrow();
+    relayMisses(unloaded);
+    expect(a.events).toEqual([unloaded]);
+    a.stop();
+    relayMisses(unloaded);
+    expect(a.events).toEqual([unloaded]);
+    a.clear();
+    expect(() => {
+      first.endTest();
+    }).not.toThrow();
+  });
 });

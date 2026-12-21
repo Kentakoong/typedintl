@@ -1,4 +1,9 @@
-import { type IgnoredPaths, isIgnoredPath, isIgnoredRoutedPath } from "../seo/ignored-paths.js";
+import {
+  type IgnoredPaths,
+  isIgnoredPath,
+  isIgnoredRoutedPath,
+  localizedPath,
+} from "../seo/route-rules.js";
 import {
   type DetectLocaleConfig,
   type DetectLocaleResult,
@@ -174,13 +179,6 @@ export function preferredFor(
   ask: Parameters<typeof askPreferred>[0] | undefined,
 ): string | undefined | Promise<string | undefined> {
   return ask === undefined || isIgnoredRequest(request, config) ? undefined : askPreferred(ask);
-}
-
-/** The localized path: base, locale, then the rest, with no repeated slashes. */
-function localizedPath(base: string, locale: string, rest: string, trailingSlash: boolean): string {
-  const path = `${base}/${locale}${rest}`.replaceAll(/\/{2,}/gu, "/");
-  if (trailingSlash) return path.endsWith("/") ? path : `${path}/`;
-  return path.length > 1 && path.endsWith("/") ? path.replace(/\/+$/u, "") : path;
 }
 
 /**
