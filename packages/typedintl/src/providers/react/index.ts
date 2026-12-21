@@ -701,10 +701,12 @@ export type ReactErrorsPart<TRegistry> = [TRegistry] extends [never]
          * The error client of the nearest `IntlProvider`'s instance. Re-renders on locale change
          * and returns a new client then, so memoized `present()` / `message()` results recompute.
          *
-         * Never suspends and never starts a load by itself. For a registry given as a loader it
-         * renders again when the registry arrives; the client's first use (`parse`, `present`,
-         * ...) or `preload()` starts the load. `{ suspense: true }` waits for it instead (React
-         * 19, under a `Suspense` boundary).
+         * Never suspends by default. For a registry given as a loader it starts no load at mount:
+         * the client's first use (`parse`, `present`, ...) or `preload()` does, and the component
+         * renders again when the registry arrives. The messages of an error namespace value
+         * (`bindErrors(registry, { namespace })`) load at mount and the component renders again
+         * when they arrive. `{ suspense: true }` waits for the registry and those messages instead
+         * (React 19, under a `Suspense` boundary).
          */
         readonly useErrorClient: (options?: UseErrorClientOptions) => ErrorClient<TRegistry>;
       }
@@ -738,10 +740,11 @@ function useBoundErrorClient(binding: ErrorBindingLike, suspense: boolean): unkn
 }
 
 /**
- * Wait until the error namespaces' messages loaded, keep them loaded while mounted and record them
- * for the page, as `useTranslations(namespace)` does for one namespace.
+ * Start loading the error namespaces' messages, keep them loaded while mounted and record them for
+ * the page, as `useTranslations(namespace)` does for one namespace. The component renders again
+ * when they arrive; with `suspense` the render waits for the first one still loading.
  */
-function useErrorNamespaces(values: readonly Namespace[]): void {
+function useErrorNamespaces(values: readonly Namespace[], suspense: boolean): void {
   const { intl, namespaceSet } = useIntlContext();
   // Re-render when a namespace loads or the locale changes.
   useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
@@ -756,12 +759,12 @@ function useErrorNamespaces(values: readonly Namespace[]): void {
       for (const release of releases) if (isFn(release)) release();
     };
   }, [retain, joined]);
-  // Every namespace starts loading now; the render waits for the first one still loading.
+  // Every namespace starts loading now.
   const ensure: unknown = Reflect.get(intl, ENSURE_NAMESPACE);
   const loading = isFn(ensure) ? keys.map((key): unknown => ensure(key)) : [];
   useNamespaceWait(
-    loading.find((value) => isThenable(value)),
-    "useErrorClient",
+    suspense ? loading.find((value) => isThenable(value)) : undefined,
+    "useErrorClient({ suspense: true })",
   );
   for (const key of keys) namespaceSet?.record(intl.getLocale(), key);
 }
@@ -805,10 +808,12 @@ export function createReactI18n<
             values.length === 0
               ? (options?: UseErrorClientOptions) =>
                   useBoundErrorClient(binding, options?.suspense === true)
-              : // Namespace values: wait until their messages loaded (and record them for the page).
+              : // Namespace values: load their messages (and record them for the page); with
+                // `suspense`, wait for them.
                 (options?: UseErrorClientOptions) => {
-                  useErrorNamespaces(values);
-                  return useBoundErrorClient(binding, options?.suspense === true);
+                  const suspense = options?.suspense === true;
+                  useErrorNamespaces(values, suspense);
+                  return useBoundErrorClient(binding, suspense);
                 },
         };
   return retypeAtBoundary({ ...i18n, ...createReactIntl(i18n.intl), ...errorHooks });

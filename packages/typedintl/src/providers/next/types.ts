@@ -261,8 +261,9 @@ export type NextErrorsPart<TRegistry, TLocale extends string> = [TRegistry] exte
         /**
          * Client-only: the error client of the nearest `IntlProvider`'s locale, recreated when the
          * locale changes (throws on the server; use `getErrorClient()` there). Never suspends
-         * and never starts a load by itself: for a registry given as a loader it renders again
-         * when the registry arrives. `{ suspense: true }` waits for it (React 19).
+         * by default and starts no load at mount: for a registry given as a loader it renders
+         * again when the registry arrives, after the client's first use or `preload()` started
+         * the load. `{ suspense: true }` waits for it (React 19).
          */
         readonly useErrorClient: (options?: UseErrorClientOptions) => ErrorClient<TRegistry>;
       }

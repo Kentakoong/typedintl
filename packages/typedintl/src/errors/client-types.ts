@@ -380,7 +380,8 @@ export interface ErrorClientBaseOptions<TRegistry extends ErrorRegistry> {
 }
 
 /**
- * The registry a loaded module holds: the module itself, its `default` export when that is a
+ * The registry a loaded module holds. It must be made by `defineErrors` (a clone, a JSON round trip
+ * or a spread copy loses its mark and fails the load): the module itself, its `default` export when that is a
  * registry, else its one registry export (the generated module, `() => import("./api-errors")`).
  * A module with several registry exports and no default fails the load (`registry-load-failed`,
  * naming the exports); pick the one it means: `() => import("./api-errors").then((module) => module.apiErrors)`.
