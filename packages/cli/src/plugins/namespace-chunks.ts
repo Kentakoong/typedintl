@@ -57,6 +57,12 @@ export interface CollectOptions {
   readonly moduleInfo?: ((moduleId: string) => ModuleLinks | null) | undefined;
   /** The namespaces whose words are files of the build, not modules of a chunk. */
   readonly words?: Readonly<Record<string, WordsEntry>> | undefined;
+  /**
+   * The namespace module at a module id that holds a bundled namespace's words, if it is one.
+   * Where the entry holds the namespace (its main language), the chunks of its other locales
+   * are what the app loads in that locale as it starts.
+   */
+  readonly bundledIn?: ((moduleId: string) => NamespaceModule | undefined) | undefined;
 }
 
 /** What {@link CollectOptions.moduleInfo} gives of a module. */
@@ -127,10 +133,51 @@ export function collectNamespaceChunks(
     catalogOf: options.catalogOf,
     dynamicImportsOf: (moduleId) => options.moduleInfo?.(moduleId)?.dynamicallyImportedIds ?? [],
   });
+  const eager = eagerChunks(sorted, options.bundledIn, initial, (names) =>
+    [...closure(names)].filter((name) => !initial.has(name)).map((name) => indexOf(name)),
+  );
   // Nothing to hint at all: the empty map (a server then renders no hints).
-  return files.length === 0
-    ? { base: options.base, files, locales: {} }
-    : { base: options.base, files, locales, code };
+  if (files.length === 0) return { base: options.base, files, locales: {} };
+  return eager === undefined
+    ? { base: options.base, files, locales, code }
+    : { base: options.base, files, locales, code, eager };
+}
+
+/**
+ * Locale → the chunks (as `indexesOf` numbers them) of the words of the bundled namespaces the
+ * entry holds, in the locales it does not hold. A bundled namespace only a lazy page imports
+ * loads with that page, not as the app starts: it is left out.
+ */
+function eagerChunks(
+  sorted: readonly BuiltChunk[],
+  bundledIn: CollectOptions["bundledIn"],
+  initial: ReadonlySet<string>,
+  indexesOf: (names: readonly string[]) => number[],
+): Record<string, number[]> | undefined {
+  if (bundledIn === undefined) return undefined;
+  const atStart = new Set<string>();
+  const held: { readonly module: NamespaceModule; readonly chunk: string }[] = [];
+  for (const chunk of sorted) {
+    for (const moduleId of chunk.moduleIds) {
+      const module = bundledIn(moduleId);
+      if (module === undefined) continue;
+      if (initial.has(chunk.fileName)) atStart.add(module.id);
+      else held.push({ module, chunk: chunk.fileName });
+    }
+  }
+  const byLocale = new Map<string, Set<string>>();
+  for (const { module, chunk } of held) {
+    if (!atStart.has(module.id)) continue;
+    let names = byLocale.get(module.locale);
+    if (names === undefined) byLocale.set(module.locale, (names = new Set()));
+    names.add(chunk);
+  }
+  const out: Record<string, number[]> = {};
+  for (const locale of [...byLocale.keys()].toSorted(byCodeUnit)) {
+    const indexes = indexesOf([...(byLocale.get(locale) ?? [])]);
+    if (indexes.length > 0) out[locale] = indexes;
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 /** Locale → namespace id → its words file. */
@@ -302,8 +349,10 @@ const isIndexList = (value: unknown): boolean =>
  */
 export function isNamespaceChunks(value: unknown): value is NamespaceChunks {
   if (!isRecord(value)) return false;
-  const { base, files, locales, code } = value;
+  const { base, files, locales, code, eager } = value;
   return (
+    (eager === undefined ||
+      (isRecord(eager) && Object.values(eager).every((list) => isIndexList(list)))) &&
     (code === undefined ||
       (isRecord(code) &&
         Object.values(code).every(

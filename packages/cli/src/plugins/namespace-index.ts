@@ -315,9 +315,25 @@ export class NamespaceIndex {
    * definition, which is loaded each time, says it too.
    */
   async used(file: string, id: string): Promise<void> {
-    if (await this.isBundled(file)) this.resolved.delete(id);
-    else this.resolved.add(id);
+    if (await this.isBundled(file)) {
+      this.resolved.delete(id);
+      this.bundledIds.add(id);
+    } else {
+      this.resolved.add(id);
+      this.bundledIds.delete(id);
+    }
   }
+
+  /** Ids of the bundled namespaces an import resolved to. */
+  private readonly bundledIds = new Set<string>();
+
+  /** The namespace module of a module id that holds a bundled namespace's words, if it is one. */
+  bundledIn = (moduleId: string): { readonly locale: string; readonly id: string } | undefined => {
+    const found = this.indexed?.byFile.get(fileKey(cleanModuleId(moduleId)));
+    return found !== undefined && this.bundledIds.has(found.id)
+      ? { locale: found.module.locale, id: found.id }
+      : undefined;
+  };
 
   /**
    * Ids of the namespaces an import resolved to, whose words load. The chunk map and the words

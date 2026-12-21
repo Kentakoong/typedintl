@@ -303,3 +303,59 @@ test("a component that only calls useErrorClient gets the registry and the error
   await expect(page.getByTestId("cart-problem")).toContainText("Cart is full");
   await expect(page.getByTestId("cart-problem-live")).toContainText("You can add at most 7 items.");
 });
+
+test("a page in another language hints its bundled words, which the browser fetches with the entry", async ({
+  page,
+  request,
+}, info) => {
+  test.skip(modeOf(info) !== "build", "preload hints come from the client build's chunk map");
+  const FATAL_DE = "Da ist etwas schiefgelaufen.";
+  const hintsOf = async (path: string): Promise<string[]> => {
+    const html = await (await request.get(path)).text();
+    const head = html.slice(0, html.indexOf("</head>"));
+    return [...head.matchAll(/<link rel="modulepreload"[^>]* href="([^"]+)"/gu)].map(
+      (match) => match[1] ?? "",
+    );
+  };
+  const holding = async (hrefs: readonly string[]): Promise<string[]> => {
+    const bodies = await Promise.all(
+      hrefs.map(async (href) => ({ href, body: await (await request.get(href)).text() })),
+    );
+    return bodies.filter(({ body }) => body.includes(FATAL_DE)).map(({ href }) => href);
+  };
+  // The German page hints the chunk of the German words; the English page (the main language,
+  // which the entry holds) hints no chunk of them.
+  const hinted = await holding(await hintsOf("/de"));
+  expect(hinted).toHaveLength(1);
+  expect(await holding(await hintsOf("/en"))).toEqual([]);
+
+  // Every other script is held back until the hinted chunk was asked for: no code of the app has
+  // run by then, so the request is the hint's. Left to the app, it would come after the entry.
+  const asked: string[] = [];
+  let seen: (() => void) | undefined;
+  const hintFetched = new Promise<void>((resolve) => {
+    seen = resolve;
+  });
+  let early = true;
+  await page.route("**/*.js", async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === hinted[0]) {
+      asked.push(url.pathname);
+      seen?.();
+      return route.fallback();
+    }
+    const timedOut = await Promise.race([
+      hintFetched.then(() => false),
+      new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(true), 5000);
+      }),
+    ]);
+    if (timedOut) early = false;
+    return route.fallback();
+  });
+  await page.goto("/de");
+  await hydrated(page);
+  expect(early, "the bundled words were requested before any script arrived").toBe(true);
+  // And once: the app's own load of them reuses the hinted request.
+  expect(asked).toEqual([hinted[0]]);
+});

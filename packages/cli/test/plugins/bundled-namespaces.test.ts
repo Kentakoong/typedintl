@@ -109,7 +109,7 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
   );
 
   it(
-    "server build: the same words, in the code; a cold page hints the words that load, not these",
+    "server build: the same words, in the code; a page hints the words that load, and these in its locale",
     async () => {
       const root = fixtureCopy("ns-bundled");
       const client = await buildApp(root, { name: "client", vite, entry: "src/app.mjs" });
@@ -129,14 +129,23 @@ describe.skipIf(!existsSync(coreDist)).each(MAJORS)("%s: a bundled namespace", (
       expect(map).not.toContain(":fatal");
       const ids = Object.values(namespacesOn("bundledImports")).map((found) => found?.id ?? "");
       expect(ids).toHaveLength(2);
-      expect(Reflect.apply(links, undefined, [{ de: ids }])).toEqual([
-        {
-          rel: "preload",
-          as: "fetch",
-          crossOrigin: "anonymous",
-          href: `/${filesWith(client, "Trautes Heim")[0] ?? "?"}`,
-        },
-      ]);
+      const loads = {
+        rel: "preload",
+        as: "fetch",
+        crossOrigin: "anonymous",
+        href: `/${filesWith(client, "Trautes Heim")[0] ?? "?"}`,
+      };
+      // The chunk of the bundled words in the page's locale, which the browser loads as the app
+      // starts: hinted first, on every page of the locale, whatever it rendered.
+      const bundled = {
+        rel: "modulepreload",
+        href: `/${filesWith(client, "Etwas ist kaputt")[0] ?? "?"}`,
+      };
+      expect(Reflect.apply(links, undefined, [{ de: ids }])).toEqual([bundled, loads]);
+      expect(Reflect.apply(links, undefined, [{}, { locale: "de" }])).toEqual([bundled]);
+      // The main language's are in the entry, and Thai has no file: nothing to hint.
+      expect(Reflect.apply(links, undefined, [{}, { locale: "en" }])).toEqual([]);
+      expect(Reflect.apply(links, undefined, [{}, { locale: "th" }])).toEqual([]);
     },
     TIMEOUT,
   );
