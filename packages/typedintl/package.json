@@ -180,7 +180,7 @@
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@typedintl/shared": "workspace:*",
-    "jsdom": "^31.2.0",
+    "jsdom": "^31.3.0",
     "react-hook-form": "^7.93.0",
     "zod": "^4.6.7"
   },

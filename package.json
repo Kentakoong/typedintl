@@ -29,12 +29,12 @@
     "examples:test": "pnpm -r --workspace-concurrency=1 --filter \"./examples/**\" --if-present test"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "^3.2.0",
     "@playwright/test": "^1.66.0",
     "@tsconfig/node24": "^24.0.6",
     "@tsconfig/strictest": "^2.0.9",
     "@typedintl/shared": "workspace:*",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitest/coverage-v8": "^5.1.2",
@@ -44,8 +44,8 @@
     "oxlint-tsgolint": "^7.0.2009",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tsdown": "^0.23.8",
-    "tsx": "^4.23.15",
+    "tsdown": "^0.23.10",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "zod": "^4.6.7"
