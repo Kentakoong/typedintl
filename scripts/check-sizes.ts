@@ -461,7 +461,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +76 B: `pathLocale` reads alias tags as routing does, `withLocale.unsafe` leaves outside links as they are, `og:locale` adds no territory to `und`, and only Chinese is named by its script. Measured 4520 B + ~1%.
     // +65 B: `getLocaleName` names `id` and `ms` as users read them (`Bahasa Indonesia`). Measured 4599 B + ~1%.
     // +49 B: a region-qualified tag in its own language keeps its region (`Bahasa Indonesia (Indonesia)`). Measured 4648 B + ~1%.
-    maxGzipBytes: 4695,
+    // +448 B: `localizeSiteHref` (~730 B alone, with the ignored-path and file rules it shares with routing). Measured 5118 B + ~1%.
+    maxGzipBytes: 5170,
   },
   {
     // The locale of a pathname without the route table: no `defineLocalizedRoutes`. Tags compare
@@ -479,6 +480,14 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineLocalizedRoutes"],
     // Measured 2761 B + ~1%.
     maxGzipBytes: 2790,
+  },
+  {
+    // The stored-link localizer beside the routes it takes: its own code and the ignored-path and
+    // file rules routing shares. Shaken out of an app that omits it. Measured 733 B + ~1%.
+    name: "@typedintl/core/seo (localizeSiteHref)",
+    entry: "packages/typedintl/dist/seo/index.js",
+    exports: ["localizeSiteHref"],
+    maxGzipBytes: 740,
   },
   {
     name: "@typedintl/core/seo (pathLocale + defineLocalizedRoutes)",

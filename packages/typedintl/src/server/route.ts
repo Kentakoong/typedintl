@@ -1,3 +1,4 @@
+import { type IgnoredPaths, isIgnoredPath, isIgnoredRoutedPath } from "../seo/ignored-paths.js";
 import {
   type DetectLocaleConfig,
   type DetectLocaleResult,
@@ -10,8 +11,7 @@ import {
   stripBase,
 } from "./detect.js";
 
-/** Paths the locale redirect leaves alone: prefixes (`"/api"`) or a test of the path. */
-export type IgnoredPaths = readonly string[] | ((pathname: string) => boolean);
+export { type IgnoredPaths, isIgnoredPath };
 
 /**
  * Locale routing for apps whose page URLs start with the locale (`/th/courses`, or
@@ -80,26 +80,6 @@ export interface LocaleRoute<TLocale extends string = string> extends DetectLoca
   redirect: Response | undefined;
 }
 
-/** Whether `pathname` is one of the `ignored` prefixes or under one, ignoring case (internal). */
-export function isIgnoredPath(pathname: string, ignored: IgnoredPaths | undefined): boolean {
-  if (ignored === undefined) return false;
-  if (typeof ignored === "function") return ignored(pathname);
-  const path = pathname.toLowerCase();
-  return ignored.some((entry) => {
-    const prefix = normalizeBasePath(entry).toLowerCase();
-    return prefix.length > 0 && (path === prefix || path.startsWith(`${prefix}/`));
-  });
-}
-
-/**
- * A file, not a page: a static asset's extension (`/favicon.ico`, `/assets/app.js`), or a path
- * under `/.well-known`. Any other dot is a page's (`/users/john.doe`, `/blog/node.js-tips`).
- */
-const isFilePath = (pathname: string): boolean =>
-  /\.(?:7z|a?png|aac|apk|avif|bmp|bz2|c?js|css|csv|cur|(?:doc|ppt|xls)x|dmg|epub|eot|exe|flac|gif|gl(?:b|tf)|gz|heic|html?|ics|ico|jfif|jpe?g|jsonld?|jxl|m4[av]|map|md|mjs|mov|mp[34]|og[gv]|opus|otf|pdf|rar|rss|srt|svgz?|tar|tgz|tiff?|ttf|txt|vtt|wasm|wav|web[amp]|webmanifest|woff2?|xml|ya?ml|zip)$|^\/\.well-known(?:\/|$)/iu.test(
-    pathname,
-  );
-
 /** What {@link locate} reads of the routing config. */
 type RoutePathConfig = Pick<
   LocaleRouteConfig,
@@ -135,10 +115,7 @@ function locate(
   const plain = raw.startsWith(decoded.slice(0, at));
   const routed = decoded.slice(at) || "/";
   const { ignoredPaths } = config;
-  const ignored =
-    typeof ignoredPaths === "function"
-      ? ignoredPaths(routed)
-      : isFilePath(routed) || isIgnoredPath(routed, ignoredPaths);
+  const ignored = isIgnoredRoutedPath(routed, ignoredPaths);
   return { segment, pathname: (plain && raw.slice(at)) || routed, ignored, plain };
 }
 

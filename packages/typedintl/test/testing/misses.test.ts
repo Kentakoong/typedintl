@@ -11,6 +11,7 @@ import {
   createTestIntl,
   expectMiss,
   expectNoMisses,
+  failOnMisses,
   MissError,
   preloadAll,
   watchMisses,
@@ -269,5 +270,56 @@ describe("watchMisses", () => {
     stopA();
     loose("three");
     expect(heard).toEqual(["c:one", "a:two"]);
+  });
+});
+
+/** A runner's `afterEach`: the hooks it registered, and what it does when a test ends. */
+const runner = () => {
+  const hooks: (() => void)[] = [];
+  return {
+    afterEach: (hook: () => void) => hooks.push(hook),
+    endTest: () => {
+      for (const hook of hooks) hook();
+    },
+  };
+};
+
+describe("failOnMisses", () => {
+  it("fails the test that read a message before its namespace loaded, then starts the next clean", () => {
+    const test = runner();
+    const misses = failOnMisses(test.afterEach);
+    relayMisses(unloaded);
+    expect(misses.events).toEqual([unloaded]);
+    expect(() => {
+      test.endTest();
+    }).toThrow(MissError);
+    // Cleared although verify threw.
+    expect(misses.events).toEqual([]);
+    expect(() => {
+      test.endTest();
+    }).not.toThrow();
+  });
+
+  it("hears an instance built with relayMisses, and lets other kinds through unless strict names them", () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: { hi: "Hi" } },
+      onMissing: relayMisses,
+    });
+    const loose: (key: string) => unknown = intl.t;
+    const lenient = runner();
+    const heard = failOnMisses(lenient.afterEach);
+    loose("nope");
+    expect(heard.of({ kind: "missing", key: "nope" })).toHaveLength(1);
+    expect(() => {
+      lenient.endTest();
+    }).not.toThrow();
+
+    const strict = runner();
+    failOnMisses(strict.afterEach, { strict: ["missing"] });
+    loose("nope");
+    expect(() => {
+      strict.endTest();
+    }).toThrow(MissError);
   });
 });

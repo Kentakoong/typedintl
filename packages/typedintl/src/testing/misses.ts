@@ -215,6 +215,46 @@ export function watchMisses(listener: (event: MissingTranslationEvent) => void):
   };
 }
 
+/** Options for {@link failOnMisses}. */
+export interface FailOnMissesOptions {
+  /** The kinds of miss that fail a test. @default true (a read before its namespace loaded) */
+  readonly strict?: StrictMisses | undefined;
+}
+
+/**
+ * The whole set-up of "a test fails when it reads a message before its words loaded", in one call
+ * from a test set-up file: a strict recorder hears the misses of every instance built with
+ * `onMissing: relayMisses` (see {@link watchMisses}), and after each test it is verified, then
+ * cleared. Takes the runner's `afterEach`, so `/testing` imports no test framework.
+ *
+ * @param afterEach - The runner's `afterEach` (Vitest, Jest, `node:test`'s `afterEach`, ...).
+ * @param options - `strict` kinds that fail a test.
+ * @returns The recorder, for a test that wants to read what was recorded.
+ * @example
+ * ```ts
+ * // src/test-setup.ts
+ * import { failOnMisses } from "@typedintl/core/testing";
+ * import { afterEach } from "vitest";
+ *
+ * failOnMisses(afterEach);
+ * ```
+ */
+export function failOnMisses(
+  afterEach: (hook: () => void) => unknown,
+  options: FailOnMissesOptions = {},
+): MissRecorder {
+  const misses = createMissRecorder({ strict: options.strict ?? true });
+  watchMisses(misses.onMissing);
+  afterEach(() => {
+    try {
+      misses.verify();
+    } finally {
+      misses.clear();
+    }
+  });
+  return misses;
+}
+
 /** Where the assertions read misses from: a recorder, a test instance, or a list of events. */
 export type MissSource =
   | MissRecorder

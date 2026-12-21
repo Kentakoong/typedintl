@@ -11,6 +11,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** A message and values known only at run time: typed as plain strings and records. */
+const fill = (message: string, values: Readonly<Record<string, unknown>> | undefined): string =>
+  formatMessage(message, values, "en");
+
 describe("formatMessage", () => {
   it("formats plurals, selects, numbers and quoting in one locale", () => {
     const cart = "{count, plural, =0 {No items} one {# item} other {# items}} in {name}'s cart";
@@ -97,5 +101,31 @@ describe("formatMessage", () => {
       "Not compiled {n, number}",
     );
     expect(String(warn.mock.calls[0]?.[0])).toContain("not a compiled catalog message");
+  });
+
+  describe("filling named parts for text outside an instance", () => {
+    it("leaves a part with no value as written", () => {
+      expect(fill("Hi {name}, see {link}", { name: "Ada" })).toBe("Hi Ada, see {link}");
+      expect(fill("Hi {name}", undefined)).toBe("Hi {name}");
+      expect(fill("Hi {name}", { name: undefined })).toBe("Hi {name}");
+      expect(fill("Hi {name}", { name: null })).toBe("Hi {name}");
+    });
+
+    it("prints a value as sent and never reads it as a part", () => {
+      expect(fill("Hi {name} ({other})", { name: "{other} {name}", other: "X" })).toBe(
+        "Hi {other} {name} (X)",
+      );
+    });
+
+    it("counts only a value's own names, never an inherited one", () => {
+      const inherited: Readonly<Record<string, unknown>> = {
+        __proto__: { name: "from the prototype" },
+      };
+      expect(fill("{constructor} {toString} {__proto__} {hasOwnProperty}", {})).toBe(
+        "{constructor} {toString} {__proto__} {hasOwnProperty}",
+      );
+      expect(fill("Hi {name}", inherited)).toBe("Hi {name}");
+      expect(fill("Hi {name}", { name: "Ada" })).toBe("Hi Ada");
+    });
   });
 });
