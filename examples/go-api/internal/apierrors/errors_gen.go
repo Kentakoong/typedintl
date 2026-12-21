@@ -352,7 +352,8 @@ func FieldValidationType(field string, p ValidationTypeParams) FieldError {
 	return FieldError{Field: field, Code: CodeValidationType, Params: p}
 }
 
-// Registry is the metadata of every code of the contract.
+// Registry is the metadata of every code of the contract. It is read-only: it is read from
+// every goroutine (the runtime's too), so do not modify it or the slices and maps in it.
 var Registry = map[Code]Meta{
 	CodeAuthEmailTaken: {
 		Origin:  "server",
@@ -522,7 +523,8 @@ var Registry = map[Code]Meta{
 }
 
 // Enums are the values of every enum of the contract (what ParamSpec.Enum names), by
-// registry name, in the contract's order.
+// registry name, in the contract's order. They are read-only: do not modify the map or its
+// slices.
 var Enums = map[string][]string{
 	"length_unit": {"characters", "items"},
 }

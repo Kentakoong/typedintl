@@ -79,7 +79,8 @@ class Meta:
     """Registry metadata of one code.
 
     `params` are its declared params (required ones first, then optional ones, each by wire
-    name); `extensions` are its vendor fields (x-*) as JSON values, by name.
+    name); `extensions` are its vendor fields (x-*) as JSON values, by name. Read-only: the
+    `extensions` mapping is shared with `REGISTRY`, so do not modify it.
     """
 
     origin: str
@@ -167,6 +168,8 @@ class ValidationMinLengthParams(TypedDict):
     unit: NotRequired[LengthUnit]
 
 
+# Metadata of every code of the contract. Read-only: it is read from every thread (the
+# runtime's too), so do not modify it or the mappings in it.
 REGISTRY: Final[Mapping[str, Meta]] = {
     "auth.email_taken": Meta(
         origin="server",
@@ -303,6 +306,7 @@ REGISTRY: Final[Mapping[str, Meta]] = {
 }
 
 # Values of every enum (what ParamSpec.enum names), by registry name, in the contract's order.
+# Read-only: do not modify it.
 ENUMS: Final[Mapping[str, tuple[str, ...]]] = {
     "length_unit": ("characters", "items"),
     "plan_tier": ("enterprise", "free", "pro"),

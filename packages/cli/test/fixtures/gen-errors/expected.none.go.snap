@@ -162,7 +162,8 @@ type ValidationMinLengthParams struct {
 	Unit *LengthUnit `json:"unit,omitempty"`
 }
 
-// Registry is the metadata of every code of the contract.
+// Registry is the metadata of every code of the contract. It is read-only: it is read from
+// every goroutine (the runtime's too), so do not modify it or the slices and maps in it.
 var Registry = map[Code]Meta{
 	CodeAuthEmailTaken: {
 		Origin:     "server",
@@ -273,7 +274,8 @@ var Registry = map[Code]Meta{
 }
 
 // Enums are the values of every enum of the contract (what ParamSpec.Enum names), by
-// registry name, in the contract's order.
+// registry name, in the contract's order. They are read-only: do not modify the map or its
+// slices.
 var Enums = map[string][]string{
 	"length_unit": {"characters", "items"},
 	"plan_tier":   {"enterprise", "free", "pro"},
@@ -281,6 +283,7 @@ var Enums = map[string][]string{
 
 // Meta is the registry metadata of one code. Params are its declared params (required ones first,
 // then optional ones, each by wire name); Extensions are its vendor fields (x-*) as JSON, by name.
+// Both are shared with Registry and read-only: do not modify them.
 type Meta struct {
 	Origin      string
 	Status      int

@@ -15,6 +15,7 @@ import (
 
 // Meta is the registry metadata of one code. Params are its declared params (required ones first,
 // then optional ones, each by wire name); Extensions are its vendor fields (x-*) as JSON, by name.
+// Both are shared with Registry and read-only: do not modify them.
 type Meta struct {
 	Origin      string
 	Status      int

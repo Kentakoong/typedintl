@@ -502,6 +502,7 @@ class PyEmitter {
     });
     return [
       "# Values of every enum (what ParamSpec.enum names), by registry name, in the contract's order.",
+      "# Read-only: do not modify it.",
       "ENUMS: Final[Mapping[str, tuple[str, ...]]] = {",
       ...entries,
       "}",
@@ -744,7 +745,11 @@ class PyEmitter {
   }
 
   #registry(): string[] {
-    const lines = ["REGISTRY: Final[Mapping[str, Meta]] = {"];
+    const lines = [
+      "# Metadata of every code of the contract. Read-only: it is read from every thread (the",
+      "# runtime's too), so do not modify it or the mappings in it.",
+      "REGISTRY: Final[Mapping[str, Meta]] = {",
+    ];
     for (const code of this.#model.codes) {
       const args = [`origin=${quoteString(code.origin)}`, `surface=${quoteString(code.surface)}`];
       if (code.status !== undefined) args.push(`status=${code.status}`);

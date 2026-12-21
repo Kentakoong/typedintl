@@ -58,7 +58,8 @@ class Meta:
     """Registry metadata of one code.
 
     `params` are its declared params (required ones first, then optional ones, each by wire
-    name); `extensions` are its vendor fields (x-*) as JSON values, by name.
+    name); `extensions` are its vendor fields (x-*) as JSON values, by name. Read-only: the
+    `extensions` mapping is shared with `REGISTRY`, so do not modify it.
     """
 
     origin: str

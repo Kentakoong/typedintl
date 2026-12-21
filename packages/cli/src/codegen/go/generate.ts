@@ -559,7 +559,8 @@ class GoEmitter {
 
   #registry(): string[] {
     const lines = [
-      "// Registry is the metadata of every code of the contract.",
+      "// Registry is the metadata of every code of the contract. It is read-only: it is read from",
+      "// every goroutine (the runtime's too), so do not modify it or the slices and maps in it.",
       `var Registry = map[${this.#code}]Meta{`,
     ];
     for (const code of this.#model.codes) {
@@ -592,7 +593,8 @@ class GoEmitter {
     ]);
     lines.push(
       "// Enums are the values of every enum of the contract (what ParamSpec.Enum names), by",
-      "// registry name, in the contract's order.",
+      "// registry name, in the contract's order. They are read-only: do not modify the map or its",
+      "// slices.",
       ...(enums.length === 0
         ? ["var Enums = map[string][]string{}"]
         : [
