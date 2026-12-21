@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-unsafe-call, typescript/no-unsafe-member-access -- An untyped JavaScript fixture: it is built, not type-checked. */
 // The smallest intl an error client reads: the messages of one catalog, by key.
 const MESSAGES = {
   "errors.billing.card_declined_marker.message": "Card {brand} was declined.",
