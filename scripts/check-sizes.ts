@@ -437,8 +437,8 @@ const BUDGETS: readonly SizeBudget[] = [
     name: "@typedintl/core/seo (getLocaleName)",
     entry: "packages/typedintl/dist/seo/index.js",
     exports: ["getLocaleName"],
-    // Measured 575 B + ~1%.
-    maxGzipBytes: 585,
+    // Measured 575 B + ~1%; +~20 B: the legacy `in` reads as `id`. Measured 595 B.
+    maxGzipBytes: 600,
   },
   {
     name: "@typedintl/core/seo (getLocaleInfo)",
