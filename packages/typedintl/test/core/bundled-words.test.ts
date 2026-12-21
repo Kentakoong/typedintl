@@ -771,6 +771,8 @@ function partialBundled(id: string, gate: { fail?: boolean } = {}) {
 /** A browser's app whose locales fall back to German before the main language. */
 function germanFirst() {
   registry().watchers.clear();
+  // No page of another test: its `onLoadError` would hear of this one's files.
+  delete registry().carried;
   const i18n = inBrowser(() =>
     defineI18n({ load: namespaces(), locales: ["en", "de", "th"], fallbackLocale: "de" }),
   );
@@ -881,7 +883,10 @@ describe("a bundled namespace of a browser build whose words failed to load whil
         expect.arrayContaining([{ locale: "th", namespaces: ["rl1:fatal"] }]),
       );
       const told = failures().length;
-      expect(onLoadError.mock.calls[0]?.[0]).toEqual(new Error("503"));
+      const first = onLoadError.mock.calls.find(([, failure]) =>
+        JSON.stringify(failure).includes("rl1:fatal"),
+      );
+      expect(first?.[0]).toEqual(new Error("503"));
       await thai.loadNamespace(other);
       await flush();
       expect(thai.t.scope(made.handle)("title")).toBe(EN.title);
@@ -915,6 +920,49 @@ describe("a bundled namespace of a browser build whose words failed to load whil
           },
         ),
       ).rejects.toBe(stop);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("a failed file of a bundled namespace, beyond its own locale and before a page hydrates", () => {
+  it("a load in the page's locale asks again for the fallback locale's failed file", async () => {
+    try {
+      const gate: { fail?: boolean; only?: string } = { fail: true };
+      const loads: string[] = [];
+      const file = (locale: string, words: object) => async () => {
+        loads.push(locale);
+        await Promise.resolve();
+        if (gate.fail === true && locale === "de") throw new Error("503");
+        return moduleOf(words);
+      };
+      const made = defineBundled(
+        "ch1:fatal",
+        ["en", "de", "th"],
+        { en: moduleOf(defineMessages(EN, { bundled: true })) },
+        { de: file("de", DE), th: file("th", { title: TH.title }) },
+      );
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- As the import of its main-language module is typed
+      const handle = made as unknown as BundledNamespace<typeof EN>;
+      const modules = namespaceModules();
+      const other = modules.namespace("other", { en: { a: "A" }, th: { a: "ก" } });
+      const more = modules.namespace("more", { en: { b: "B" }, th: { b: "ข" } });
+      const i18n = germanFirst();
+      const thai = i18n.forLocale("th");
+      await thai.loadNamespace(handle);
+      // Thai came, German did not: the key Thai lacks is the main language's.
+      expect(thai.t.scope(handle)("title")).toBe(TH.title);
+      expect(thai.t.scope(handle)("retry", { name: "A" })).toBe("Try again, A");
+      // Each later load in Thai asks for the German file again, and Thai's once.
+      await thai.loadNamespace(other);
+      await flush();
+      expect(loads).toEqual(["th", "de", "de"]);
+      gate.fail = false;
+      await thai.loadNamespace(more);
+      await flush();
+      expect(thai.t.scope(handle)("retry", { name: "A" })).toBe("Nochmal, A");
+      expect(loads).toEqual(["th", "de", "de", "de"]);
     } finally {
       vi.unstubAllGlobals();
     }

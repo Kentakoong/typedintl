@@ -95,7 +95,8 @@ export interface HydrateNamespacesOptions {
    *
    * Also called when a file of a bundled namespace fails in a browser build, while the page
    * hydrates or later (a switch to another language): once per file, until it loads. The words of
-   * the language's fallbacks show meanwhile, the main language's last.
+   * the language's fallbacks show meanwhile, the main language's last. A file that failed before
+   * the first call is told to that call's `onLoadError`.
    */
   readonly onLoadError?: ((error: unknown, failure: NamespaceLoadFailure) => void) | undefined;
 }

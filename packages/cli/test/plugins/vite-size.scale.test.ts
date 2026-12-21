@@ -79,8 +79,11 @@ const ENTRY_CEILING: Readonly<Record<ViteName, number>> = {
  * reported once to the page's `onLoadError`, ends with no words of its own (its fallbacks'
  * show), and is asked for again with each later load in its locale. Measured locally 1615 to
  * 1629 B on Vite 7, 2399 to 2403 B on Vite 8.
+ * +~65 B: a file that failed before a page gave an `onLoadError` waits for one, and every
+ * failed file is asked for again with each later load, whatever its locale (the development
+ * warning leaves nothing). Measured locally 1690 B on Vite 7, 2469 B on Vite 8.
  */
-const BUNDLED_CEILING = { vite: 2435, vite7: 1660 } as const;
+const BUNDLED_CEILING = { vite: 2500, vite7: 1720 } as const;
 /** The 20 definitions, gzipped in the entry: 282 to 292 B measured (0.3.1's map: 3190). */
 const TABLES_CEILING = 320;
 const created: string[] = [];

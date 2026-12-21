@@ -333,7 +333,7 @@ In development, typedintl warns when a message renders before its words load, wh
 - **A read waits.** Where the page carried none (a client-only app, a link to another language), `useTranslations(fatal)` waits for the language's file like any namespace, and `setLocale` waits for the ones on screen before it switches. The wait has no time limit: on a connection that hangs, the render waits as long as the request does.
 - **Plain data never waits.** `bundledWords(fatal)[locale]` reads a language that has not loaded as the main one. Use it where the page must render now, and read the entry when you render.
 - **A switch loads them ahead.** It starts the load of every bundled namespace in the new language without waiting for it (`await intl.loadNamespace(fatal)` waits), so an error a moment later renders in that language.
-- **A file that fails.** The words of the language's fallbacks show, the main language's last, and nothing waits again. `onLoadError` (of `hydrateNamespaces` or `setupNamespaceHydration`) is told once. The file is asked for again when the browser is back online and each time the app loads a namespace in that language, and its words show once it loads.
+- **A file that fails.** The words of the language's fallbacks show, the main language's last, and nothing waits again. `onLoadError` (of `hydrateNamespaces` or `setupNamespaceHydration`) is told once. The file is asked for again when the browser is back online and each time the app loads a namespace, and its words show once it loads.
 
 ### Routes load what they read
 
