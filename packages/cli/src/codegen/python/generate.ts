@@ -244,6 +244,7 @@ const PY_MODULE_NAMES = [
   "CONTRACT_VERSION",
   "CONTRACT_HEADER",
   "Callable",
+  "ENUMS",
   "Code",
   "Deprecation",
   "FieldError",
@@ -466,11 +467,46 @@ class PyEmitter {
       ),
       ...(this.#full ? this.#enumValues() : []),
       "",
-      this.#full ? `${PY_TYPES}\n\n${PY_RUNTIME}` : PY_TYPES,
+      this.#full ? `${PY_TYPES}\n\n${PY_RUNTIME}` : this.#dataTypes(),
       "",
       ...body,
       ...this.#registry(),
+      ...this.#enums(),
     ].join("\n");
+  }
+
+  /** The data types without a runtime: `MoneyWire` only when a money param needs it. */
+  #dataTypes(): string {
+    const visit = (param: ParamModel): boolean =>
+      param.type === "money" ||
+      (param.of !== undefined && visit(param.of)) ||
+      param.fields.some(visit);
+    if (this.#model.codes.some((code) => code.params.some(visit))) return PY_TYPES;
+    const start = PY_TYPES.indexOf("\n\nclass MoneyWire(TypedDict):");
+    if (start === -1) throw new Error("[typedintl] runtime.py is missing MoneyWire");
+    return `${PY_TYPES.slice(0, start)}\n`;
+  }
+
+  /** `ENUMS`: the values of every enum, by registry name, in the contract's order. */
+  #enums(): string[] {
+    const entries = this.#model.enums.flatMap(({ name, values }) => {
+      const items = values.map((value) => quoteString(value));
+      const tuple = items.length === 1 ? `(${items[0] ?? ""},)` : `(${items.join(", ")})`;
+      const line = `${INDENT}${quoteString(name)}: ${tuple},`;
+      if (line.length <= MAX_LINE) return [line];
+      return [
+        `${INDENT}${quoteString(name)}: (`,
+        ...items.map((item) => `${INDENT}${INDENT}${item},`),
+        `${INDENT}),`,
+      ];
+    });
+    return [
+      "# Values of every enum (what ParamSpec.enum names), by registry name, in the contract's order.",
+      "ENUMS: Final[Mapping[str, tuple[str, ...]]] = {",
+      ...entries,
+      "}",
+      "",
+    ];
   }
 
   #imports(): string[] {
@@ -478,7 +514,8 @@ class PyEmitter {
     const all = [...params, ...params.flatMap((param) => param.of?.fields ?? [])];
     const typing = ["Final", "Literal"];
     if (all.some((param) => param.optional)) typing.push("NotRequired");
-    typing.push("TypedDict");
+    // Without a runtime, TypedDict is only for params (and MoneyWire, which only a param needs).
+    if (this.#full || params.length > 0) typing.push("TypedDict");
     if (!this.#full) {
       return [
         "from __future__ import annotations",

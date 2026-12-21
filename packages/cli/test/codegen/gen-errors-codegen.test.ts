@@ -167,19 +167,19 @@ describe("typedintl gen errors --lang go|py", () => {
       registry: "codegen.registry.json",
       runtime: "none",
       goTypes: {
-        money: "example.com/acme/bytes.Money",
+        money: "example.com/acme/time.Money",
         bytes: "example.com/acme/v2.Size",
-        currency: "example.com/other/bytes.Currency",
+        currency: "example.com/other/time.Currency",
       },
     });
-    // bytes is the standard library's; v2 is a major version, named by the element before it.
+    // time is the standard library's; v2 is a major version, named by the element before it.
     // Names go by param type (bytes, currency, money), whatever the order of the mapping.
     expect(result.content).toContain(
-      '\t"time"\n\n\tbytes3 "example.com/acme/bytes"\n\tacme "example.com/acme/v2"\n\tbytes2 "example.com/other/bytes"\n)\n',
+      '\t"time"\n\n\ttime3 "example.com/acme/time"\n\tacme "example.com/acme/v2"\n\ttime2 "example.com/other/time"\n)\n',
     );
-    expect(result.content).toMatch(/Total\s+bytes3\.Money\s/u);
+    expect(result.content).toMatch(/Total\s+time3\.Money\s/u);
     expect(result.content).toMatch(/Size\s+acme\.Size\s/u);
-    expect(result.content).toMatch(/Currency\s+bytes2\.Currency\s/u);
+    expect(result.content).toMatch(/Currency\s+time2\.Currency\s/u);
   });
 
   it("rejects bad --params and --go-type usage", async () => {

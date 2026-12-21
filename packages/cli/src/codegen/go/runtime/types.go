@@ -193,13 +193,10 @@ func isCurrency(s string) bool {
 	return true
 }
 
-// encodeEnum is the MarshalJSON of the generated enum types: a value that is not one of the enum's
-// is refused before it ships.
-func encodeEnum(enum string, value string, known bool) ([]byte, error) {
-	if !known {
-		return nil, fmt.Errorf("%q is not a value of the %s enum", value, enum)
-	}
-	return marshalJSON(value)
+// enumError is the error of a generated enum type's MarshalJSON for a value that is not one of
+// the enum's: it is refused before it ships.
+func enumError(enum string, value string) error {
+	return fmt.Errorf("%q is not a value of the %s enum", value, enum)
 }
 
 // marshalJSON encodes v as JSON without escaping <, > and & (as JSON.stringify does).

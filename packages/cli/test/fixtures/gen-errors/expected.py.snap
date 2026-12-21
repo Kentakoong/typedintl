@@ -958,3 +958,9 @@ REGISTRY: Final[Mapping[str, Meta]] = {
         ),
     ),
 }
+
+# Values of every enum (what ParamSpec.enum names), by registry name, in the contract's order.
+ENUMS: Final[Mapping[str, tuple[str, ...]]] = {
+    "length_unit": ("characters", "items"),
+    "plan_tier": ("enterprise", "free", "pro"),
+}

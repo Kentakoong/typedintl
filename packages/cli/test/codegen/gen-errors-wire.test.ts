@@ -65,6 +65,10 @@ async function goModule(registry: string, main: string): Promise<string> {
   return dir;
 }
 
+/** Names a Go file declares at the top level (methods by their receiver type). */
+const declared = (content: string): string[] =>
+  [...content.matchAll(/^(?:func|type|var) (?:\(\w+ \*?)?(\w+)/gmu)].map((match) => match[1] ?? "");
+
 /** A directory with the generated module as `apierrors.py` and `main.py`. */
 async function pyModule(registry: string, main: string): Promise<string> {
   const dir = tempDir();
@@ -598,9 +602,54 @@ func main() {
 const GO_ALLOCS_TEST = `package apierrors
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 )
+
+func TestEnumMarshalJSON(t *testing.T) {
+	values := map[string][]json.Marshaler{
+		"length_unit": {LengthUnitCharacters, LengthUnitItems},
+		"plan_tier":   {PlanTierEnterprise, PlanTierFree, PlanTierPro},
+	}
+	if len(Enums) != len(values) {
+		t.Fatalf("Enums has %d enums, want %d", len(Enums), len(values))
+	}
+	for name, marshalers := range values {
+		if len(Enums[name]) != len(marshalers) {
+			t.Fatalf("Enums[%q] = %v", name, Enums[name])
+		}
+		for index, value := range marshalers {
+			got, err := value.MarshalJSON()
+			want, _ := json.Marshal(Enums[name][index])
+			if err != nil || string(got) != string(want) || cap(got) != len(got) {
+				t.Errorf("%s %d: %s (cap %d), %v; want %s", name, index, got, cap(got), err, want)
+			}
+			if allocs := testing.AllocsPerRun(200, func() { _, _ = value.MarshalJSON() }); allocs != 0 {
+				t.Errorf("%s %d: MarshalJSON allocates %.0f times", name, index, allocs)
+			}
+		}
+	}
+	if _, err := json.Marshal(struct{ Tier PlanTier }{"gold"}); err == nil {
+		t.Error("an unknown value was encoded")
+	}
+	out, err := json.Marshal(struct {
+		Tier PlanTier \`json:"tier"\`
+	}{PlanTierPro})
+	if err != nil || string(out) != \`{"tier":"pro"}\` {
+		t.Errorf("%s, %v", out, err)
+	}
+}
+
+func BenchmarkEnumMarshalJSON(b *testing.B) {
+	value := PlanTierEnterprise
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := value.MarshalJSON(); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func TestRenderAllocations(t *testing.T) {
 	fields := NewValidationFailed().WithFields(
@@ -1109,16 +1158,31 @@ describe.skipIf(!toolchains && !required)("generated Go and Python (go + python3
     });
   }, 180_000);
 
-  it("RenderProblem without options allocates no more than before the options", async () => {
+  it("RenderProblem without options allocates no more than before the options, and enum values encode without allocating", async () => {
     const dir = await goModule(FIXTURE, "package main\n\nfunc main() {}\n");
     writeFileSync(join(dir, "apierrors/alloc_test.go"), GO_ALLOCS_TEST);
     expect(run("gofmt", ["-l", "."], dir)).toBe("");
     const out = run(
       "go",
-      ["test", "-count=1", "-run", "TestRenderAllocations", "-v", "./apierrors"],
+      [
+        "test",
+        "-count=1",
+        "-run",
+        "TestRenderAllocations|TestEnumMarshalJSON",
+        "-bench",
+        "BenchmarkEnumMarshalJSON",
+        "-benchtime",
+        "1000x",
+        "-v",
+        "./apierrors",
+      ],
       dir,
     );
     expect(out).toMatch(/3 field errors: \d+ allocs/u);
+    expect(out).toMatch(/--- PASS: TestEnumMarshalJSON/u);
+    expect(out).toMatch(
+      /BenchmarkEnumMarshalJSON\S*\s+1000\s+\S+ ns\/op\s+0 B\/op\s+0 allocs\/op/u,
+    );
   }, 180_000);
 
   it("--params none compiles in a package with its own New<Code> and params types", async () => {
@@ -1222,6 +1286,7 @@ print(json.dumps({
               [field.name for field in items.of.fields] if items.of else None],
     "params": params,
     "runtime": hasattr(e, "problem_response") or hasattr(e, "auth_email_taken"),
+    "enums": e.ENUMS,
 }))
 `,
     );
@@ -1239,7 +1304,63 @@ print(json.dumps({
       items: ["items", "list", "object", ["quantity", "sku", "kind", "price", "until"]],
       params: { email: "taken@example.com" },
       runtime: false,
+      enums: { length_unit: ["characters", "items"], plan_tier: ["enterprise", "free", "pro"] },
     });
+  }, 180_000);
+
+  it("runtime-less output declares only the wire types its params use", async () => {
+    // A money param and nothing else: Money keeps its currency check, no other wire type is
+    // declared, and a registry without enums or money declares none of their helpers either.
+    const lean = JSON.stringify({
+      name: "lean-api",
+      version: "1.0.0",
+      typeBase: "https://errors.example.com/",
+      domains: ["billing"],
+      codes: {
+        "billing.charge_failed": { status: 402, params: { total: { type: "money" } } },
+        "billing.down": { status: 503 },
+      },
+    });
+    const bare = JSON.stringify({
+      name: "bare-api",
+      version: "1.0.0",
+      typeBase: "https://errors.example.com/",
+      domains: ["billing"],
+      codes: { "billing.down": { status: 503 } },
+    });
+    const sources = createMemorySourceProvider({ "lean.json": lean, "bare.json": bare });
+    const wire = ["DateTime", "Date", "DateOf", "DurationSeconds", "Money", "Bytes", "Currency"];
+    const helpers = ["typedintlIsCurrency", "typedintlEnumError", "typedintlMarshalJSON"];
+    const cases = [
+      ["lean.json", ["Money", "typedintlIsCurrency"]],
+      ["bare.json", []],
+    ] as const;
+    const check = async ([registry, wanted]: (typeof cases)[number]): Promise<void> => {
+      const go = await generateErrors(sources, {
+        lang: "go",
+        registry,
+        out: "lean/lean_gen.go",
+        package: "lean",
+        runtime: "none",
+      });
+      expect(go.issues).toEqual([]);
+      const names = new Set(declared(go.content));
+      expect([...wire, ...helpers].filter((name) => names.has(name))).toEqual(wanted);
+      expect(go.content).toContain("var Enums = map[string][]string{}");
+      const dir = tempDir();
+      mkdirSync(join(dir, "lean"));
+      writeFileSync(join(dir, "lean/lean_gen.go"), go.content);
+      writeFileSync(join(dir, "go.mod"), "module leantest\n\ngo 1.24\n");
+      expect(run("gofmt", ["-l", "."], dir)).toBe("");
+      run("go", ["vet", "./..."], dir);
+      const py = await generateErrors(sources, { lang: "py", registry, runtime: "none" });
+      expect(py.content.includes("class MoneyWire")).toBe(wanted.length > 0);
+      writeFileSync(join(dir, "lean.py"), py.content);
+      runTool("mypy", ["--strict", "--python-version", "3.11", "lean.py"], dir);
+      runTool("ruff", ["check", "--no-cache", "lean.py"], dir);
+      expect(run("python3", ["-c", "import lean; print(dict(lean.ENUMS))"], dir).trim()).toBe("{}");
+    };
+    await Promise.all(cases.map((item) => check(item)));
   }, 180_000);
 
   it("round-trip hostile registry strings unchanged and compile", async () => {

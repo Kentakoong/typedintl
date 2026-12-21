@@ -73,6 +73,10 @@ const (
 	CodeValidationType Code = "validation.type"
 )
 
+// enumJSON holds every enum value as JSON, for the enum types' MarshalJSON to slice.
+var enumJSON = []byte("" +
+	`"characters""items"`) // length_unit
+
 // LengthUnit is the length_unit enum.
 type LengthUnit string
 
@@ -85,11 +89,12 @@ const (
 // MarshalJSON refuses a value that is not one of LengthUnit's.
 func (v LengthUnit) MarshalJSON() ([]byte, error) {
 	switch v {
-	case LengthUnitCharacters, LengthUnitItems:
-		return encodeEnum("length_unit", string(v), true)
-	default:
-		return encodeEnum("length_unit", string(v), false)
+	case LengthUnitCharacters:
+		return enumJSON[0:12:12], nil
+	case LengthUnitItems:
+		return enumJSON[12:19:19], nil
 	}
+	return nil, enumError("length_unit", string(v))
 }
 
 // AuthEmailTakenParams are the params of auth.email_taken.
@@ -518,4 +523,10 @@ var Registry = map[Code]Meta{
 		Title:   "Wrong type",
 		Params:  []ParamSpec{{Name: "expected", Type: "string"}},
 	},
+}
+
+// Enums are the values of every enum of the contract (what ParamSpec.Enum names), by
+// registry name, in the contract's order.
+var Enums = map[string][]string{
+	"length_unit": {"characters", "items"},
 }
