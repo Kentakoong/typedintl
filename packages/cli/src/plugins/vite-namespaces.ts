@@ -491,15 +491,36 @@ export function createDescriptorsGrouping(
         ({ define }) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo),
       ).length >= MIN_DESCRIPTORS;
     if (!enough) return null;
-    if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
-      return reachesEntry(id, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
-    }
     runtime ??= runtimeOf(index, getModuleInfo);
+    if (id.startsWith(DEFINE_PREFIX) || isDescriptorLoader(id)) {
+      // A bundled definition imports its words: with words that import something, which stay
+      // with the entry, the chunk would import the entry that imports it. It stays with them.
+      return reachesEntry(id, getModuleInfo) && importsOnlyOurs(id, runtime, getModuleInfo)
+        ? DESCRIPTORS_CHUNK
+        : null;
+    }
     if (runtime.has(id)) return DESCRIPTOR_RUNTIME_CHUNK;
     // The words a descriptor imports itself (words that stay code, in an entry's own imports) go
     // with it: left to the entry, the chunk would import them back from the entry that imports it.
     return isOwnWords(id, index, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
   };
+}
+
+/**
+ * Whether every module a module imports is a descriptor module, in the runtime, or imports
+ * nothing (a words file of its own that {@link isOwnWords} takes along).
+ */
+function importsOnlyOurs(
+  id: string,
+  runtime: ReadonlySet<string>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): boolean {
+  return (getModuleInfo(id)?.importedIds ?? []).every(
+    (imported) =>
+      isDescriptorModule(imported) ||
+      runtime.has(imported) ||
+      (getModuleInfo(imported)?.importedIds ?? []).length === 0,
+  );
 }
 
 /**
@@ -644,8 +665,9 @@ export function descriptorCycles(
     if (seen.has(file)) {
       problems.push(
         `[typedintl] the chunk ${file} is imported by a chunk it imports: a static import cycle that ` +
-          "runs one before the other. Set output.manualChunks to a function to turn off " +
-          "typedintl's chunk groups for this build, and report it.",
+          "runs one before the other, so the app would fail at startup. Set " +
+          "output.codeSplitting to false or to your own groups to turn off typedintl's chunk " +
+          "groups for this build, and report it.",
       );
     }
   }
@@ -763,7 +785,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
     // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).
     generateBundle(_options, bundle) {
       if (!strict && this.meta.rolldownVersion !== undefined) inlineRuntimeIntoWords(bundle);
-      for (const cycle of descriptorCycles(bundle)) this.warn(cycle);
+      for (const cycle of descriptorCycles(bundle)) this.error(cycle);
       // In an app build only the words that are more than plain data are chunks (the others are
       // words files, see vite-word-files.ts).
       const code = Object.values(bundle).some(

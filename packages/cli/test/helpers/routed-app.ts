@@ -167,11 +167,39 @@ export async function expectWordsAndDescriptors(): Promise<string[]> {
   return names[0] ?? [];
 }
 
+/** What the words of a bundled namespace import: another words file, or a module of the app. */
+export type BundledWords = "words" | "app";
+
+/** The words of the bundled namespace `s0` of {@link smallApp}. */
+function bundledWords(kind: BundledWords, locale: string): string {
+  const head = 'import { defineMessages } from "@typedintl/core";';
+  const tail = "{ bundled: true }";
+  if (kind === "app") {
+    return [
+      head,
+      'import { tag } from "../../shared";',
+      `export default defineMessages({ title: "s0 ${locale}", tag }, ${tail});`,
+    ].join("\n");
+  }
+  if (locale === "en")
+    return `${head}\nexport default defineMessages({ title: "s0 en" }, ${tail});`;
+  return [
+    head,
+    'import base from "../en/s0";',
+    `export default defineMessages({ ...base, title: "s0 ${locale}" }, ${tail});`,
+  ].join("\n");
+}
+
 /**
  * A small app: its entry imports `statics` namespaces itself (their descriptors are in its static
  * imports), and `lazy` pages each read a namespace of their own after an `import()`.
  */
-export function smallApp(statics: number, lazy: number, helper = false): string {
+export function smallApp(
+  statics: number,
+  lazy: number,
+  helper = false,
+  bundled?: BundledWords,
+): string {
   const root = fixtureCopy("vite-ns-app");
   const src = path.join(root, "src");
   mkdirSync(path.join(src, "pages"), { recursive: true });
@@ -189,8 +217,16 @@ export function smallApp(statics: number, lazy: number, helper = false): string 
       ].join("\n"),
     );
   }
+  if (bundled === "app") writeFileSync(path.join(src, "shared.ts"), 'export const tag = "tag";\n');
   for (const locale of ["en", "de"]) {
     for (const [at, name] of [...stat, ...pages].entries()) {
+      if (bundled !== undefined && name === "s0") {
+        writeFileSync(
+          path.join(src, "locales", locale, `${name}.ts`),
+          bundledWords(bundled, locale),
+        );
+        continue;
+      }
       const tagged = helper && at % 2 === 0;
       writeFileSync(
         path.join(src, "locales", locale, `${name}.ts`),
@@ -243,9 +279,10 @@ export async function expectSmallApp(
   lazy: number,
   output?: Record<string, unknown>,
   helper = false,
+  bundled?: BundledWords,
 ): Promise<{ descriptors: number }> {
-  const run = await buildApp(smallApp(statics, lazy, helper), {
-    name: `small-${vite}-${statics}-${lazy}${helper ? "-helper" : ""}`,
+  const run = await buildApp(smallApp(statics, lazy, helper, bundled), {
+    name: `small-${vite}-${statics}-${lazy}${helper ? "-helper" : ""}${bundled === undefined ? "" : `-bundled-${bundled}`}`,
     vite,
     minify: true,
     output,

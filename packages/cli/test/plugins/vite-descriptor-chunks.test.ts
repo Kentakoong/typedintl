@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createDescriptorsGrouping,
   descriptorCycles,
+  groupingPlugin,
   DESCRIPTOR_RUNTIME_CHUNK,
   DEFINE_PREFIX,
   DESCRIPTORS_CHUNK,
@@ -96,15 +97,58 @@ const indexOf = (modules: ReadonlyMap<string, Info>) => ({
 
 const info = (modules: Map<string, Info>) => (id: string) => modules.get(id) ?? null;
 
-const chunk = (name: string, imports: string[]) => ({ type: "chunk", name, imports });
+const chunk = (name: string, imports: string[]) => ({
+  type: "chunk",
+  name,
+  imports,
+  moduleIds: [] as string[],
+});
+
+/** Runs the bundle hook of typedintl's grouping plugin on a bundle, as a build does. */
+function generate(bundle: Record<string, unknown>): void {
+  // oxlint-disable typescript/no-unsafe-type-assertion, typescript/no-floating-promises -- A stub of the plugin's context and index: the hook reads only these.
+  const none: unknown = {};
+  const hook = groupingPlugin(none as never).generateBundle;
+  const handler = typeof hook === "function" ? hook : hook?.handler;
+  const context = {
+    meta: {},
+    warn: () => undefined,
+    error: (message: string): never => {
+      throw new Error(message);
+    },
+  };
+  handler?.call(context as never, none as never, bundle as never, false);
+  // oxlint-enable typescript/no-unsafe-type-assertion, typescript/no-floating-promises
+}
 
 describe("the cycle check", () => {
+  it("is an error that names the output option to change", () => {
+    const [problem] = descriptorCycles({
+      "d.js": chunk(DESCRIPTORS_CHUNK, ["main.js"]),
+      "main.js": chunk("main", ["d.js"]),
+    });
+    expect(problem).toContain("codeSplitting");
+    expect(problem).not.toContain("manualChunks");
+  });
+
   it("names a descriptors chunk the entry it imports imports back", () => {
     const problems = descriptorCycles({
       "d.js": chunk(DESCRIPTORS_CHUNK, ["main.js"]),
       "main.js": chunk("main", ["d.js"]),
     });
     expect(problems).toHaveLength(1);
+  });
+
+  it("fails the build, with the reason", () => {
+    expect(() => {
+      generate({
+        "d.js": chunk(DESCRIPTORS_CHUNK, ["main.js"]),
+        "main.js": chunk("main", ["d.js"]),
+      });
+    }).toThrow(/static import cycle/u);
+    expect(() => {
+      generate({ "d.js": chunk(DESCRIPTORS_CHUNK, []), "main.js": chunk("main", ["d.js"]) });
+    }).not.toThrow();
   });
 
   it("is quiet when the chunks only import down", () => {
@@ -285,6 +329,19 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
   it("shares the build with the words groups: no module in two chunks, and the same names twice", async () => {
     expect((await expectWordsAndDescriptors()).length).toBeGreaterThan(0);
   }, 120_000);
+
+  it.each([
+    ["words", 25],
+    ["words", 60],
+    ["app", 25],
+    ["app", 60],
+  ] as const)(
+    "a bundled namespace whose words import %s (%i entry namespaces) runs in both languages",
+    async (kind, count) => {
+      expect((await expectSmallApp("vite", count, 0, undefined, false, kind)).descriptors).toBe(1);
+    },
+    120_000,
+  );
 
   it("serves every page in both languages", async () => {
     const server = await serveApp("vite", routedApp());
