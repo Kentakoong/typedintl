@@ -167,7 +167,7 @@ describe("a words-files group", () => {
           chart = define("g7:chart", "typedintl-*-aa");
           return { draw: "chart" };
         })
-        .then(group.settled);
+        .then(group.settled(AT.aa));
     });
     let done = false;
     void module.finally(() => {
@@ -182,12 +182,42 @@ describe("a words-files group", () => {
     expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
   });
 
+  it("an import waits for its own group's words, not for another page's that are slow", async () => {
+    const { define, gates, group, i18n } = browserApp("g7b");
+    await i18n.intl.setLocale("th");
+    // Page B's file never arrives while page A loads.
+    gates.set("typedintl-th-bb.json", Promise.withResolvers<void>().promise);
+    const slow = loadWithWords(() => {
+      preloadNamespaces([group(AT.bb)]);
+      return Promise.resolve({ page: "b" }).then(group.settled(AT.bb));
+    });
+    let slowDone = false;
+    void slow.finally(() => {
+      slowDone = true;
+    });
+    await flush();
+    let chart: ReturnType<typeof define> | undefined;
+    const page = loadWithWords(() => {
+      preloadNamespaces([group(AT.aa)]);
+      return Promise.resolve()
+        .then(() => {
+          chart = define("g7b:chart", "typedintl-*-aa");
+          return { page: "a" };
+        })
+        .then(group.settled(AT.aa));
+    });
+    await expect(page).resolves.toEqual({ page: "a" });
+    if (chart === undefined) throw new TypeError("not defined");
+    expect(i18n.intl.t.scope(chart)("title")).toBe("แผนภูมิ");
+    expect(slowDone).toBe(false);
+  });
+
   it("loadWithWords rejects when a words file cannot be read", async () => {
     const { group, i18n } = browserApp("g8");
     await i18n.intl.setLocale("th");
     const module = loadWithWords(() => {
       preloadNamespaces([group(AT.zz)]);
-      return Promise.resolve({ draw: "chart" }).then(group.settled);
+      return Promise.resolve({ draw: "chart" }).then(group.settled(AT.zz));
     });
     await expect(module).rejects.toThrow("no typedintl-th-zz.json");
   });

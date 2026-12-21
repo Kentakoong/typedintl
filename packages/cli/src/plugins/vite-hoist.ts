@@ -915,9 +915,12 @@ async function hoistImports(
     if (waits(entry.start)) {
       edits.output.prependLeft(entry.start, `__typedintl_loadWithWords(() => ${preload}`);
       // The namespaces a group of words files holds load once the module defined them.
-      const settled = preload.includes("__typedintl_group(")
-        ? ".then(__typedintl_group.settled)"
-        : "";
+      // Those of this import alone: another page's words hold nothing back.
+      const groups = [...preload.matchAll(/__typedintl_group\(("[^"]*")\)/gu)].map(
+        (found) => found[1] ?? "",
+      );
+      const settled =
+        groups.length > 0 ? `.then(__typedintl_group.settled(${groups.join(", ")}))` : "";
       edits.output.appendRight(entry.end, `)${settled})`);
       edits.runtime.add("loadWithWords as __typedintl_loadWithWords");
     } else {

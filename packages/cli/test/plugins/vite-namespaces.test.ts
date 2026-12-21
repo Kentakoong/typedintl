@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build, createLogger, createServer, normalizePath, type ViteDevServer } from "vite";
@@ -24,6 +32,7 @@ import {
   groupOf,
   wordsFileProblems,
   wordsFileRe,
+  workspaceCopy,
 } from "../helpers/namespace-build.js";
 
 // Real builds of apps whose namespaces are their catalog modules: an import of a default-locale
@@ -754,6 +763,81 @@ describe("typedintl() namespaces (dev server)", () => {
 });
 
 describe("a large app: the entry names words files", () => {
+  // The fixture lists 3 namespaces of its own. What counts is the namespaces the config's
+  // catalogs list (one per catalog module, whatever imports it and however many locales it has):
+  // the plugin decides while it transforms, before the build knows which of them are imported.
+  it.each([
+    [99, false],
+    [100, true],
+    [101, true],
+  ] as const)(
+    "an app that lists %i namespaces: its entry names words files, %s",
+    async (listed, named) => {
+      const root = fixtureCopy("vite-ns-app");
+      expect(readdirSync(path.join(root, "src/locales/en"))).toHaveLength(3);
+      padNamespaces(root, listed - 3);
+      // More files, not more namespaces: a translation of one that is listed already.
+      writeFileSync(
+        path.join(root, "src/locales/de/pad0.ts"),
+        'export default { pad: "Polster" };\n',
+      );
+      const run = await buildApp(root, { name: `gate-${listed}` });
+      expect(run.warnings).toEqual([]);
+      const entry = run.files.get("main.js") ?? "";
+      // The lists' chunk, and a group in the entry's hoisted code; or neither, and handles.
+      expect(listsOf(run).length > 0).toBe(named);
+      expect(/preloadNamespaces\(\[[\w$]+\("\d+"\)\]\)/u.test(entry)).toBe(named);
+      expect(/preloadNamespaces\(\[[\w$]+\]\)/u.test(entry)).toBe(!named);
+      expect(entry.includes(JSON.stringify(idOf(root, "checkout")))).toBe(!named);
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "checkout")).resolves.toBe(
+        "Hallo Ada | Zur Kasse gehen | Jetzt 12 bezahlen",
+      );
+    },
+    TIMEOUT,
+  );
+
+  it.each([
+    ["depends on", true],
+    ["only shares the workspace with", false],
+  ] as const)(
+    "an app that %s a package of 100 namespaces: its entry names words files, %s",
+    async (_how, depends) => {
+      const top = workspaceCopy();
+      const web = path.join(top, "apps/web");
+      for (let at = 0; at < 100; at++) {
+        writeFileSync(
+          path.join(top, `packages/kit/locales/en/pad${at}.ts`),
+          'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ pad: "Pad" });\n',
+        );
+      }
+      // What the app can import is what its package.json depends on, not what is beside it.
+      const manifest = path.join(web, "package.json");
+      writeFileSync(
+        manifest,
+        readFileSync(manifest, "utf8").replace(
+          '"private": true,',
+          `"private": true,\n  "${depends ? "dependencies" : "unrelated"}": { "@fixture/kit": "workspace:*" },`,
+        ),
+      );
+      expect(readFileSync(manifest, "utf8")).toContain("workspace:*");
+      writeFileSync(
+        path.join(web, "src/lazy.ts"),
+        'import forms from "@fixture/kit/locales/forms";\n\nexport const page = forms;\n',
+      );
+      const main = path.join(web, "src/main.ts");
+      writeFileSync(
+        main,
+        `${readFileSync(main, "utf8")}\nReflect.set(globalThis, "lazyPage", () => import("./lazy"));\n`,
+      );
+      const run = await buildApp(web, { name: `kit-${depends ? "dep" : "beside"}` }, top);
+      expect(run.warnings).toEqual([]);
+      expect(listsOf(run).length > 0).toBe(depends);
+    },
+    TIMEOUT,
+  );
+
   it(
     "a large app's entry names the words file of each lazy page, whose namespace stays in its chunk",
     async () => {

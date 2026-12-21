@@ -142,12 +142,55 @@ export interface Indexed {
   readonly byId: ReadonlyMap<string, NamespaceFiles>;
   /** Projects whose catalogs could not be listed (left out). */
   readonly problems: readonly string[];
+  /**
+   * How many namespaces the app can import: its own, and those of the workspace packages its
+   * `package.json` depends on (through other workspace packages too). Not those of a package
+   * that merely shares the workspace.
+   */
+  readonly usable: number;
 }
 
 type Project = Pick<BuildSetup, "root" | "workspaceRoot" | "config">;
 
-/** The fewest listed namespaces for a client build to name words files (see `namesFiles`). */
+/** The fewest namespaces an app can import for its client build to name words files (see `namesFiles`). */
 export const MIN_NAMED = 100;
+
+/** A package's name and the names of the packages it depends on, from its `package.json`. */
+async function packageOf(root: string): Promise<{ name: string | undefined; needs: string[] }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+  } catch {
+    return { name: undefined, needs: [] };
+  }
+  if (typeof parsed !== "object" || parsed === null) return { name: undefined, needs: [] };
+  const needs = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+    .map((field): unknown => Reflect.get(parsed, field))
+    .flatMap((listed) =>
+      typeof listed === "object" && listed !== null ? Object.keys(listed) : [],
+    );
+  const name: unknown = Reflect.get(parsed, "name");
+  return { name: typeof name === "string" ? name : undefined, needs };
+}
+
+/**
+ * Which of `projects` the first one (the app) can import from: itself, and each whose package
+ * its `package.json` depends on, directly or through another of them.
+ */
+async function reachableFrom(projects: readonly Pick<BuildSetup, "root">[]): Promise<boolean[]> {
+  const packages = await Promise.all(projects.map((project) => packageOf(project.root)));
+  const reached = projects.map((_, at) => at === 0);
+  const queue = [0];
+  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
+    for (const name of packages[next]?.needs ?? []) {
+      const at = packages.findIndex((found) => found.name === name);
+      if (at === -1 || reached[at] === true) continue;
+      reached[at] = true;
+      queue.push(at);
+    }
+  }
+  return reached;
+}
 
 const defaultLocaleOf = (project: Pick<BuildSetup, "config">): string | undefined =>
   project.config.defaultLocale ?? project.config.locales?.[0];
@@ -168,17 +211,19 @@ export class NamespaceIndex {
 
   /**
    * Whether a client build names the words files of its lazy pages in place of their namespaces
-   * (see `WordFilesPlugin.listed`): the projects list at least {@link MIN_NAMED} namespaces. A
-   * smaller app's entry holds its few definitions for less than the names and the code that
-   * reads them, and a namespace its pages share stays in the entry, not in a chunk of its own.
+   * (see `WordFilesPlugin.listed`): the app can import at least {@link MIN_NAMED} namespaces
+   * (see {@link Indexed.usable}). Counted from the catalogs the configs list, since the plugin
+   * decides as it transforms, before the build knows which namespaces are imported. A smaller
+   * app's entry holds its few definitions for less than the names and the code that reads them,
+   * and a namespace its pages share stays in the entry, not in a chunk of its own.
    */
   async namesFiles(): Promise<boolean> {
-    return (await this.load()).byId.size >= MIN_NAMED;
+    return (await this.load()).usable >= MIN_NAMED;
   }
 
   /** {@link namesFiles} of the last listing (`false` before the first). */
   namedFiles(): boolean {
-    return (this.indexed?.byId.size ?? 0) >= MIN_NAMED;
+    return (this.indexed?.usable ?? 0) >= MIN_NAMED;
   }
 
   load(): Promise<Indexed> {
@@ -190,9 +235,11 @@ export class NamespaceIndex {
       >();
       const problems: string[] = [];
       const projects: Project[] = [setup, ...setup.projects];
-      const listed = await Promise.allSettled(
-        projects.map((project) => listCatalogModules(project)),
-      );
+      const [listed, reached] = await Promise.all([
+        Promise.allSettled(projects.map((project) => listCatalogModules(project))),
+        reachableFrom(projects),
+      ]);
+      const usable = new Set<string>();
       for (const [at, project] of projects.entries()) {
         const result = listed[at];
         if (result === undefined) continue;
@@ -210,6 +257,7 @@ export class NamespaceIndex {
           const file = fileKey(module.file);
           if (byFile.has(file)) continue;
           const id = namespaceId(project, module.namespace);
+          if (reached[at] === true) usable.add(id);
           byFile.set(file, { module: { ...module, file }, id, defaultLocale });
           let entry = byId.get(id);
           if (entry === undefined) {
@@ -230,7 +278,7 @@ export class NamespaceIndex {
           if (!entry.known.includes(module.locale)) entry.known = [...entry.known, module.locale];
         }
       }
-      const indexed = { byFile, byId, problems };
+      const indexed = { byFile, byId, problems, usable: usable.size };
       this.indexed = indexed;
       return indexed;
     });

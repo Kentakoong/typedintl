@@ -4,8 +4,9 @@ import fatal from "#locales/fatal";
 import { i18n } from "../i18n";
 
 /**
- * The router's error page. It renders when something threw, so it waits for nothing: its words
- * are bundled, read by locale as it renders.
+ * The router's error page. It renders when something threw, so it never suspends: its words are
+ * bundled, read by locale as it renders. In the browser the page's language was fetched with the
+ * entry; one that could not be (offline) reads as English.
  */
 export function Fatal() {
   const { locale } = useParams({ strict: false });

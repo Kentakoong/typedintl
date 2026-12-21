@@ -13,10 +13,11 @@ export interface WordsGroups {
    */
   (at: string): Namespace<never>;
   /**
-   * Resolves `value` once every load a group started has settled: after a module evaluated, its
-   * namespaces read synchronously.
+   * What resolves a value once every load the groups at `ats` started has settled (their files,
+   * and the namespaces those hold): after a module evaluated, its namespaces read synchronously.
+   * The loads of other groups are not waited for: another page's slow words hold nothing back.
    */
-  settled: <TValue>(value: TValue) => Promise<TValue>;
+  settled: (...ats: readonly string[]) => <TValue>(value: TValue) => Promise<TValue>;
 }
 
 /** The most ids of namespaces waited for that are remembered: an app's lazy pages hold fewer. */
@@ -44,22 +45,19 @@ export function wordsGroups(
   locales: readonly string[],
   lists: () => Promise<readonly string[]>,
 ): WordsGroups {
-  /** Namespaces a group holds that no module defined yet: id → the locales to load them in. */
+  /**
+   * Namespaces a group holds that no module defined yet: id → the groups that wait for them, each
+   * with the locale to load them in (`at\0locale`).
+   */
   const wanted = new Map<string, Set<string>>();
-  /** Loads in flight: the groups' own, and those of the namespaces they hold. */
-  const pending = new Set<Promise<unknown>>();
+  const { track, settled } = inFlight();
   const groups = new Map<string, Namespace<never>>();
-  const track = (loading: Promise<unknown> | undefined): void => {
-    if (loading === undefined) return;
-    // A failed load is the namespace's own to report (its render asks again).
-    const settled: Promise<unknown> = loading.then(
-      () => pending.delete(settled),
-      () => pending.delete(settled),
-    );
-    pending.add(settled);
-  };
-  const load = (state: HandleState, locale: string): void => {
-    for (const watcher of registry().watchers) track(watcher.load?.(state, () => [locale]));
+  const load = (state: HandleState, locale: string, at: string): void => {
+    for (const watcher of registry().watchers)
+      track(
+        at,
+        watcher.load?.(state, () => [locale]),
+      );
   };
   let watching = false;
   /** Loads a namespace a group waited for, once a module defines it. */
@@ -71,7 +69,10 @@ export function wordsGroups(
         const found = wanted.get(state.id);
         if (found === undefined) return;
         wanted.delete(state.id);
-        for (const locale of found) load(state, locale);
+        for (const waiting of found) {
+          const [at = "", locale = ""] = waiting.split("\0");
+          load(state, locale, at);
+        }
       },
       preload: () => undefined,
       replace: () => undefined,
@@ -87,9 +88,9 @@ export function wordsGroups(
       const words = isObj(file) ? file["w"] : undefined;
       for (const id of isObj(words) ? Object.keys(words) : []) {
         const state = registry().byId.get(id);
-        if (state !== undefined) load(state, locale);
+        if (state !== undefined) load(state, locale, at);
         else if (wanted.has(id) || wanted.size < MAX_WANTED) {
-          wanted.set(id, (wanted.get(id) ?? new Set<string>()).add(locale));
+          wanted.set(id, (wanted.get(id) ?? new Set<string>()).add(`${at}\0${locale}`));
         }
       }
     }
@@ -102,7 +103,7 @@ export function wordsGroups(
       for (const locale of locales) {
         loaders[locale] = () => {
           const opening = open(at, locale);
-          track(opening);
+          track(at, opening);
           return opening;
         };
       }
@@ -110,11 +111,44 @@ export function wordsGroups(
     }
     return found;
   };
-  group.settled = async <TValue>(value: TValue): Promise<TValue> => {
-    // A load that settles may have started others (a group's own starts its namespaces').
-    // oxlint-disable-next-line no-await-in-loop -- Until nothing is in flight.
-    while (pending.size > 0) await Promise.all(pending);
-    return value;
-  };
+  group.settled = settled;
   return group;
+}
+
+/** The loads in flight, by group: its own, and those of the namespaces it holds. */
+function inFlight(): {
+  readonly track: (at: string, loading: Promise<unknown> | undefined) => void;
+  readonly settled: WordsGroups["settled"];
+} {
+  const pending = new Map<string, Set<Promise<unknown>>>();
+  const pendingOf = (at: string): Set<Promise<unknown>> => {
+    let found = pending.get(at);
+    if (found === undefined) pending.set(at, (found = new Set()));
+    return found;
+  };
+  const loadsOf = (ats: readonly string[]): Promise<unknown>[] => {
+    const loads: Promise<unknown>[] = [];
+    for (const at of ats) loads.push(...pendingOf(at));
+    return loads;
+  };
+  return {
+    track: (at, loading) => {
+      if (loading === undefined) return;
+      const own = pendingOf(at);
+      // A failed load is the namespace's own to report (its render asks again).
+      const forget = (): boolean => own.delete(done);
+      const done: Promise<unknown> = loading.then(forget, forget);
+      own.add(done);
+    },
+    settled:
+      (...ats) =>
+      async (value) => {
+        // A load that settles may have started others (a group's own starts its namespaces').
+        for (let loads = loadsOf(ats); loads.length > 0; loads = loadsOf(ats)) {
+          // oxlint-disable-next-line no-await-in-loop -- Until nothing of these groups is in flight.
+          await Promise.all(loads);
+        }
+        return value;
+      },
+  };
 }

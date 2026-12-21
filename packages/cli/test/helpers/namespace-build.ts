@@ -74,12 +74,12 @@ export function fixtureCopy(name: string): string {
 }
 
 /**
- * Makes a fixture a large app: 100 more namespaces (`src/locales/en/pad<n>.ts`) that nothing
- * imports. A client build of an app that lists that many names the words files of its lazy pages
- * in its entry, in place of their namespaces.
+ * Makes a fixture a large app: `count` more namespaces (`src/locales/en/pad<n>.ts`) that nothing
+ * imports. A client build of an app that lists at least 100 names the words files of its lazy
+ * pages in its entry, in place of their namespaces.
  */
-export function padNamespaces(root: string): void {
-  for (let at = 0; at < 100; at++) {
+export function padNamespaces(root: string, count = 100): void {
+  for (let at = 0; at < count; at++) {
     writeFileSync(
       path.join(root, `src/locales/en/pad${at}.ts`),
       'import { defineMessages } from "@typedintl/core";\n\nexport default defineMessages({ pad: "Pad" });\n',

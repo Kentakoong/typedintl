@@ -259,14 +259,14 @@ export function namespacePreloadLinks(
       links.push(linkOf(href));
     }
   };
-  // First, what the app loads in the page's locale before it hydrates. A `head()` that runs
-  // before anything rendered names no locale: the set's page's, or the request's.
-  const eager = chunks.eager ?? {};
-  const locales =
-    options.locale === undefined ? [...byLocale.keys(), pageLocale(namespaces)] : [options.locale];
-  for (const locale of locales) {
-    if (typeof locale === "string") hint(indexesOf(own(eager, locale)));
-  }
+  // First, what the app loads in the page's locale before it hydrates: one locale's, the one
+  // the browser starts in. The page's `locale`, else what its router integration or the request
+  // says, else the only locale the page rendered in. A page that rendered in several and names
+  // none hints none of these: a guess would fetch a language the visitor does not read.
+  const rendered = [...byLocale.keys()];
+  const starts =
+    options.locale ?? pageLocale(namespaces) ?? (rendered.length === 1 ? rendered[0] : undefined);
+  if (typeof starts === "string") hint(indexesOf(own(chunks.eager ?? {}, starts)));
   for (const [locale, names] of byLocale) {
     const modules = own(chunks.locales, locale);
     if (!isObj(modules)) continue;

@@ -177,8 +177,13 @@ describe("the chunk map's `eager`: the bundled words a browser loads as the app 
       { rel: "modulepreload", href: "/assets/fatal-de.js" },
       { rel: "modulepreload", href: "/assets/shared.js" },
     ]);
-    // Without `locale`: each locale the page rendered in.
+    // Without `locale`: the only locale the page rendered in.
     expect(namespacePreloadLinks(eagerMap, { th: [] })).toEqual([
+      { rel: "modulepreload", href: "/assets/fatal-th.js" },
+    ]);
+    // One locale's, ever: a page that rendered in two and names none hints neither.
+    expect(namespacePreloadLinks(eagerMap, { th: [], de: [] })).toEqual([]);
+    expect(namespacePreloadLinks(eagerMap, { th: [], de: [] }, { locale: "th" })).toEqual([
       { rel: "modulepreload", href: "/assets/fatal-th.js" },
     ]);
     expect(namespacePreloadLinks(eagerMap, {}, { locale: "en" })).toEqual([]);
@@ -194,8 +199,16 @@ describe("the chunk map's `eager`: the bundled words a browser loads as the app 
       expect(namespacePreloadLinks(eagerMap, {})).toEqual([
         { rel: "modulepreload", href: "/assets/fatal-th.js" },
       ]);
+      // The request's, not every locale the page rendered in.
+      expect(namespacePreloadLinks(eagerMap, { de: [], th: [] })).toEqual([
+        { rel: "modulepreload", href: "/assets/fatal-th.js" },
+      ]);
       // A locale the page names wins.
       expect(namespacePreloadLinks(eagerMap, {}, { locale: "en" })).toEqual([]);
+      expect(namespacePreloadLinks(eagerMap, { th: [] }, { locale: "de" })).toEqual([
+        { rel: "modulepreload", href: "/assets/fatal-de.js" },
+        { rel: "modulepreload", href: "/assets/shared.js" },
+      ]);
     } finally {
       Reflect.set(globalThis, slot, before);
     }
