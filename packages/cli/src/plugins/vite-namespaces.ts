@@ -498,11 +498,25 @@ export function createDescriptorsGrouping(
     if (runtime.has(id)) return DESCRIPTOR_RUNTIME_CHUNK;
     // The words a descriptor imports itself (words that stay code, in an entry's own imports) go
     // with it: left to the entry, the chunk would import them back from the entry that imports it.
-    const own = (getModuleInfo(id)?.importers ?? []).some(
-      (importer) => isDescriptorModule(importer) || index.catalogOf?.(importer) !== undefined,
-    );
-    return own && reachesEntry(id, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
+    return isOwnWords(id, index, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
   };
+}
+
+/**
+ * Whether a module is words a descriptor imports itself, that an entry reaches. Only typedintl's
+ * words modules, which import nothing: never a module of the app.
+ */
+function isOwnWords(
+  id: string,
+  index: Partial<Pick<GroupingIndex, "catalogOf">>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): boolean {
+  const info = getModuleInfo(id);
+  if (!id.includes(WORDS_QUERY) || (info?.importedIds ?? []).length > 0) return false;
+  const own = (info?.importers ?? []).some(
+    (importer) => isDescriptorModule(importer) || index.catalogOf?.(importer) !== undefined,
+  );
+  return own && reachesEntry(id, getModuleInfo);
 }
 
 /**
@@ -600,6 +614,43 @@ type ManualChunks = (
 type CodeSplittingGroup = NonNullable<
   Exclude<Rolldown.OutputOptions["codeSplitting"], boolean | undefined>["groups"]
 >[number];
+
+/**
+ * The chunks of the descriptors and of their runtime that a static import leads back to (an entry
+ * that imports them, imported in turn by them): one runs before what it imports, and an app
+ * crashes at startup. The groups name only modules that import nothing of the app, so none is
+ * expected; this is the net under that.
+ */
+export function descriptorCycles(
+  bundle: Readonly<
+    Record<
+      string,
+      { type: string; name?: string | undefined; imports?: readonly string[] | undefined }
+    >
+  >,
+): string[] {
+  const problems: string[] = [];
+  for (const [file, chunk] of Object.entries(bundle)) {
+    const ours = chunk.name === DESCRIPTORS_CHUNK || chunk.name === DESCRIPTOR_RUNTIME_CHUNK;
+    if (chunk.type !== "chunk" || !ours) continue;
+    const seen = new Set<string>();
+    const queue = [...(chunk.imports ?? [])];
+    while (queue.length > 0) {
+      const next = queue.pop() ?? "";
+      if (seen.has(next)) continue;
+      seen.add(next);
+      queue.push(...(bundle[next]?.imports ?? []));
+    }
+    if (seen.has(file)) {
+      problems.push(
+        `[typedintl] the chunk ${file} is imported by a chunk it imports: a static import cycle that ` +
+          "runs one before the other. Set output.manualChunks to a function to turn off " +
+          "typedintl's chunk groups for this build, and report it.",
+      );
+    }
+  }
+  return problems;
+}
 
 /** The Rolldown groups of the words and of the descriptors (see {@link groupingPlugin}). */
 function typedintlGroups(
@@ -712,6 +763,7 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
     // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).
     generateBundle(_options, bundle) {
       if (!strict && this.meta.rolldownVersion !== undefined) inlineRuntimeIntoWords(bundle);
+      for (const cycle of descriptorCycles(bundle)) this.warn(cycle);
       // In an app build only the words that are more than plain data are chunks (the others are
       // words files, see vite-word-files.ts).
       const code = Object.values(bundle).some(

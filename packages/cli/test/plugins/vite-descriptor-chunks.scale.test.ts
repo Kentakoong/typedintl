@@ -36,4 +36,14 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
     },
     120_000,
   );
+
+  // Catalogs that import a module reading the i18n instance when it loads: no chunk of ours may hold it.
+  it.each(MAJORS.flatMap((vite) => [[vite, 24, 0] as const, [vite, 3, 60] as const]))(
+    "%s: an app with a module the catalogs import (%i entry namespaces, %i lazy pages) runs",
+    async (vite, statics, lazy) => {
+      const { descriptors } = await expectSmallApp(vite, statics, lazy, undefined, true);
+      expect(descriptors).toBeLessThanOrEqual(1);
+    },
+    120_000,
+  );
 });

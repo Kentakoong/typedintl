@@ -171,19 +171,33 @@ export async function expectWordsAndDescriptors(): Promise<string[]> {
  * A small app: its entry imports `statics` namespaces itself (their descriptors are in its static
  * imports), and `lazy` pages each read a namespace of their own after an `import()`.
  */
-export function smallApp(statics: number, lazy: number): string {
+export function smallApp(statics: number, lazy: number, helper = false): string {
   const root = fixtureCopy("vite-ns-app");
   const src = path.join(root, "src");
   mkdirSync(path.join(src, "pages"), { recursive: true });
   const stat = Array.from({ length: statics }, (_, at) => `s${at}`);
   const pages = Array.from({ length: lazy }, (_, at) => `p${at}`);
+  // A module of the app that reads the i18n instance when it loads, and that half the catalogs
+  // import: it has to run after the instance, so no chunk of typedintl's may hold it.
+  if (helper) {
+    writeFileSync(
+      path.join(src, "helper.ts"),
+      [
+        'import { i18n } from "./i18n";',
+        "export const early = i18n.intl.locale;",
+        'export const tag = "tag";',
+      ].join("\n"),
+    );
+  }
   for (const locale of ["en", "de"]) {
-    for (const name of [...stat, ...pages]) {
+    for (const [at, name] of [...stat, ...pages].entries()) {
+      const tagged = helper && at % 2 === 0;
       writeFileSync(
         path.join(src, "locales", locale, `${name}.ts`),
         [
           'import { defineMessages } from "@typedintl/core";',
-          `export default defineMessages({ title: "${name} ${locale}" });`,
+          ...(tagged ? ['import { tag } from "../../helper";'] : []),
+          `export default defineMessages({ title: "${name} ${locale}"${tagged ? ", tag" : ""} });`,
         ].join("\n"),
       );
     }
@@ -204,6 +218,7 @@ export function smallApp(statics: number, lazy: number): string {
   writeFileSync(
     path.join(src, "main.ts"),
     [
+      ...(helper ? ['import "./helper";'] : []),
       ...stat.map((name) => `import ${name} from "#locales/${name}";`),
       'import { i18n } from "./i18n";',
       `const pages = { ${pages.map((name) => `${name}: () => import("./pages/${name}")`).join(", ")} };`,
@@ -227,13 +242,16 @@ export async function expectSmallApp(
   statics: number,
   lazy: number,
   output?: Record<string, unknown>,
+  helper = false,
 ): Promise<{ descriptors: number }> {
-  const run = await buildApp(smallApp(statics, lazy), {
-    name: `small-${vite}-${statics}-${lazy}`,
+  const run = await buildApp(smallApp(statics, lazy, helper), {
+    name: `small-${vite}-${statics}-${lazy}${helper ? "-helper" : ""}`,
     vite,
     minify: true,
     output,
   });
+  // The words that import the app's own module cannot be precompiled: the one warning there is.
+  expect(run.warnings.filter((warning) => !warning.includes("cannot be precompiled"))).toEqual([]);
   const render = await runBuilt(run, "main.js", "renderPage");
   if (typeof render !== "function") throw new TypeError("no renderer");
   for (const locale of ["en", "de"] as const) {

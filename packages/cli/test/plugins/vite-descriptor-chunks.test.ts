@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   createDescriptorsGrouping,
+  descriptorCycles,
   DESCRIPTOR_RUNTIME_CHUNK,
   DEFINE_PREFIX,
   DESCRIPTORS_CHUNK,
@@ -95,6 +96,27 @@ const indexOf = (modules: ReadonlyMap<string, Info>) => ({
 
 const info = (modules: Map<string, Info>) => (id: string) => modules.get(id) ?? null;
 
+const chunk = (name: string, imports: string[]) => ({ type: "chunk", name, imports });
+
+describe("the cycle check", () => {
+  it("names a descriptors chunk the entry it imports imports back", () => {
+    const problems = descriptorCycles({
+      "d.js": chunk(DESCRIPTORS_CHUNK, ["main.js"]),
+      "main.js": chunk("main", ["d.js"]),
+    });
+    expect(problems).toHaveLength(1);
+  });
+
+  it("is quiet when the chunks only import down", () => {
+    const problems = descriptorCycles({
+      "d.js": chunk(DESCRIPTORS_CHUNK, ["r.js"]),
+      "r.js": chunk(DESCRIPTOR_RUNTIME_CHUNK, []),
+      "main.js": chunk("main", ["d.js", "r.js"]),
+    });
+    expect(problems).toEqual([]);
+  });
+});
+
 describe("the descriptors' chunk", () => {
   it("holds the descriptors an entry reaches, and not those only lazy pages reach", () => {
     const startup = names("a", 30);
@@ -161,7 +183,7 @@ describe("the descriptors' chunk", () => {
   it("holds the words a descriptor imports with the descriptors, not in the runtime chunk", () => {
     const modules = graph(names("a", 30), []);
     const define = `${DEFINE_PREFIX}${source("a0")}`;
-    const words = source("a0");
+    const words = `${source("a0")}?typedintl-words`;
     modules.set(define, {
       isEntry: false,
       importers: ["/app/main.ts"],
@@ -175,6 +197,15 @@ describe("the descriptors' chunk", () => {
     });
     expect(group(words, info(modules))).toBe(DESCRIPTORS_CHUNK);
     expect(group(RUNTIME, info(modules))).toBe(DESCRIPTOR_RUNTIME_CHUNK);
+    // A module of the app that a catalog imports is never in the chunk, whoever imports it.
+    const helper = "/app/helper.ts";
+    modules.set(helper, {
+      isEntry: false,
+      importers: ["/app/main.ts", words],
+      dynamicImporters: [],
+      importedIds: [RUNTIME],
+    });
+    expect(group(helper, info(modules))).toBeNull();
     // The words a lazy page's descriptor imports stay with the page.
     const lazyWords = "/app/locales/en/lazy.ts";
     const lazyDefine = `${DEFINE_PREFIX}${lazyWords}`;
@@ -222,6 +253,20 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
     "an app with %i lazy pages runs, with %i descriptors chunks",
     async (count, chunks) => {
       expect((await expectSmallApp("vite", 3, count)).descriptors).toBe(chunks);
+    },
+    120_000,
+  );
+
+  it.each([
+    [24, 0],
+    [60, 0],
+    [24, 24],
+    [3, 60],
+  ])(
+    "an app whose catalogs import a module that reads the i18n instance (%i entry namespaces, %i lazy pages) runs",
+    async (statics, lazy) => {
+      const built = await expectSmallApp("vite", statics, lazy, undefined, true);
+      expect(built.descriptors).toBeLessThanOrEqual(1);
     },
     120_000,
   );
