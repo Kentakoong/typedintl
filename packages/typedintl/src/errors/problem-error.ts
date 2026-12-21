@@ -55,7 +55,7 @@ export interface ProblemDocument {
   readonly instance?: string | undefined;
   /** Registry code. */
   readonly code: string;
-  /** Params of the code (omitted when empty). */
+  /** Params of the code (omitted when empty, unless `createProblems`' `emptyMembers` is set). */
   readonly params?: Readonly<Record<string, unknown>> | undefined;
   /** Field-level errors. */
   readonly errors?: readonly WireFieldError[] | undefined;
@@ -63,8 +63,8 @@ export interface ProblemDocument {
   readonly requestId?: string | undefined;
   /** Whether retrying may succeed. */
   readonly retryable: boolean;
-  /** Seconds before retrying. */
-  readonly retryAfter?: number | undefined;
+  /** Seconds before retrying (`null` when unknown, with `createProblems`' `emptyMembers`). */
+  readonly retryAfter?: number | null | undefined;
   /** Safe server text or a localized message. */
   readonly detail?: string | undefined;
 }

@@ -1,4 +1,5 @@
 import { toRegistryJson } from "@typedintl/core/errors";
+import { isVendorKey } from "@typedintl/core/internal";
 import { isObj } from "@typedintl/shared";
 
 /**
@@ -345,8 +346,14 @@ function diffCode(code: string, before: Json, after: Json, add: Add): void {
   diffVisibility(`${path}.visibility`, before["visibility"], after["visibility"], add);
   diffDeprecation(`${path}.deprecated`, before["deprecated"], after["deprecated"], add);
   diffParams(`${path}.params`, obj(before["params"]), obj(after["params"]), add);
+  // Vendor fields (`x-*`) are never interpreted: patch changes, leaf by leaf, like `extensions`.
+  for (const key of keysOf(before, after).filter((name) => isVendorKey(name))) {
+    diffJson(`${path}.${key}`, before[key], after[key], add);
+  }
   const rest = (def: Json): Json =>
-    Object.fromEntries(Object.entries(def).filter(([key]) => !CODE_FIELDS.has(key)));
+    Object.fromEntries(
+      Object.entries(def).filter(([key]) => !CODE_FIELDS.has(key) && !isVendorKey(key)),
+    );
   if (!same(rest(before), rest(after))) {
     add({ class: "patch", path, message: "other fields changed" });
   }
@@ -365,9 +372,10 @@ function withoutDocs(def: unknown): unknown {
   return rest;
 }
 
-/** What identifies a code's contract for rename detection: everything but documentation. */
+/** What identifies a code's contract for rename detection: everything but documentation and vendor fields. */
 function codeShape(def: unknown): string {
-  const { title: _t, description: _d, since: _s, deprecated: _p, ...shape } = obj(def);
+  const { title: _t, description: _d, since: _s, deprecated: _p, ...all } = obj(def);
+  const shape = Object.fromEntries(Object.entries(all).filter(([key]) => !isVendorKey(key)));
   shape["params"] = Object.fromEntries(
     Object.entries(obj(shape["params"])).map(([name, param]) => [name, withoutDocs(param)]),
   );

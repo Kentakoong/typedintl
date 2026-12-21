@@ -11,6 +11,13 @@
   "codes": {
     "auth.email_taken": {
       "status": 409,
+      "x-acme": {
+        "legacyCode": 1001,
+        "aliases": ["EMAIL_TAKEN", "<dup>"],
+        "replaced": null,
+        "public": false,
+        "weight": 0.5
+      },
       "surface": "field",
       "params": { "email": { "type": "string", "description": "The address that is taken" } },
       "title": "Email already registered",

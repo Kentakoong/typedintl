@@ -755,14 +755,18 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~600 B: `errorFacts` and `isKnownCode`, `defineErrors` building each field of the registry on first read, the first-use check of an error client or problem factory. Measured 20218 B.
     // Raised: a loader's client has a held sibling for the server and hydration. Measured 20457 B + 1%.
     // Raised again: the held client's release. Measured 20517 B + 1%.
-    maxGzipBytes: 20532,
+    // +~340 B: the wire profile options of `createProblems` (instance prefix, always-present
+    // members, content type, extension members), `contractHeader`, and per-code `x-code-list`
+    // fields. Measured 20861 B + 1%.
+    maxGzipBytes: 21070,
   },
   {
     name: "typedintl/errors (code-list extensions)",
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["codeFromLegacyNumber", "codeListField"],
     // Measured 414 B + 1%: `isObj` is shared with the rest of the subpath.
-    maxGzipBytes: 419,
+    // +~37 B: a code's own `x-code-list` fields are read first. Measured 451 B + 1%.
+    maxGzipBytes: 456,
   },
   {
     name: "typedintl/errors (1 adapter)",
@@ -818,7 +822,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // type-checked encoding with `validateParams: false` plus field-path hardening (~100 B).
     // +~15 B: context params in the shared registry helpers.
     // +~50 B: the registry built on first read and the first-use check (see the contract budget). Measured 5708 B.
-    maxGzipBytes: 5765,
+    // +~315 B: the wire profile options (instance prefix, always-present members, content type,
+    // extension members that never override a standard one). Measured 6047 B + 1%.
+    maxGzipBytes: 6108,
   },
   {
     // What an app's registry module and the code that reads it synchronously load: the registry
@@ -828,16 +834,16 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/registry/index.js",
     exports: ["defineErrors", "errorFacts", "isKnownCode", "codeFromLegacyNumber", "codeListField"],
     forbidInputs: ["dist/errors/index.js"],
-    // Measured 1407 B + 1%.
-    maxGzipBytes: 1425,
+    // Measured 1407 B + 1%. +~25 B: per-code `x-code-list` fields. Measured 1432 B + 1%.
+    maxGzipBytes: 1447,
   },
   {
     // Every export of the subpath, as an app that imports `*` bundles it.
     name: "@typedintl/core/errors/registry",
     entry: "packages/typedintl/dist/errors/registry/index.js",
     forbidInputs: ["dist/errors/index.js"],
-    // Measured 2088 B + 1%.
-    maxGzipBytes: 2110,
+    // Measured 2088 B + 1%. +~25 B: per-code `x-code-list` fields. Measured 2128 B + 1%.
+    maxGzipBytes: 2150,
   },
   {
     name: "typedintl/forms (core helpers)",

@@ -3,7 +3,7 @@
 import { defineErrors } from "@typedintl/core/errors/registry";
 
 export const apiErrors = defineErrors({"name":"example-api","version":"1.3.0","typeBase":"https://errors.example.com/","domains":["auth","checkout","validation"],"enums":{"length_unit":["characters","items"]},"retired":[{"code":"auth.locked"}],"extensions":{"x-code-list":{"team":"web"}},"codes":{
-"auth.email_taken":{"params":{"email":{"type":"string"}},"status":409,"surface":"field","title":"Email already registered"},
+"auth.email_taken":{"params":{"email":{"type":"string"}},"status":409,"surface":"field","title":"Email already registered","x-acme":{"legacyCode":4020}},
 "checkout.card_declined":{"params":{"items":{"of":{"fields":{"sku":{"type":"string"}},"type":"object"},"type":"list"}},"status":422},
 "checkout.cart.price_changed":{"params":{"changedAt":{"optional":true,"type":"datetime"},"total":{"type":"money"}},"status":409},
 "checkout.debug":{"status":500,"visibility":"internal"},

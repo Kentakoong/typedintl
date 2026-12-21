@@ -210,7 +210,7 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     expect(imported.warnings).toEqual([
       'codes.internal.unexpected.origin: unknown origin "edge", imported as "server"',
       'codes.internal.unexpected.params.x: unknown param type "geo", imported as "string" (the original is kept in extensions["x-code-list"].paramTypes)',
-      'kept unknown code fields in extensions["x-code-list"].fields: owner (1 code)',
+      'kept unknown code fields in each code\'s "x-code-list": owner (1 code)',
       'code-list-v3 has no contract version (contractVersion): using "1.0.0". Pass --contract-version, or "contract diff --require-bump" cannot tell imports apart',
     ]);
     expect(imported.registry["name"]).toBe("errors");
@@ -229,7 +229,7 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     odd.codes.push({ code: "__proto__", origin: "edge", status: 0 });
     const imported = importRegistry(odd, { from: "code-list-v3", version: "1.0.0" });
     expect(imported.warnings).toContain(
-      'codes.internal.unexpected.deprecated: true is not an object, so the code was not marked deprecated; kept in extensions["x-code-list"].fields',
+      'codes.internal.unexpected.deprecated: true is not an object, so the code was not marked deprecated; kept in the code\'s "x-code-list"',
     );
     expect(imported.warnings).toContain(
       "codes.internal.unexpected.params.x: dropped unknown fields format, min",
@@ -237,11 +237,10 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     const extensions = imported.registry["extensions"];
     const codeList = isJson(extensions) ? extensions["x-code-list"] : undefined;
     const origin = isJson(codeList) ? codeList["origin"] : undefined;
-    const fields = isJson(codeList) ? codeList["fields"] : undefined;
+    const importedCodes = imported.registry["codes"];
+    const internal = isJson(importedCodes) ? importedCodes["internal.unexpected"] : undefined;
     expect(isJson(origin) && Object.hasOwn(origin, "__proto__")).toBe(true);
-    expect(isJson(fields) ? fields["internal.unexpected"] : undefined).toEqual({
-      deprecated: true,
-    });
+    expect(isJson(internal) ? internal["x-code-list"] : undefined).toEqual({ deprecated: true });
   });
 
   it("writes the canonical file from the CLI (and validates first)", async () => {
@@ -302,6 +301,36 @@ describe("import-registry --from code-list-v3 (synthetic fixture)", () => {
     expect(JSON.parse(await sources.readFile("t.json"))).toMatchObject({
       codes: { "x.y": { origin: "server" } },
     });
+    expect(
+      await runCli(
+        [
+          "import-registry",
+          "--from",
+          "code-list-v3",
+          "code-list.json",
+          "--type-base",
+          "https://problems.example.com/v2/",
+          "--out",
+          "typed.json",
+        ],
+        io,
+      ),
+    ).toBe(0);
+    expect(JSON.parse(await sources.readFile("typed.json"))).toMatchObject({
+      typeBase: "https://problems.example.com/v2/",
+    });
+    expect(
+      await runCli(
+        ["import-registry", "--from", "typedintl", "typedintl.json", "--type-base", "urn:acme:"],
+        io,
+      ),
+    ).toBe(0);
+    expect(
+      await runCli(
+        ["import-registry", "--from", "typedintl", "typedintl.json", "--type-base", "errors/"],
+        io,
+      ),
+    ).toBe(1);
     expect(await runCli(["import-registry", "--from", "nope", "code-list.json"], io)).toBe(2);
     expect(await runCli(["import-registry", "--from", "code-list-v3"], io)).toBe(2);
   });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { diffRegistries, versionBump, type ChangeClass } from "../../src/contract/diff.js";
+import { registryHash } from "../../src/contract/vendor.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 
 interface Param {
@@ -321,6 +322,12 @@ function row(name: string): Registry {
 
 const bumped = (version: string, after: Registry): Registry => ({ ...after, version });
 
+/** BASE with an `x-acme` vendor field on auth.email_taken. */
+const vendor = (value: unknown): Registry =>
+  edit((r) => {
+    Object.assign(code(r, "auth.email_taken"), { "x-acme": value });
+  });
+
 async function runDiff(after: Registry, ...flags: string[]) {
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -364,6 +371,18 @@ describe("contract diff classification", () => {
       };
     });
     expect(diffRegistries(BASE, reordered)).toMatchObject({ level: "none", changes: [] });
+  });
+
+  it("a code's x-* vendor field is a patch change and leaves the contract hash alone", () => {
+    const added = diffRegistries(BASE, vendor({ legacyCode: 4020 }));
+    expect(added.level).toBe("patch");
+    expect(added.changes.map((change) => change.path)).toEqual([
+      "codes.auth.email_taken.x-acme.legacyCode",
+    ]);
+    const changed = diffRegistries(vendor({ legacyCode: 4020 }), vendor({ legacyCode: 4021 }));
+    expect(changed.level).toBe("patch");
+    expect(diffRegistries(vendor({ legacyCode: 4020 }), BASE).level).toBe("patch");
+    expect(registryHash(vendor({ legacyCode: 4020 }))).toBe(registryHash(BASE));
   });
 
   it("reports a rename with both codes in the message", () => {

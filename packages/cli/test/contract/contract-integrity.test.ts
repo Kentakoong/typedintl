@@ -112,19 +112,18 @@ describe("the code-list conversion keeps the source as it is", () => {
     expect(canonical.codes).toBe(1);
   });
 
-  it("warns once about unknown code fields it carries into extensions", () => {
+  it("warns once about unknown code fields it carries into each code's x-code-list", () => {
     const { registry, warnings } = importRegistry(codeList(), {
       from: "code-list-v3",
       version: "1.0.0",
     });
     expect(warnings).toEqual([
-      'kept unknown code fields in extensions["x-code-list"].fields: sessionEffect (2 codes)',
+      'kept unknown code fields in each code\'s "x-code-list": sessionEffect (2 codes)',
     ]);
-    const extension = obj(obj(registry["extensions"])["x-code-list"]);
-    expect(extension["fields"]).toEqual({
-      "team.denied": { sessionEffect: "refused" },
-      "team.expired": { sessionEffect: "none" },
-    });
+    const codes = obj(registry["codes"]);
+    expect(obj(codes["team.denied"])["x-code-list"]).toEqual({ sessionEffect: "refused" });
+    expect(obj(codes["team.expired"])["x-code-list"]).toEqual({ sessionEffect: "none" });
+    expect(obj(obj(registry["extensions"])["x-code-list"])["fields"]).toBeUndefined();
   });
 
   it("explains what a registry file looks like when the JSON is not one", async () => {
@@ -150,7 +149,7 @@ describe("contract pull: hashes of the source and of the vendored file", () => {
     });
     // One warning for the unknown field, none for the version (it is derived).
     expect(run.stderr).toEqual([
-      expect.stringContaining('kept unknown code fields in extensions["x-code-list"].fields'),
+      expect.stringContaining('kept unknown code fields in each code\'s "x-code-list"'),
     ]);
   });
 
@@ -255,8 +254,7 @@ describe("contract check: the whole vendored file is pinned", () => {
         obj(extension["legacyNumericCodes"])["team.denied"] = [3999];
       },
       (registry: Json) => {
-        const extension = obj(obj(registry["extensions"])["x-code-list"]);
-        obj(obj(extension["fields"])["team.denied"])["sessionEffect"] = "logout";
+        obj(obj(obj(registry["codes"])["team.denied"])["x-code-list"])["sessionEffect"] = "logout";
       },
     ]) {
       // oxlint-disable-next-line no-await-in-loop -- One project per edit.
@@ -331,7 +329,7 @@ describe("contract check: the whole vendored file is pinned", () => {
       "extensions.x-code-list.legacyNumericCodes.team.denied: changed from [3000] to [3002]",
     );
     expect(output).toContain(
-      'extensions.x-code-list.fields.team.denied.sessionEffect: changed from "refused" to "logout"',
+      'codes.team.denied.x-code-list.sessionEffect: changed from "refused" to "logout"',
     );
   });
 });
@@ -656,11 +654,6 @@ describe("contract diff: extensions field by field", () => {
     expect(diffRegistries(before, after).changes).toEqual([
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.expired.sessionEffect",
-        message: 'removed (was "none")',
-      },
-      {
-        class: "patch",
         path: "extensions.x-code-list.legacyNumericCodes.team.denied",
         message: "changed from [3000] to [3000,3005]",
       },
@@ -668,6 +661,11 @@ describe("contract diff: extensions field by field", () => {
         class: "patch",
         path: "extensions.x-code-list.origin.team.expired",
         message: 'added "auth"',
+      },
+      {
+        class: "patch",
+        path: "codes.team.expired.x-code-list.sessionEffect",
+        message: 'removed (was "none")',
       },
     ]);
   });
@@ -684,12 +682,12 @@ describe("contract diff: added and removed maps", () => {
     expect(diffRegistries(plain, withEffects).changes).toEqual([
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.denied.sessionEffect",
+        path: "codes.team.denied.x-code-list.sessionEffect",
         message: 'added "refused"',
       },
       {
         class: "patch",
-        path: "extensions.x-code-list.fields.team.expired.sessionEffect",
+        path: "codes.team.expired.x-code-list.sessionEffect",
         message: 'added "none"',
       },
     ]);

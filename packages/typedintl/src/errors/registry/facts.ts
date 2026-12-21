@@ -56,7 +56,7 @@ export interface ErrorFacts<
   readonly origin: OriginOf<TRegistry, TCode>;
   /** Param definitions (`type`, `enum`, `of`, `fields`); empty for a code with none. */
   readonly params: ParamDefsOf<TRegistry, TCode>;
-  /** The `extensions["x-code-list"]` fields kept for the code: `fields[code]` and the per-code maps. */
+  /** The code-list fields kept for the code: its own `"x-code-list"` fields and the per-code maps. */
   readonly extensions: ErrorCodeExtensions<TRegistry, TCode>;
 }
 

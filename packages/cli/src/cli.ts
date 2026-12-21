@@ -263,6 +263,15 @@ Options:
                             missing or differs from what would be generated (CI)
       --name <identifier>   Constant name for --lang ts (default: apiErrors)
       --package <name>      Go package name for --lang go (default: apierrors)
+      --runtime <mode>      --lang go and py. full (default): also the problem runtime
+                            (Problem, FieldError, WriteProblem / problem_response) and the
+                            New<Code> / Field<Code> constructors. none: the contract data only
+                            (constants, enums, params types, Registry with Meta and ParamSpec,
+                            ContractName, ContractVersion, TypeBase, ContractHeader), in one
+                            file, for a service that writes problems itself
+      --code-type <name>    --lang go --runtime none: an existing string type of the package
+                            to type the code constants and Registry keys with (no Code type is
+                            generated), e.g. Code when the package declares its own
       --export <name>       Export to read from a module registry (default: the first registry)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
@@ -273,6 +282,7 @@ Example:
   typedintl gen errors --lang go --package apierrors --registry errors.registry.json --out internal/apierrors/errors_gen.go
   typedintl gen errors --lang py --registry errors.registry.json --out app/api_errors.py
   typedintl gen errors --lang go --registry errors.registry.json --out internal/apierrors/errors_gen.go --check
+  typedintl gen errors --lang go --runtime none --code-type Code --package apierr --registry errors.registry.json --out internal/apierr/contract_gen.go
 `;
 
 const CONTRACT_HELP = `Usage: typedintl contract <pull|check|diff> [options]
@@ -319,7 +329,9 @@ Options:
       --lock <file>         Lock file (default: errors.registry.lock.json)
       --gen <lang>:<file>   Generate from the vendored registry (repeatable):
                             ts:<file>[,no-titles], json:<file>, go:<file>[,package=<name>]
-                            (default package apierrors) or py:<file>
+                            (default package apierrors) or py:<file>; runtime=none on go and py
+                            and code-type=<Name> on go, as in "gen errors --runtime none
+                            --code-type <Name>": go:<file>,package=apierr,runtime=none,code-type=Code
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)
       --keep-source <file>  Also vendor the source file byte for byte at <file> (pull)
@@ -351,9 +363,10 @@ const IMPORT_REGISTRY_HELP = `Usage: typedintl import-registry --from <code-list
 Convert an error registry to the canonical typedintl/errors-registry@1 JSON. code-list-v3 maps
 a registry with a numeric schema "version": 3 whose codes are a list of { code, ... } (origin
 "auth" becomes "server"; legacy numeric codes, details and original origins, unknown param types
-such as "uuid" (imported as "string") are kept in extensions["x-code-list"]). The result is
-validated before it is written. contract pull / check / diff read code-list v3 registries
-directly too (--from-format).
+such as "uuid" (imported as "string") are kept in extensions["x-code-list"], and every other
+field of a code in that code's own "x-code-list" vendor field). The result is validated before it
+is written. contract pull / check / diff read code-list v3 registries directly too
+(--from-format).
 
 Options:
       --from <format>       code-list-v3 | typedintl (required)
@@ -364,11 +377,14 @@ Options:
                             "registryVersion" field, else 1.0.0 with a warning). A code-list
                             registry's "version" is its schema version, so without either every import is
                             1.0.0 and "contract diff --require-bump" cannot see a bump: pass it
+      --type-base <uri>     Problem type prefix, e.g. https://errors.example.com/ (default: the
+                            registry's "typeBase" field; a code list has none)
       --cwd <dir>           Project root (default: current directory)
   -h, --help                Print this help
 
 Example:
   typedintl import-registry --from code-list-v3 contracts/registry.public.json --name errors --contract-version 3.0.0
+  typedintl import-registry --from code-list-v3 contracts/registry.public.json --type-base https://errors.example.com/
 `;
 
 const EXPLAIN_HELP = `Usage: typedintl explain [options]
@@ -1605,6 +1621,22 @@ async function checkGenerated(
   return 0;
 }
 
+/** The usage error of `gen errors` flags that do not fit together, if any. */
+function genUsageError(values: {
+  readonly lang?: string | undefined;
+  readonly "no-titles": boolean;
+  readonly check: boolean;
+  readonly out?: string | undefined;
+}): string | undefined {
+  if (values["no-titles"] && values.lang !== "ts") {
+    return "--no-titles applies to --lang ts only (the other languages keep every field).";
+  }
+  if (values.check && (values.out === undefined || values.out.length === 0)) {
+    return "--check compares generated files: pass --out <file>.";
+  }
+  return undefined;
+}
+
 async function runGen(ctx: CommandContext): Promise<number> {
   const { values, positionals } = withArgsErrors("gen", () =>
     parseArgs({
@@ -1619,6 +1651,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
         name: { type: "string" },
         export: { type: "string" },
         package: { type: "string" },
+        runtime: { type: "string" },
+        "code-type": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1633,13 +1667,11 @@ async function runGen(ctx: CommandContext): Promise<number> {
   if (values.registry === undefined || values.registry.length === 0) {
     return ctx.fail("Missing required --registry <file> argument.");
   }
-  if (values["no-titles"] && values.lang !== "ts") {
-    return ctx.fail(
-      "--no-titles applies to --lang ts only (the other languages keep every field).",
-    );
-  }
-  if (values.check && (values.out === undefined || values.out.length === 0)) {
-    return ctx.fail("--check compares generated files: pass --out <file>.");
+  const usage = genUsageError(values);
+  if (usage !== undefined) return ctx.fail(usage);
+  const { runtime } = values;
+  if (runtime !== undefined && runtime !== "full" && runtime !== "none") {
+    return ctx.fail('Invalid --runtime. Expected: "full" | "none".');
   }
   const sources = ctx.getProvider(values.cwd);
   // Loaded on demand so other commands never import typedintl/errors.
@@ -1653,6 +1685,8 @@ async function runGen(ctx: CommandContext): Promise<number> {
     exportName: values.export,
     package: values.package,
     out: values.out,
+    runtime,
+    codeType: values["code-type"],
   });
   if (result.issues.length > 0) {
     const lines = result.issues.map(
@@ -1860,6 +1894,7 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
         out: { type: "string" },
         name: { type: "string" },
         "contract-version": { type: "string" },
+        "type-base": { type: "string" },
         cwd: { type: "string" },
       },
       allowPositionals: true,
@@ -1878,6 +1913,7 @@ async function runImportRegistry(ctx: CommandContext): Promise<number> {
     from: values.from,
     name: values.name,
     version: values["contract-version"],
+    typeBase: values["type-base"],
   });
   for (const warning of result.warnings)
     ctx.io.stderr(`${ERROR_PREFIX} warning: ${shown(warning)}`);

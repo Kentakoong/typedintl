@@ -7,7 +7,13 @@ import {
 import { registryHash } from "../contract/registry-hash.js";
 import { importProjectModule, resolveProjectFile } from "../project/project-path.js";
 import type { SourceProvider } from "../types.js";
-import { isGoPackageName, renderGo, type GeneratedFile } from "./go/generate.js";
+import {
+  isGoIdentifier,
+  isGoPackageName,
+  renderGo,
+  type GeneratedFile,
+  type RuntimeMode,
+} from "./go/generate.js";
 import { registryModel } from "./model.js";
 import { renderPython } from "./python/generate.js";
 import { compactRegistry } from "./ts-compact.js";
@@ -15,7 +21,7 @@ import { compactRegistry } from "./ts-compact.js";
 /** Output language of `typedintl gen errors`. */
 export type GenErrorsLang = "ts" | "json" | "go" | "py";
 
-export type { GeneratedFile } from "./go/generate.js";
+export type { GeneratedFile, RuntimeMode } from "./go/generate.js";
 
 /** Options for {@link generateErrors}. */
 export interface GenErrorsOptions {
@@ -45,6 +51,18 @@ export interface GenErrorsOptions {
    * `problem_strict.go`, `problem_release.go`) are returned in `files` next to it.
    */
   readonly out?: string | undefined;
+  /**
+   * `--lang go` and `py`: `"none"` generates the contract data only (constants, enums, params
+   * types, the registry metadata and the contract name, version, type base and header value),
+   * without the problem runtime and the per-code constructors, for a service that writes problems
+   * itself. Go output is then one file. @default "full"
+   */
+  readonly runtime?: RuntimeMode | undefined;
+  /**
+   * `--lang go` with `runtime: "none"`: an existing string type of the target package to type the
+   * code constants and `Registry` keys with, instead of a generated `type Code string`.
+   */
+  readonly codeType?: string | undefined;
 }
 
 /** Result of {@link generateErrors}. */
@@ -183,6 +201,7 @@ export async function generateErrors(
   sources: SourceProvider,
   options: GenErrorsOptions,
 ): Promise<GenErrorsResult> {
+  checkRuntimeOptions(options);
   const raw = await loadRegistryFile(sources, options.registry, options.exportName);
   const issues = validateRegistry(raw);
   if (issues.length > 0) return { content: "", issues, codes: 0, files: [] };
@@ -190,7 +209,10 @@ export async function generateErrors(
   const codes = isRecord(json["codes"]) ? Object.keys(json["codes"]).length : 0;
   if (options.lang === "go") return { ...renderGoPackage(json, options), issues, codes };
   if (options.lang === "py") {
-    const content = renderPython(registryModel(json), { source: options.registry });
+    const content = renderPython(registryModel(json), {
+      source: options.registry,
+      runtime: options.runtime,
+    });
     return { content, issues, codes, files: [] };
   }
   const content =
@@ -198,20 +220,43 @@ export async function generateErrors(
   return { content, issues, codes, files: [] };
 }
 
+/** Throws on a `runtime` / `codeType` combination the language does not take. */
+function checkRuntimeOptions(options: GenErrorsOptions): void {
+  const { lang, runtime, codeType } = options;
+  if (runtime !== undefined && runtime !== "full" && runtime !== "none") {
+    throw new Error(`--runtime "${String(runtime)}" is not one of: full, none.`);
+  }
+  if (runtime !== undefined && lang !== "go" && lang !== "py") {
+    throw new Error("--runtime applies to --lang go and py only.");
+  }
+  if (codeType === undefined) return;
+  if (lang !== "go" || runtime !== "none") {
+    throw new Error("--code-type applies to --lang go with --runtime none only.");
+  }
+  if (!isGoIdentifier(codeType)) {
+    throw new Error(`--code-type "${codeType}" is not a usable Go type name.`);
+  }
+}
+
 /** `--lang go`: the registry file plus the runtime files, placed next to `out`. */
 function renderGoPackage(
   json: RegistryJson,
   options: GenErrorsOptions,
 ): { readonly content: string; readonly files: readonly GeneratedFile[] } {
-  const { out } = options;
-  if (out === undefined || out.length === 0) {
+  const out = options.out ?? "";
+  if (out.length === 0 && options.runtime !== "none") {
     throw new Error("--lang go writes a package (registry file plus runtime): pass --out <file>.");
   }
   const packageName = options.package ?? "apierrors";
   if (!isGoPackageName(packageName)) {
     throw new Error(`--package "${packageName}" is not a valid Go package name.`);
   }
-  const go = renderGo(registryModel(json), { packageName, source: options.registry });
+  const go = renderGo(registryModel(json), {
+    packageName,
+    source: options.registry,
+    runtime: options.runtime,
+    codeType: options.codeType,
+  });
   const dir = out.slice(0, Math.max(out.lastIndexOf("/"), out.lastIndexOf("\\")) + 1);
   const files = go.runtime.map((file) => ({ name: `${dir}${file.name}`, content: file.content }));
   return { content: go.content, files };

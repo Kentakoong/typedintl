@@ -201,6 +201,44 @@ export interface CreateProblemsOptions<TRegistry extends ErrorRegistry> {
    * becomes `internal.unexpected`. When off, such a value is dropped from the body. @default true
    */
   readonly validateParams?: boolean | undefined;
+  /**
+   * Prefix of the problem `instance`, followed by the request id (percent-encoded like
+   * `encodeURIComponent`), e.g. `"urn:acme:request:"`. The generated Go (`InstancePrefix`) and
+   * Python (`instance_prefix`) runtimes take the same option.
+   * @default "urn:typedintl:<contract name, percent-encoded>:request:"
+   */
+  readonly instancePrefix?: string | undefined;
+  /**
+   * Always send `params` (`{}` when empty), `errors` (`[]`) and `retryAfter` (`null` when
+   * unknown), and `params` on every `errors[]` entry, for a profile whose clients read them
+   * without a presence check. Go: `EmptyMembers`; Python: `empty_members`. @default false
+   */
+  readonly emptyMembers?: boolean | undefined;
+  /**
+   * `Content-Type` of problem responses, e.g. `"application/problem+json; charset=utf-8"`. Go:
+   * `ContentType`; Python: `content_type`. @default "application/problem+json"
+   */
+  readonly contentType?: string | undefined;
+  /**
+   * Extension members of a problem document (RFC 9457 section 3.2), e.g. a legacy error number.
+   * They follow the standard members in key order. A key that names a standard member (`type`,
+   * `title`, `status`, `instance`, `code`, `params`, `errors`, `requestId`, `retryable`,
+   * `retryAfter`, `detail`), or that is not 3+ ASCII letters, digits and underscores starting
+   * with a letter (the form RFC 9457 recommends), is never sent, so an extension cannot change
+   * the profile. Values must be JSON values. Called for `internal.unexpected` too (with that
+   * code); a throwing function makes the response `internal.unexpected` without extensions. Go:
+   * `Members`; Python: `members`.
+   */
+  readonly members?:
+    | ((problem: ServerProblem) => Readonly<Record<string, unknown>> | undefined)
+    | undefined;
+  /**
+   * Extension members of each `errors[]` entry, after `field`, `code` and `params` (which they
+   * never replace), in key order. Go: `FieldMembers`; Python: `field_members`.
+   */
+  readonly fieldMembers?:
+    | ((field: ServerFieldProblem) => Readonly<Record<string, unknown>> | undefined)
+    | undefined;
 }
 
 /**
@@ -319,6 +357,8 @@ interface Env {
   readonly validate: boolean;
   /** `Typedintl-Contract` value; `undefined` when disabled or not header-safe. */
   readonly contract: string | undefined;
+  /** Prefix of `instance`. */
+  readonly instancePrefix: string;
 }
 
 function codeDef(env: Env, code: string): CodeDef | undefined {
@@ -362,12 +402,53 @@ function reportUndeclared(env: Env, problem: ServerProblem, requestId: string | 
   notify(env, new TypeError(message), requestId ?? "");
 }
 
+/** Standard members of a problem document: extension members never replace them. */
+const PROBLEM_MEMBERS: ReadonlySet<string> = new Set([
+  "type",
+  "title",
+  "status",
+  "instance",
+  "code",
+  "params",
+  "errors",
+  "requestId",
+  "retryable",
+  "retryAfter",
+  "detail",
+]);
+/** Standard members of an `errors[]` entry. */
+const FIELD_MEMBERS: ReadonlySet<string> = new Set(["field", "code", "params"]);
+/** The form RFC 9457 section 3.2 recommends for extension member names. */
+const MEMBER_NAME_RE = /^[A-Za-z][A-Za-z0-9_]{2,}$/u;
+
+/**
+ * `body` (a new object, extended in place) followed by the extension members that do not name a
+ * standard one and have a recommended name, in key order. Such names are never integer-like, so
+ * they keep this order in the JSON.
+ */
+function withMembers<TBody extends object>(
+  body: TBody,
+  members: Readonly<Record<string, unknown>> | undefined,
+  standard: ReadonlySet<string>,
+): TBody {
+  const extensions: Record<string, unknown> = {};
+  if (isObj(members)) {
+    for (const key of Object.keys(members).toSorted()) {
+      if (!standard.has(key) && MEMBER_NAME_RE.test(key)) extensions[key] = members[key];
+    }
+  }
+  return Object.assign(body, extensions);
+}
+
 function wireFields(env: Env, fields: readonly ServerFieldProblem[]): WireFieldError[] {
+  const { emptyMembers, fieldMembers } = env.options;
   return fields.map((field) => {
     const params = encodeParams(codeDef(env, field.code) ?? {}, field.params, env.enums);
-    return Object.keys(params).length > 0
-      ? { field: field.field, code: field.code, params }
-      : { field: field.field, code: field.code };
+    const entry =
+      emptyMembers === true || Object.keys(params).length > 0
+        ? { field: field.field, code: field.code, params }
+        : { field: field.field, code: field.code };
+    return withMembers(entry, fieldMembers?.(field), FIELD_MEMBERS);
   });
 }
 
@@ -433,10 +514,7 @@ function sendable(env: Env, error: unknown, resolved: Resolved): Resolved {
  * Lone surrogates become U+FFFD instead of throwing.
  */
 function instanceUri(env: Env, requestId: string): string {
-  const parts = [env.registry.name, requestId].map((part) =>
-    encodeURIComponent(part.toWellFormed()),
-  );
-  return `urn:typedintl:${parts.join(":request:")}`;
+  return env.instancePrefix + encodeURIComponent(requestId.toWellFormed());
 }
 
 /** `undefined` for an empty string: empty titles and details count as unset. */
@@ -447,30 +525,47 @@ const textOf = (value: string | undefined): string | undefined =>
 const retryAfterOf = (value: unknown): number | undefined =>
   Number.isSafeInteger(value) && Number(value) >= 0 ? Number(value) : undefined;
 
+/** `title` and `detail` of a document: localized text first, `detail` only when it is safe. */
+function documentText(
+  resolved: Resolved,
+  status: number,
+  localized: LocalizedProblemText | undefined,
+): { readonly title: string; readonly detail: string | undefined } {
+  const { problem, def } = resolved;
+  const safeDetail = def.safeDetails === true && status < SERVER_ERROR ? problem.detail : undefined;
+  return {
+    title: textOf(localized?.title) ?? textOf(def.title) ?? problem.code,
+    detail: textOf(localized?.detail) ?? textOf(safeDetail),
+  };
+}
+
 function buildDocument(
   env: Env,
   resolved: Resolved,
   localized: LocalizedProblemText | undefined,
+  extend = true,
 ): ProblemDocument {
   const { problem, def, requestId } = resolved;
+  const { emptyMembers, members } = env.options;
+  const always = emptyMembers === true;
   const status = def.status ?? SERVER_ERROR;
   const params = encodeParams(def, problem.params, env.enums);
-  const safeDetail = def.safeDetails === true && status < SERVER_ERROR ? problem.detail : undefined;
-  const detail = textOf(localized?.detail) ?? textOf(safeDetail);
-  const retryAfter = retryAfterOf(problem.retryAfter);
-  return {
+  const { title, detail } = documentText(resolved, status, localized);
+  const retryAfter = retryAfterOf(problem.retryAfter) ?? (always ? null : undefined);
+  const body: ProblemDocument = {
     type: env.typeBase + problem.code,
-    title: textOf(localized?.title) ?? textOf(def.title) ?? problem.code,
+    title,
     status,
     ...(requestId === undefined ? {} : { instance: instanceUri(env, requestId) }),
     code: problem.code,
-    ...(Object.keys(params).length > 0 ? { params } : {}),
-    ...(problem.fields.length > 0 ? { errors: wireFields(env, problem.fields) } : {}),
+    ...(always || Object.keys(params).length > 0 ? { params } : {}),
+    ...(always || problem.fields.length > 0 ? { errors: wireFields(env, problem.fields) } : {}),
     ...(requestId === undefined ? {} : { requestId }),
     retryable: def.retryable === true,
     ...(retryAfter === undefined ? {} : { retryAfter }),
     ...(detail === undefined ? {} : { detail }),
   };
+  return extend ? withMembers(body, members?.(problem), PROBLEM_MEMBERS) : body;
 }
 
 /** Localized text and its language, through a `localize` function or an i18n object. */
@@ -488,7 +583,7 @@ function localizeProblem(
   }
   const language = localize.isLocale(locale) ? locale : localize.defaultLocale;
   const client = localize.forLocale(language).errors;
-  const shown = client.present(client.from(buildDocument(env, resolved, undefined)));
+  const shown = client.present(client.from(buildDocument(env, resolved, undefined, false)));
   return { text: { title: shown.title, detail: shown.message }, language };
 }
 
@@ -499,7 +594,7 @@ interface Rendered extends ProblemBody {
 }
 
 function baseHeaders(env: Env): Headers {
-  const headers = new Headers({ "Content-Type": PROBLEM_JSON });
+  const headers = new Headers({ "Content-Type": env.options.contentType ?? PROBLEM_JSON });
   if (env.contract !== undefined) headers.set("Typedintl-Contract", env.contract);
   return headers;
 }
@@ -517,7 +612,7 @@ function renderProblem(env: Env, error: unknown, context: ProblemContext | undef
   }
   const json = JSON.stringify(body);
   const headers = baseHeaders(env);
-  if (body.retryAfter !== undefined) headers.set("Retry-After", String(body.retryAfter));
+  if (typeof body.retryAfter === "number") headers.set("Retry-After", String(body.retryAfter));
   if (language !== undefined && LANGUAGE_TAG_RE.test(language)) {
     headers.set("Content-Language", language);
   }
@@ -542,14 +637,17 @@ function fallbackRequestId(env: Env): string {
 function renderFallback(env: Env, cause: unknown): Rendered {
   const requestId = fallbackRequestId(env);
   notify(env, cause, requestId);
+  const always = env.options.emptyMembers === true;
   const body: ProblemDocument = {
     type: `${env.typeBase}${INTERNAL_UNEXPECTED}`,
     title: UNEXPECTED_TITLE,
     status: SERVER_ERROR,
     instance: instanceUri(env, requestId),
     code: INTERNAL_UNEXPECTED,
+    ...(always ? { params: {}, errors: [] } : {}),
     requestId,
     retryable: false,
+    ...(always ? { retryAfter: null } : {}),
   };
   return { status: SERVER_ERROR, headers: baseHeaders(env), body, json: JSON.stringify(body) };
 }
@@ -593,11 +691,26 @@ function makeProblem(env: Env, code: string, params: unknown, options?: ProblemI
   return error;
 }
 
+/**
+ * The `Typedintl-Contract` response header value of a registry, `name@version`, as
+ * `createProblems` sends it (and the generated Go `ContractHeader` and Python `CONTRACT_HEADER`
+ * hold), for a server that writes problem responses itself.
+ *
+ * @param registry - The registry's `name` and `version`.
+ * @returns `name@version`, or `""` when it is not a valid header value.
+ */
+export function contractHeader(registry: {
+  readonly name: string;
+  readonly version: string;
+}): string {
+  const value = `${registry.name}@${registry.version}`;
+  return HEADER_VALUE_RE.test(value) ? value : "";
+}
+
 /** `name@version` for the `Typedintl-Contract` header, unless disabled or not header-safe. */
 function contractValue(registry: ErrorRegistry, enabled: boolean | undefined): string | undefined {
   if (enabled === false) return undefined;
-  const value = `${registry.name}@${registry.version}`;
-  return HEADER_VALUE_RE.test(value) ? value : undefined;
+  return contractHeader(registry) || undefined;
 }
 
 /**
@@ -629,6 +742,9 @@ export function createProblems<TRegistry extends ErrorRegistry>(
     typeBase: options.typeBase ?? registry.typeBase ?? "urn:typedintl:",
     validate: options.validateParams ?? true,
     contract: contractValue(registry, options.contractHeader),
+    instancePrefix:
+      options.instancePrefix ??
+      `urn:typedintl:${encodeURIComponent(registry.name.toWellFormed())}:request:`,
   };
   const isProblem = (error: unknown): error is ProblemError<ServerProblemOf<TRegistry>> =>
     error instanceof ProblemError &&

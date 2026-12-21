@@ -26,6 +26,11 @@ export interface ImportRegistryOptions {
    * `contractVersion` (or `registryVersion`), else `"1.0.0"` with a warning
    */
   readonly version?: string | undefined;
+  /**
+   * Problem `type` prefix (`typeBase`), e.g. `https://errors.example.com/` (code-list v3 files
+   * have none). @default the input `typeBase`
+   */
+  readonly typeBase?: string | undefined;
 }
 
 /** Result of {@link importRegistry}. */
@@ -92,14 +97,12 @@ const KNOWN_CODE_FIELDS = new Set([
 ]);
 
 /**
- * Per-code code-list fields with no typedintl equivalent, kept in `extensions["x-code-list"]`.
+ * Per-code code-list fields with no typedintl equivalent, kept in `extensions["x-code-list"]`
+ * (the other fields of a code go to its own `"x-code-list"` field).
  * Maps (then `Object.fromEntries`), so a code named `__proto__` stays a key instead of setting a prototype.
  */
 type Extensions = Readonly<
-  Record<
-    "origin" | "status" | "legacyNumericCodes" | "detail" | "fields" | "paramTypes",
-    Map<string, unknown>
-  >
+  Record<"origin" | "status" | "legacyNumericCodes" | "detail" | "paramTypes", Map<string, unknown>>
 >;
 
 /** code-list param fields read by {@link mapParam}; others are reported. */
@@ -107,7 +110,7 @@ const KNOWN_PARAM_FIELDS = new Set(["type", "optional", "enum", "description", "
 
 interface MapContext {
   readonly warnings: string[];
-  /** Unknown code fields kept in `x-code-list.fields`, with the number of codes that have each. */
+  /** Unknown code fields kept in each code's `x-code-list`, with the number of codes that have each. */
   readonly unknownFields: Map<string, number>;
   readonly ext: Extensions;
   /** Surfaces declared by the input (or the defaults). */
@@ -208,7 +211,8 @@ function mapStatus(
   return raw;
 }
 
-function mapExtras(code: string, def: Json, ctx: MapContext): void {
+/** Code-list fields of a code with no typedintl equivalent (`sessionEffect`), or `undefined`. */
+function mapExtras(code: string, def: Json, ctx: MapContext): Json | undefined {
   if (Array.isArray(def["legacyNumericCodes"]) && def["legacyNumericCodes"].length > 0) {
     ctx.ext.legacyNumericCodes.set(code, def["legacyNumericCodes"]);
   }
@@ -219,16 +223,17 @@ function mapExtras(code: string, def: Json, ctx: MapContext): void {
   const badDeprecated = deprecated !== undefined && deprecated !== null && !isObj(deprecated);
   if (badDeprecated) {
     ctx.warnings.push(
-      `codes.${code}.deprecated: ${JSON.stringify(deprecated)} is not an object, so the code was not marked deprecated; kept in extensions["x-code-list"].fields`,
+      `codes.${code}.deprecated: ${JSON.stringify(deprecated)} is not an object, so the code was not marked deprecated; kept in the code's "x-code-list"`,
     );
   }
   const unknown = Object.keys(def).filter(
     (key) => !KNOWN_CODE_FIELDS.has(key) || (key === "deprecated" && badDeprecated),
   );
-  if (unknown.length > 0) ctx.ext.fields.set(code, pick(def, unknown));
   for (const key of unknown) {
     if (key !== "deprecated") ctx.unknownFields.set(key, (ctx.unknownFields.get(key) ?? 0) + 1);
   }
+  const fields = pick(def, unknown);
+  return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
 /** One warning for every unknown code field kept, with how many codes have it. */
@@ -237,7 +242,7 @@ function unknownFieldsWarning(unknownFields: ReadonlyMap<string, number>): strin
   const fields = [...unknownFields].map(
     ([field, count]) => `${field} (${count} ${count === 1 ? "code" : "codes"})`,
   );
-  return [`kept unknown code fields in extensions["x-code-list"].fields: ${fields.join(", ")}`];
+  return [`kept unknown code fields in each code's "x-code-list": ${fields.join(", ")}`];
 }
 
 function mapCode(code: string, def: Json, ctx: MapContext): Json {
@@ -264,7 +269,8 @@ function mapCode(code: string, def: Json, ctx: MapContext): Json {
   };
   if (isObj(def["deprecated"]))
     out["deprecated"] = pick(def["deprecated"], ["since", "replacedBy", "reason"]);
-  mapExtras(code, def, ctx);
+  const fields = mapExtras(code, def, ctx);
+  if (fields !== undefined) out["x-code-list"] = fields;
   return out;
 }
 
@@ -434,8 +440,10 @@ export function isCodeListV3(input: unknown): boolean {
  * - the contract version is `options.version`, else the input `contractVersion` /
  *   `registryVersion`, else `"1.0.0"` (with a warning: imports then never look bumped);
  * - `origin: "auth"` becomes `server`; client codes lose their `status: 0`;
- * - `legacyNumericCodes`, `detail`, original origins and unknown fields go to
- *   `extensions["x-code-list"]`, keyed by code; retired codes (strings) become `{ code }`.
+ * - `legacyNumericCodes`, `detail` and original origins go to `extensions["x-code-list"]`, keyed
+ *   by code; every other field of a code goes to its own `"x-code-list"` vendor field
+ *   (`codes[code]["x-code-list"].sessionEffect`); retired codes (strings) become `{ code }`;
+ * - `options.typeBase` sets `typeBase` (a code-list file has none).
  *
  * @param input - The parsed code-list registry.
  * @param options - Contract name and version.
@@ -456,7 +464,6 @@ export function importCodeListV3(
       status: new Map(),
       legacyNumericCodes: new Map(),
       detail: new Map(),
-      fields: new Map(),
       paramTypes: new Map(),
     },
     surfaces: Array.isArray(input["surfaces"])
@@ -482,7 +489,8 @@ export function importCodeListV3(
   const canonical = toRegistryJson({
     name: options.name ?? (typeof input["name"] === "string" ? input["name"] : "errors"),
     version: version ?? "1.0.0",
-    typeBase: typeof input["typeBase"] === "string" ? input["typeBase"] : undefined,
+    typeBase:
+      options.typeBase ?? (typeof input["typeBase"] === "string" ? input["typeBase"] : undefined),
     surfaces: [...ctx.surfaces, ...[...ctx.extraSurfaces].toSorted()],
     domains: mapDomains(input["domains"]),
     enums: isObj(input["enums"]) ? input["enums"] : {},
@@ -533,6 +541,7 @@ export function importRegistry(
       ...source,
       ...(options.name === undefined ? {} : { name: options.name }),
       ...(options.version === undefined ? {} : { version: options.version }),
+      ...(options.typeBase === undefined ? {} : { typeBase: options.typeBase }),
     }),
     { codes: sourceCodes, domains: source["domains"], enums: source["enums"] },
   );

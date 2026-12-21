@@ -4,37 +4,18 @@
 package PACKAGE
 
 import (
-	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
-
-// Meta is the registry metadata of one code.
-type Meta struct {
-	Origin      string
-	Status      int
-	Surface     string
-	Title       string
-	Retryable   bool
-	SafeDetails bool
-	Deprecated  *Deprecation
-}
-
-// Deprecation is the deprecation notice of a code.
-type Deprecation struct {
-	Since      string
-	ReplacedBy Code
-	Reason     string
-}
 
 // Problem is a typed API error. Build it with a generated New* constructor, return it as an
 // error and render it with WriteProblem. Status, retryable, title and type come from Registry.
@@ -114,154 +95,9 @@ type FieldError struct {
 	Params any
 }
 
-// DateTime is a datetime param: an instant, sent as RFC 3339 UTC ("2026-09-30T16:59:59Z", with
-// milliseconds only when they are not zero).
-type DateTime time.Time
-
-// MarshalJSON writes the instant in UTC, truncated to milliseconds.
-func (d DateTime) MarshalJSON() ([]byte, error) {
-	t := time.Time(d).UTC().Truncate(time.Millisecond)
-	if t.Year() < 0 || t.Year() > 9999 {
-		return nil, fmt.Errorf("datetime year %d is outside 0000-9999", t.Year())
-	}
-	layout := "2006-01-02T15:04:05Z07:00"
-	if t.Nanosecond() != 0 {
-		layout = "2006-01-02T15:04:05.000Z07:00"
-	}
-	return json.Marshal(t.Format(layout))
-}
-
-// UnmarshalJSON reads an RFC 3339 timestamp.
-func (d *DateTime) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return err
-	}
-	t, err := time.Parse(time.RFC3339Nano, s)
-	if err != nil {
-		return err
-	}
-	*d = DateTime(t.UTC())
-	return nil
-}
-
-// Date is a date param: a calendar date without a time zone, sent as "YYYY-MM-DD".
-type Date struct {
-	Year  int
-	Month time.Month
-	Day   int
-}
-
-// DateOf returns the calendar date of t in its own location.
-func DateOf(t time.Time) Date {
-	year, month, day := t.Date()
-	return Date{Year: year, Month: month, Day: day}
-}
-
-// String formats the date as YYYY-MM-DD.
-func (d Date) String() string {
-	return fmt.Sprintf("%04d-%02d-%02d", d.Year, int(d.Month), d.Day)
-}
-
-// MarshalJSON writes "YYYY-MM-DD"; an impossible date (February 30) is an error.
-func (d Date) MarshalJSON() ([]byte, error) {
-	t := time.Date(d.Year, d.Month, d.Day, 0, 0, 0, 0, time.UTC)
-	if d.Year < 0 || d.Year > 9999 || DateOf(t) != d {
-		return nil, fmt.Errorf("invalid date %s", d)
-	}
-	return json.Marshal(d.String())
-}
-
-// UnmarshalJSON reads "YYYY-MM-DD".
-func (d *Date) UnmarshalJSON(data []byte) error {
-	var s string
-	if err := json.Unmarshal(data, &s); err != nil {
-		return err
-	}
-	t, err := time.Parse(time.DateOnly, s)
-	if err != nil {
-		return err
-	}
-	*d = DateOf(t)
-	return nil
-}
-
-// DurationSeconds is a duration_seconds param, sent as a non-negative integer of whole seconds
-// (fractions of a second are dropped).
-type DurationSeconds time.Duration
-
-// MarshalJSON writes whole seconds; a negative duration is an error.
-func (d DurationSeconds) MarshalJSON() ([]byte, error) {
-	if d < 0 {
-		return nil, fmt.Errorf("duration %v is negative", time.Duration(d))
-	}
-	return strconv.AppendInt(nil, int64(time.Duration(d)/time.Second), 10), nil
-}
-
-// UnmarshalJSON reads whole seconds.
-func (d *DurationSeconds) UnmarshalJSON(data []byte) error {
-	var seconds int64
-	if err := json.Unmarshal(data, &seconds); err != nil {
-		return err
-	}
-	if seconds < 0 || seconds > math.MaxInt64/int64(time.Second) {
-		return fmt.Errorf("duration %d s is out of range", seconds)
-	}
-	*d = DurationSeconds(time.Duration(seconds) * time.Second)
-	return nil
-}
-
-// Money is a money param: an integer amount in minor units plus an ISO 4217 currency.
-type Money struct {
-	AmountMinor int64  `json:"amountMinor"`
-	Currency    string `json:"currency"`
-}
-
-// MarshalJSON writes {"amountMinor", "currency"}; a currency that is not three upper-case
-// letters is an error.
-func (m Money) MarshalJSON() ([]byte, error) {
-	if !isCurrency(m.Currency) {
-		return nil, fmt.Errorf("currency %q is not an ISO 4217 code", m.Currency)
-	}
-	type wire Money
-	return json.Marshal(wire(m))
-}
-
-// Bytes is a bytes param, sent as a non-negative integer.
-type Bytes int64
-
-// MarshalJSON writes the byte count; a negative count is an error.
-func (b Bytes) MarshalJSON() ([]byte, error) {
-	if b < 0 {
-		return nil, fmt.Errorf("byte count %d is negative", int64(b))
-	}
-	return strconv.AppendInt(nil, int64(b), 10), nil
-}
-
-// Currency is a currency param: an ISO 4217 code such as "THB".
-type Currency string
-
-// MarshalJSON writes the code; anything but three upper-case letters is an error.
-func (c Currency) MarshalJSON() ([]byte, error) {
-	if !isCurrency(string(c)) {
-		return nil, fmt.Errorf("currency %q is not an ISO 4217 code", string(c))
-	}
-	return json.Marshal(string(c))
-}
-
-func isCurrency(s string) bool {
-	if len(s) != 3 {
-		return false
-	}
-	for _, r := range s {
-		if r < 'A' || r > 'Z' {
-			return false
-		}
-	}
-	return true
-}
-
-// WriteOptions configures WriteProblem and RenderProblem.
+// WriteOptions configures WriteProblem and RenderProblem. The zero value is the typedintl-problem/1
+// profile; the other fields adapt it to an established RFC 9457 profile, with the same options as
+// the TypeScript (createProblems) and Python (problem_response) runtimes.
 type WriteOptions struct {
 	// TypeBase is the problem type prefix. Default: the contract's TypeBase.
 	TypeBase string
@@ -273,6 +109,23 @@ type WriteOptions struct {
 	OnInternal func(err error, requestID string)
 	// OmitContractHeader drops the Typedintl-Contract header.
 	OmitContractHeader bool
+	// InstancePrefix precedes the request id (percent-encoded) in instance, e.g.
+	// "urn:acme:request:". Default: "urn:typedintl:<ContractName, percent-encoded>:request:".
+	InstancePrefix string
+	// EmptyMembers always sends params ({} when empty), errors ([]) and retryAfter (null when
+	// unknown), and params on every errors[] entry.
+	EmptyMembers bool
+	// ContentType is the Content-Type of the response. Default: "application/problem+json".
+	ContentType string
+	// Members returns extension members of the problem document, sent after the standard members
+	// in name order. Names that are not 3+ letters, digits and underscores starting with a letter
+	// (RFC 9457 section 3.2), or that name a standard member, are never sent, so an extension
+	// cannot change the profile. Called with internal.unexpected too; a panic, or a value that
+	// does not encode, makes the response internal.unexpected without extensions.
+	Members func(p *Problem) map[string]any
+	// FieldMembers returns extension members of an errors[] entry, after field, code and params
+	// (which they never replace), on the same terms as Members.
+	FieldMembers func(field FieldError) map[string]any
 }
 
 const (
@@ -281,10 +134,58 @@ const (
 	maxSafeInteger     = 1<<53 - 1
 )
 
+// problemMembers and fieldMembers are the standard members: extension members never replace them.
+var (
+	problemMembers = map[string]bool{
+		"type": true, "title": true, "status": true, "instance": true, "code": true, "params": true,
+		"errors": true, "requestId": true, "retryable": true, "retryAfter": true, "detail": true,
+	}
+	fieldMembers = map[string]bool{"field": true, "code": true, "params": true}
+)
+
+// member is an extension member and its encoded value.
+type member struct {
+	name  string
+	value json.RawMessage
+}
+
+// errMembers marks a failed Members or FieldMembers call: the response is sent without extensions.
+var errMembers = errors.New("typedintl: extension members failed")
+
 type wireFieldError struct {
-	Field  string          `json:"field"`
-	Code   Code            `json:"code"`
-	Params json.RawMessage `json:"params,omitempty"`
+	Field   string
+	Code    Code
+	Params  json.RawMessage
+	always  bool
+	members []member
+}
+
+// MarshalJSON writes field, code, params (omitted when empty unless EmptyMembers is set) and the
+// extension members.
+func (f wireFieldError) MarshalJSON() ([]byte, error) {
+	var body []byte
+	var err error
+	if f.always {
+		params := f.Params
+		if params == nil {
+			params = json.RawMessage("{}")
+		}
+		body, err = marshalJSON(struct {
+			Field  string          `json:"field"`
+			Code   Code            `json:"code"`
+			Params json.RawMessage `json:"params"`
+		}{f.Field, f.Code, params})
+	} else {
+		body, err = marshalJSON(struct {
+			Field  string          `json:"field"`
+			Code   Code            `json:"code"`
+			Params json.RawMessage `json:"params,omitempty"`
+		}{f.Field, f.Code, f.Params})
+	}
+	if err != nil {
+		return nil, err
+	}
+	return appendMembers(body, f.members), nil
 }
 
 type problemDocument struct {
@@ -299,6 +200,115 @@ type problemDocument struct {
 	Retryable  bool             `json:"retryable"`
 	RetryAfter *int64           `json:"retryAfter,omitempty"`
 	Detail     string           `json:"detail,omitempty"`
+	always     bool
+	members    []member
+}
+
+// alwaysDocument is problemDocument with params, errors and retryAfter always sent.
+type alwaysDocument struct {
+	Type       string           `json:"type"`
+	Title      string           `json:"title"`
+	Status     int              `json:"status"`
+	Instance   string           `json:"instance,omitempty"`
+	Code       Code             `json:"code"`
+	Params     json.RawMessage  `json:"params"`
+	Errors     []wireFieldError `json:"errors"`
+	RequestID  string           `json:"requestId,omitempty"`
+	Retryable  bool             `json:"retryable"`
+	RetryAfter *int64           `json:"retryAfter"`
+	Detail     string           `json:"detail,omitempty"`
+}
+
+func encodeDocument(doc *problemDocument) ([]byte, error) {
+	var body []byte
+	var err error
+	if doc.always {
+		full := alwaysDocument{
+			doc.Type, doc.Title, doc.Status, doc.Instance, doc.Code, doc.Params, doc.Errors,
+			doc.RequestID, doc.Retryable, doc.RetryAfter, doc.Detail,
+		}
+		if full.Params == nil {
+			full.Params = json.RawMessage("{}")
+		}
+		if full.Errors == nil {
+			full.Errors = []wireFieldError{}
+		}
+		body, err = marshalJSON(full)
+	} else {
+		body, err = marshalJSON(doc)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return appendMembers(body, doc.members), nil
+}
+
+// encodeMembers encodes the extension members of values in name order, leaving out the standard
+// members and names outside RFC 9457's recommended form.
+func encodeMembers(values map[string]any, standard map[string]bool) ([]member, error) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(values))
+	for name := range values {
+		if !standard[name] && isMemberName(name) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	out := make([]member, 0, len(names))
+	for _, name := range names {
+		value, err := marshalJSON(values[name])
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errMembers, name, err)
+		}
+		out = append(out, member{name, value})
+	}
+	return out, nil
+}
+
+// isMemberName reports whether name is 3+ ASCII letters, digits and underscores starting with a
+// letter, the form RFC 9457 section 3.2 recommends for extension members.
+func isMemberName(name string) bool {
+	if len(name) < 3 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z'
+		if !letter && (i == 0 || c != '_' && (c < '0' || c > '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// appendMembers appends members to body, a JSON object.
+func appendMembers(body []byte, members []member) []byte {
+	if len(members) == 0 {
+		return body
+	}
+	out := body[:len(body)-1]
+	for _, m := range members {
+		out = append(out, ',', '"')
+		out = append(out, m.name...)
+		out = append(out, '"', ':')
+		out = append(out, m.value...)
+	}
+	return append(out, '}')
+}
+
+// callMembers calls a members hook, turning a panic into an error.
+func callMembers[T any](hook func(T) map[string]any, arg T, standard map[string]bool) (out []member, err error) {
+	if hook == nil {
+		return nil, nil
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			out, err = nil, fmt.Errorf("%w: panic: %v", errMembers, recovered)
+		}
+	}()
+	return encodeMembers(hook(arg), standard)
 }
 
 // WriteProblem writes err as an application/problem+json response (profile typedintl-problem/1).
@@ -321,27 +331,30 @@ func WriteProblem(w http.ResponseWriter, r *http.Request, err error, opts WriteO
 // RenderProblem returns the status, headers and JSON body WriteProblem would write, for
 // frameworks that write responses themselves. It never fails: see WriteProblem.
 func RenderProblem(err error, requestID string, opts WriteOptions) (int, http.Header, []byte) {
-	typeBase := opts.TypeBase
-	if typeBase == "" {
-		typeBase = TypeBase
+	if opts.TypeBase == "" {
+		opts.TypeBase = TypeBase
 	}
-	doc, cause := buildDocument(err, requestID, typeBase)
+	doc, cause := buildDocument(err, requestID, opts)
 	if cause != nil {
-		doc = internalDocument(requestID, typeBase)
+		doc = internalDocument(requestID, opts, !errors.Is(cause, errMembers))
 		notify(opts, cause, doc.RequestID)
 	} else if doc.Status >= http.StatusInternalServerError {
 		notify(opts, err, doc.RequestID)
 	}
-	body, marshalErr := marshalJSON(doc)
+	body, marshalErr := encodeDocument(doc)
 	if marshalErr != nil {
-		doc = internalDocument(requestID, typeBase)
+		doc = internalDocument(requestID, opts, false)
 		notify(opts, marshalErr, doc.RequestID)
-		body, _ = marshalJSON(doc)
+		body, _ = encodeDocument(doc)
 	}
 	header := http.Header{}
-	header.Set("Content-Type", problemJSON)
-	if contractHeader != "" && !opts.OmitContractHeader {
-		header.Set("Typedintl-Contract", contractHeader)
+	contentType := opts.ContentType
+	if contentType == "" {
+		contentType = problemJSON
+	}
+	header.Set("Content-Type", contentType)
+	if ContractHeader != "" && !opts.OmitContractHeader {
+		header.Set("Typedintl-Contract", ContractHeader)
 	}
 	if doc.RetryAfter != nil {
 		header.Set("Retry-After", strconv.FormatInt(*doc.RetryAfter, 10))
@@ -349,7 +362,7 @@ func RenderProblem(err error, requestID string, opts WriteOptions) (int, http.He
 	return doc.Status, header, body
 }
 
-func buildDocument(err error, requestID, typeBase string) (*problemDocument, error) {
+func buildDocument(err error, requestID string, opts WriteOptions) (*problemDocument, error) {
 	var p *Problem
 	if !errors.As(err, &p) || p == nil {
 		if err == nil {
@@ -365,24 +378,30 @@ func buildDocument(err error, requestID, typeBase string) (*problemDocument, err
 	if paramsErr != nil {
 		return nil, fmt.Errorf("typedintl: invalid params of %s: %w", p.Code, paramsErr)
 	}
-	fields, fieldsErr := encodeFields(p.Fields)
+	fields, fieldsErr := encodeFields(p.Fields, opts)
 	if fieldsErr != nil {
 		return nil, fieldsErr
 	}
+	members, membersErr := callMembers(opts.Members, p, problemMembers)
+	if membersErr != nil {
+		return nil, membersErr
+	}
 	doc := &problemDocument{
-		Type:      typeBase + string(p.Code),
+		Type:      opts.TypeBase + string(p.Code),
 		Title:     titleOf(p.Code, meta),
 		Status:    meta.Status,
 		Code:      p.Code,
 		Params:    params,
 		Errors:    fields,
 		Retryable: meta.Retryable,
+		always:    opts.EmptyMembers,
+		members:   members,
 	}
 	if requestID == "" && meta.Status >= http.StatusInternalServerError {
 		// Every 5xx carries a request id, like internal.unexpected.
 		requestID = newRequestID()
 	}
-	setRequestID(doc, requestID)
+	setRequestID(doc, requestID, opts.InstancePrefix)
 	if p.RetryAfter != nil && *p.RetryAfter >= 0 {
 		seconds := int64(*p.RetryAfter / time.Second)
 		doc.RetryAfter = &seconds
@@ -393,7 +412,7 @@ func buildDocument(err error, requestID, typeBase string) (*problemDocument, err
 	return doc, nil
 }
 
-func encodeFields(fields []FieldError) ([]wireFieldError, error) {
+func encodeFields(fields []FieldError, opts WriteOptions) ([]wireFieldError, error) {
 	out := make([]wireFieldError, 0, len(fields))
 	for _, field := range fields {
 		if _, ok := Registry[field.Code]; !ok {
@@ -403,32 +422,45 @@ func encodeFields(fields []FieldError) ([]wireFieldError, error) {
 		if err != nil {
 			return nil, fmt.Errorf("typedintl: invalid params of %s at %q: %w", field.Code, field.Field, err)
 		}
-		out = append(out, wireFieldError{Field: field.Field, Code: field.Code, Params: params})
+		members, err := callMembers(opts.FieldMembers, field, fieldMembers)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, wireFieldError{field.Field, field.Code, params, opts.EmptyMembers, members})
 	}
 	return out, nil
 }
 
-func internalDocument(requestID, typeBase string) *problemDocument {
+// internalDocument is internal.unexpected, with its extension members when extend is set and
+// Members succeeds for it.
+func internalDocument(requestID string, opts WriteOptions, extend bool) *problemDocument {
 	if requestID == "" {
 		requestID = newRequestID()
 	}
 	meta := Registry[internalUnexpected]
 	doc := &problemDocument{
-		Type:      typeBase + string(internalUnexpected),
+		Type:      opts.TypeBase + string(internalUnexpected),
 		Title:     titleOf(internalUnexpected, meta),
 		Status:    http.StatusInternalServerError,
 		Code:      internalUnexpected,
 		Retryable: meta.Retryable,
+		always:    opts.EmptyMembers,
 	}
-	setRequestID(doc, requestID)
+	if extend {
+		doc.members, _ = callMembers(opts.Members, &Problem{Code: internalUnexpected}, problemMembers)
+	}
+	setRequestID(doc, requestID, opts.InstancePrefix)
 	return doc
 }
 
-func setRequestID(doc *problemDocument, requestID string) {
+func setRequestID(doc *problemDocument, requestID, prefix string) {
 	if requestID == "" {
 		return
 	}
-	doc.Instance = "urn:typedintl:" + urnPart(ContractName) + ":request:" + urnPart(requestID)
+	if prefix == "" {
+		prefix = "urn:typedintl:" + urnPart(ContractName) + ":request:"
+	}
+	doc.Instance = prefix + urnPart(requestID)
 	doc.RequestID = requestID
 }
 
@@ -473,16 +505,6 @@ func newRequestID() string {
 	return "req_" + hex.EncodeToString(b[:])
 }
 
-func marshalJSON(v any) ([]byte, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(v); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
-}
-
 // encodeParams marshals a params value and checks the result: a JSON object without nulls (a nil
 // required list) and, unless built with -tags release, without integer params beyond 2^53-1,
 // which JavaScript clients cannot represent (number params are float64: never range-checked).
@@ -518,15 +540,6 @@ func encodeParams(params any) (json.RawMessage, error) {
 }
 
 var durationSecondsType = reflect.TypeFor[DurationSeconds]()
-
-// encodeEnum is the MarshalJSON of the generated enum types: a value that is not one of the enum's
-// is refused before it ships, so the problem becomes internal.unexpected.
-func encodeEnum(enum string, value string, known bool) ([]byte, error) {
-	if !known {
-		return nil, fmt.Errorf("%q is not a value of the %s enum", value, enum)
-	}
-	return marshalJSON(value)
-}
 
 // visit is a pointer, map or slice checkIntegers is inside of, to stop at a cycle.
 type visit struct {

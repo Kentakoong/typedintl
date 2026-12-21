@@ -36,6 +36,16 @@ export interface DeprecationModel {
   readonly reason: string | undefined;
 }
 
+/** A vendor field (`x-*`) of a code. */
+export interface ExtensionModel {
+  /** Field name, e.g. `x-acme`. */
+  readonly name: string;
+  /** Its value, as the canonical registry has it. */
+  readonly value: JsonValue;
+  /** Its value as compact JSON text (keys sorted, as in the canonical registry). */
+  readonly json: string;
+}
+
 /** One code of the registry, defaults filled in. */
 export interface CodeModel {
   /** Dotted code, e.g. `auth.email_taken`. */
@@ -58,6 +68,8 @@ export interface CodeModel {
   readonly deprecated: DeprecationModel | undefined;
   /** Params, required ones first, each group in wire-name order. */
   readonly params: readonly ParamModel[];
+  /** Vendor fields (`x-*`), by name. */
+  readonly extensions: readonly ExtensionModel[];
 }
 
 /** A typed view of the canonical registry JSON. */
@@ -157,6 +169,14 @@ function codeModel(code: string, raw: JsonValue | undefined): CodeModel {
     description: asString(def["description"]),
     deprecated: deprecationModel(def["deprecated"]),
     params: paramList(def["params"]),
+    extensions: Object.keys(def)
+      .filter((name) => name.startsWith("x-") && name.length > 2)
+      .toSorted()
+      .map((name) => ({
+        name,
+        value: def[name] ?? null,
+        json: JSON.stringify(def[name] ?? null),
+      })),
   };
 }
 
@@ -271,15 +291,24 @@ export function nameWords(name: string): string[] {
     .filter((word) => word.length > 0);
 }
 
-/** Go initialisms kept upper case (`id` gives `ID`), after the Go code review comments. */
+/**
+ * Go initialisms kept upper case (`id` gives `ID`, `otp` gives `OTP`): the lists of the Go code
+ * review comments and staticcheck (ST1003), plus common API words (AI, CSV, MFA, OS, OTP, PDF,
+ * SMS, TOTP).
+ */
 const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "ACL",
+  "AI",
+  "AMQP",
   "API",
   "ASCII",
   "CPU",
   "CSS",
+  "CSV",
+  "DB",
   "DNS",
   "EOF",
+  "GID",
   "GUID",
   "HTML",
   "HTTP",
@@ -287,16 +316,27 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "ID",
   "IP",
   "JSON",
+  "LHS",
+  "MFA",
+  "OS",
+  "OTP",
+  "PDF",
   "QPS",
   "RAM",
+  "RHS",
   "RPC",
+  "RTP",
+  "SIP",
   "SKU",
   "SLA",
+  "SMS",
   "SMTP",
   "SQL",
   "SSH",
   "TCP",
   "TLS",
+  "TOTP",
+  "TS",
   "TTL",
   "UDP",
   "UI",
@@ -307,6 +347,7 @@ const GO_INITIALISMS: ReadonlySet<string> = new Set([
   "UUID",
   "VM",
   "XML",
+  "XMPP",
   "XSRF",
   "XSS",
 ]);

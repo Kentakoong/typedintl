@@ -7,14 +7,17 @@ import {
   isServerCode,
   quoteString,
   type CodeModel,
+  type ExtensionModel,
   type ParamModel,
   type RegistryModel,
 } from "../model.js";
 // The static runtime is real Go source (gofmt-clean, stdlib only), inlined as text at build time.
-// `package PACKAGE` is replaced by the `--package` name.
+// `package PACKAGE` is replaced by the `--package` name. `types.go` (Meta, ParamSpec and the param
+// wire types) goes into `problem.go`, or with `--runtime none` into the registry file.
 import GO_RUNTIME from "./runtime/problem.go";
 import GO_RUNTIME_RELEASE from "./runtime/problem_release.go";
 import GO_RUNTIME_STRICT from "./runtime/problem_strict.go";
+import GO_TYPES from "./runtime/types.go";
 
 /** A file written next to the main output. */
 export interface GeneratedFile {
@@ -32,12 +35,26 @@ export interface GoOutput {
   readonly runtime: readonly GeneratedFile[];
 }
 
+/**
+ * `full`: the registry file plus the problem runtime (`Problem`, `FieldError`, `WriteProblem`)
+ * and `New<Code>` / `Field<Code>` constructors. `none`: the contract data only (constants, enums,
+ * params structs, `Registry`, `Meta`), in one file, for a service with its own problem writer.
+ */
+export type RuntimeMode = "full" | "none";
+
 /** Options for {@link renderGo}. */
 export interface GoOptions {
   /** Go package name. */
   readonly packageName: string;
   /** Registry path, for the header comment. */
   readonly source: string;
+  /** Runtime mode. @default "full" */
+  readonly runtime?: RuntimeMode | undefined;
+  /**
+   * With `runtime: "none"`: an existing string type of the package for the code constants and
+   * `Registry` keys (no `type Code string` is generated). @default a generated `Code` type
+   */
+  readonly codeType?: string | undefined;
 }
 
 const GO_KEYWORDS: ReadonlySet<string> = new Set([
@@ -68,11 +85,15 @@ const GO_KEYWORDS: ReadonlySet<string> = new Set([
   "var",
 ]);
 const GO_PACKAGE_RE = /^[a-z][a-z0-9_]*$/u;
+const GO_IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+/** Predeclared types: not a code type of its own. */
+const GO_PREDECLARED_TYPES: ReadonlySet<string> = new Set(["string", "any", "error", "_"]);
 
 /** Exported names of the runtime and the generated header: never handed to registry names. */
 const GO_RUNTIME_NAMES = [
   "Bytes",
   "Code",
+  "ContractHeader",
   "ContractName",
   "ContractVersion",
   "Currency",
@@ -84,6 +105,7 @@ const GO_RUNTIME_NAMES = [
   "FieldError",
   "Meta",
   "Money",
+  "ParamSpec",
   "Problem",
   "Registry",
   "RenderProblem",
@@ -134,13 +156,22 @@ interface StructSpec {
 
 class GoEmitter {
   readonly #model: RegistryModel;
-  readonly #names = new NameAllocator(GO_RUNTIME_NAMES);
+  readonly #names: NameAllocator;
   readonly #codes = new Map<string, CodeNames>();
   readonly #enumTypes = new Map<string, string>();
   readonly #enumValues = new Map<string, string[]>();
+  readonly #full: boolean;
+  /** Type of the code constants and Registry keys. */
+  readonly #code: string;
+  /** Whether the package declares the code type itself (`codeType`). */
+  readonly #ownCode: boolean;
 
-  constructor(model: RegistryModel) {
+  constructor(model: RegistryModel, options: GoOptions) {
     this.#model = model;
+    this.#full = options.runtime !== "none";
+    this.#code = options.codeType ?? "Code";
+    this.#ownCode = options.codeType !== undefined;
+    this.#names = new NameAllocator([...GO_RUNTIME_NAMES, this.#code]);
     // Allocation order decides who keeps the plain name on a collision: codes first.
     // A unique base per code first, so every name of a code shares the same suffix.
     const unique = new NameAllocator([]);
@@ -175,6 +206,13 @@ class GoEmitter {
 
   render(options: GoOptions): string {
     const model = this.#model;
+    // The data types and their imports come along when there is no problem.go to hold them.
+    const types = this.#full ? undefined : goSource(runtimeTemplate(GO_TYPES, options.packageName));
+    if (types) {
+      types.body = types.body.replace(/^(\tReplacedBy )Code$/mu, `$1${this.#code}`);
+    }
+    const extensions = model.codes.some((code) => code.extensions.length > 0);
+    const imports = types?.imports ?? (extensions ? ["encoding/json"] : []);
     return [
       GENERATED_HEADER,
       `// Contract: ${commentText(model.name)}@${commentText(model.version)} sha256:${model.sha256}`,
@@ -182,11 +220,13 @@ class GoEmitter {
       "",
       `package ${options.packageName}`,
       "",
+      ...importBlock(imports),
       ...this.#header(),
       ...this.#codeConstants(),
       ...this.#enums(),
       ...model.codes.flatMap((code) => this.#codeDecls(code)),
       ...this.#registry(),
+      ...(types ? [types.body.trimEnd(), ""] : []),
     ].join("\n");
   }
 
@@ -200,13 +240,14 @@ class GoEmitter {
       `\tContractVersion = ${quoteString(model.version)}`,
       "\t// TypeBase prefixes every problem type: type = TypeBase + code.",
       `\tTypeBase = ${quoteString(model.typeBase)}`,
+      "\t// ContractHeader is the Typedintl-Contract response header value (name@version), or",
+      "\t// empty when that is not a valid header value.",
+      `\tContractHeader = ${quoteString(contractHeader(model))}`,
       ")",
       "",
-      `const contractHeader = ${quoteString(contractHeader(model))}`,
-      "",
-      "// Code is an error code of the contract.",
-      "type Code string",
-      "",
+      ...(this.#ownCode
+        ? []
+        : ["// Code is an error code of the contract.", "type Code string", ""]),
     ];
   }
 
@@ -216,7 +257,7 @@ class GoEmitter {
       const { constant } = this.#codeNames(code);
       lines.push(`\t// ${constant} is ${code.code} (${describeCode(code)}).`);
       if (code.deprecated) lines.push("\t//", `\t// Deprecated: ${this.#deprecation(code)}`);
-      lines.push(`\t${constant} Code = ${quoteString(code.code)}`);
+      lines.push(`\t${constant} ${this.#code} = ${quoteString(code.code)}`);
     }
     lines.push(")", "");
     return lines;
@@ -290,7 +331,7 @@ class GoEmitter {
       const spec = structs[index];
       if (spec) lines.push(...this.#struct(spec, structs));
     }
-    if (isServerCode(code)) lines.push(...this.#constructors(code, names));
+    if (this.#full && isServerCode(code)) lines.push(...this.#constructors(code, names));
     return lines;
   }
 
@@ -375,7 +416,7 @@ class GoEmitter {
   #registry(): string[] {
     const lines = [
       "// Registry is the metadata of every code of the contract.",
-      "var Registry = map[Code]Meta{",
+      `var Registry = map[${this.#code}]Meta{`,
     ];
     for (const code of this.#model.codes) {
       const rows: string[][] = [["Origin:", `${quoteString(code.origin)},`]];
@@ -385,6 +426,15 @@ class GoEmitter {
       if (code.retryable) rows.push(["Retryable:", "true,"]);
       if (code.safeDetails) rows.push(["SafeDetails:", "true,"]);
       if (code.deprecated) rows.push(["Deprecated:", `${this.#deprecationLiteral(code)},`]);
+      if (code.params.length > 0) {
+        rows.push([
+          "Params:",
+          `[]ParamSpec{${code.params.map((param) => `{${paramSpec(param)}}`).join(", ")}},`,
+        ]);
+      }
+      if (code.extensions.length > 0) {
+        rows.push(["Extensions:", `${extensionsLiteral(code.extensions)},`]);
+      }
       lines.push(
         `\t${this.#codeNames(code).constant}: {`,
         ...alignColumns(rows).map((row) => `\t\t${row}`),
@@ -407,6 +457,79 @@ class GoEmitter {
   }
 }
 
+/** Fields of a `ParamSpec` literal (without braces): `Name: "plan", Type: "enum", Enum: "plan"`. */
+function paramSpec(param: ParamModel): string {
+  const fields = [
+    ...(param.name.length > 0 ? [`Name: ${quoteString(param.name)}`] : []),
+    `Type: ${quoteString(param.type)}`,
+  ];
+  if (param.enumName !== undefined) fields.push(`Enum: ${quoteString(param.enumName)}`);
+  if (param.optional) fields.push("Optional: true");
+  if (param.of) fields.push(`Of: &ParamSpec{${paramSpec(param.of)}}`);
+  if (param.fields.length > 0) {
+    fields.push(
+      `Fields: []ParamSpec{${param.fields.map((field) => `{${paramSpec(field)}}`).join(", ")}}`,
+    );
+  }
+  return fields.join(", ");
+}
+
+/** `map[string]json.RawMessage{"x-acme": []byte("{...}")}` of a code's vendor fields. */
+function extensionsLiteral(extensions: readonly ExtensionModel[]): string {
+  const entries = extensions.map(
+    (extension) => `${quoteString(extension.name)}: []byte(${quoteString(extension.json)})`,
+  );
+  return `map[string]json.RawMessage{${entries.join(", ")}}`;
+}
+
+/** `import "x"` or an `import (...)` block, then a blank line; nothing for no imports. */
+function importBlock(imports: readonly string[]): string[] {
+  if (imports.length === 0) return [];
+  const [only] = imports;
+  if (imports.length === 1 && only !== undefined) return [`import ${quoteString(only)}`, ""];
+  return ["import (", ...imports.map((path) => `\t${quoteString(path)}`), ")", ""];
+}
+
+/** A Go source template, LF line endings and `package PACKAGE` renamed. */
+const runtimeTemplate = (template: string, packageName: string): string =>
+  template.replaceAll("\r\n", "\n").replace("package PACKAGE", `package ${packageName}`);
+
+/** A template split into its leading comments and package clause, imports and declarations. */
+interface GoSource {
+  head: string;
+  imports: string[];
+  body: string;
+}
+
+function goSource(source: string): GoSource {
+  const start = source.indexOf("\nimport (\n");
+  const end = source.indexOf("\n)\n", start);
+  return {
+    head: source.slice(0, start + 1),
+    imports: source
+      .slice(start + "\nimport (\n".length, end)
+      .split("\n")
+      .map((line) => line.trim().replaceAll('"', ""))
+      .filter((line) => line.length > 0),
+    body: source.slice(end + "\n)\n".length).replace(/^\n+/u, ""),
+  };
+}
+
+/** `problem.go`: the runtime with the data types of `types.go` before it, imports merged. */
+function problemFile(packageName: string): string {
+  const runtime = goSource(runtimeTemplate(GO_RUNTIME, packageName));
+  const types = goSource(runtimeTemplate(GO_TYPES, packageName));
+  const imports = [...new Set([...types.imports, ...runtime.imports])].toSorted();
+  return [
+    runtime.head.trimEnd(),
+    "",
+    ...importBlock(imports),
+    types.body.trimEnd(),
+    "",
+    runtime.body,
+  ].join("\n");
+}
+
 /** `402, toast, retryable: Not enough credits` for a code's doc comment. */
 function describeCode(code: CodeModel): string {
   const parts = [
@@ -416,6 +539,22 @@ function describeCode(code: CodeModel): string {
   ].filter((part) => part.length > 0);
   const title = commentText(code.title);
   return title.length > 0 ? `${parts.join(", ")}: ${title}` : parts.join(", ");
+}
+
+/**
+ * Check a `--code-type` name: a Go identifier that is not a keyword, a predeclared type or a
+ * name the generated file declares (other than `Code`, the generated default).
+ *
+ * @param name - Candidate type name.
+ * @returns Whether the generated code can use it.
+ */
+export function isGoIdentifier(name: string): boolean {
+  return (
+    GO_IDENTIFIER_RE.test(name) &&
+    !GO_KEYWORDS.has(name) &&
+    !GO_PREDECLARED_TYPES.has(name) &&
+    (name === "Code" || !GO_RUNTIME_NAMES.includes(name))
+  );
 }
 
 /**
@@ -440,12 +579,13 @@ export function isGoPackageName(name: string): boolean {
  */
 export function renderGo(model: RegistryModel, options: GoOptions): GoOutput {
   // Normalized to LF (a Windows checkout may give the files CRLF), so output is identical everywhere.
-  const runtime = (template: string): string =>
-    template.replaceAll("\r\n", "\n").replace("package PACKAGE", `package ${options.packageName}`);
+  const runtime = (template: string): string => runtimeTemplate(template, options.packageName);
+  const content = new GoEmitter(model, options).render(options);
+  if (options.runtime === "none") return { content, runtime: [] };
   return {
-    content: new GoEmitter(model).render(options),
+    content,
     runtime: [
-      { name: "problem.go", content: runtime(GO_RUNTIME) },
+      { name: "problem.go", content: problemFile(options.packageName) },
       { name: "problem_strict.go", content: runtime(GO_RUNTIME_STRICT) },
       { name: "problem_release.go", content: runtime(GO_RUNTIME_RELEASE) },
     ],

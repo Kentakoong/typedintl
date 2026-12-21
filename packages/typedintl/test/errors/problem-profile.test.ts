@@ -1,0 +1,223 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import {
+  codeListField,
+  contractHeader,
+  createErrorClient,
+  createProblems,
+  defineErrors,
+  toRegistryJson,
+  validateRegistry,
+  type ErrorClientIssue,
+} from "../../src/errors/index.js";
+import { apiErrors, createErrorsIntl } from "../fixtures/error-contract.js";
+
+describe("createProblems wire profile options", () => {
+  const profile = {
+    requestId: () => "req_1",
+    instancePrefix: "urn:acme:request:",
+    emptyMembers: true,
+    contentType: "application/problem+json; charset=utf-8",
+  } as const;
+
+  it("keeps today's profile byte-identical without options", () => {
+    const { body } = createProblems(apiErrors, { requestId: () => "req_1" }).toBody(
+      createProblems(apiErrors).problem("credits.ratio", { ratio: 0.5 }),
+    );
+    expect(JSON.stringify(body)).toBe(
+      JSON.stringify({
+        type: "https://errors.example.com/credits.ratio",
+        title: "credits.ratio",
+        status: 422,
+        instance: "urn:typedintl:example-api:request:req_1",
+        code: "credits.ratio",
+        params: { ratio: 0.5 },
+        requestId: "req_1",
+        retryable: false,
+      }),
+    );
+  });
+
+  it("sets the instance prefix, always-present members and the content type", () => {
+    const problems = createProblems(apiErrors, profile);
+    const response = problems.toResponse(problems.problem("credits.trial", { active: false }));
+    expect(response.headers.get("content-type")).toBe("application/problem+json; charset=utf-8");
+    expect(
+      JSON.stringify(problems.toBody(problems.problem("credits.trial", { active: false })).body),
+    ).toBe(
+      JSON.stringify({
+        type: "https://errors.example.com/credits.trial",
+        title: "credits.trial",
+        status: 403,
+        instance: "urn:acme:request:req_1",
+        code: "credits.trial",
+        params: { active: false },
+        errors: [],
+        requestId: "req_1",
+        retryable: false,
+        retryAfter: null,
+      }),
+    );
+    // A number still sets Retry-After; null does not.
+    expect(response.headers.has("retry-after")).toBe(false);
+    const limited = problems.toResponse(
+      problems.problem("auth.rate_limited", {}, { retryAfter: 30 }),
+    );
+    expect(limited.headers.get("retry-after")).toBe("30");
+  });
+
+  it("keeps empty members on field errors and on the never-throw fallback", () => {
+    const problems = createProblems(apiErrors, profile);
+    const { body } = problems.toBody(
+      problems.validation([problems.field("email", "auth.email_taken", { email: "a@x.io" })]),
+    );
+    expect(body.errors).toEqual([
+      { field: "email", code: "auth.email_taken", params: { email: "a@x.io" } },
+    ]);
+    const internal = problems.toBody(new Error("boom")).body;
+    expect(internal).toMatchObject({ code: "internal.unexpected", params: {}, errors: [] });
+    expect(internal.retryAfter).toBeNull();
+  });
+
+  it("appends extension members after the standard ones, never overriding them", () => {
+    const problems = createProblems(apiErrors, {
+      ...profile,
+      members: (problem) => ({
+        type: "spoof",
+        retryAfter: 9,
+        legacyCode: problem.code === "credits.trial" ? 4023 : null,
+        "1st": true,
+        ab: 1,
+        "x-acme": 1,
+        Zeta: "z",
+      }),
+      fieldMembers: (field) => ({ code: "spoof", legacyCode: field.code.length }),
+    });
+    const { body } = problems.toBody(problems.problem("credits.trial", { active: false }));
+    expect(Object.keys(body)).toEqual([
+      "type",
+      "title",
+      "status",
+      "instance",
+      "code",
+      "params",
+      "errors",
+      "requestId",
+      "retryable",
+      "retryAfter",
+      "Zeta",
+      "legacyCode",
+    ]);
+    expect(body).toMatchObject({
+      type: "https://errors.example.com/credits.trial",
+      retryAfter: null,
+      legacyCode: 4023,
+    });
+    const { body: validation } = problems.toBody(
+      problems.validation([problems.field("email", "auth.email_taken", { email: "a@x.io" })]),
+    );
+    expect(validation.errors).toEqual([
+      { field: "email", code: "auth.email_taken", params: { email: "a@x.io" }, legacyCode: 16 },
+    ]);
+    expect(problems.toBody(new Error("boom")).body).toMatchObject({
+      code: "internal.unexpected",
+      legacyCode: null,
+    });
+  });
+
+  it("is read by the error client like the default profile", async () => {
+    const onIssue = vi.fn<(issue: ErrorClientIssue) => void>();
+    const errors = createErrorClient(apiErrors, { intl: createErrorsIntl(), onIssue });
+    const problems = createProblems(apiErrors, {
+      ...profile,
+      members: () => ({ legacyCode: 4023 }),
+    });
+    const problem = await errors.parse(
+      problems.toResponse(problems.problem("credits.trial", { active: false })),
+    );
+    expect(problem).toMatchObject({ code: "credits.trial", params: { active: false } });
+    expect(problem.retryAfterSeconds).toBeUndefined();
+    expect(onIssue).not.toHaveBeenCalled();
+  });
+
+  it("renders internal.unexpected without extensions when a member hook throws", () => {
+    const onInternal = vi.fn<(error: unknown, requestId: string) => void>();
+    const problems = createProblems(apiErrors, {
+      ...profile,
+      onInternal,
+      members: () => {
+        throw new Error("hook failed");
+      },
+    });
+    const { body } = problems.toBody(problems.problem("credits.trial", { active: false }));
+    expect(body).toMatchObject({ code: "internal.unexpected", status: 500, params: {} });
+    expect(Object.keys(body)).not.toContain("legacyCode");
+    expect(onInternal).toHaveBeenCalled();
+  });
+});
+
+describe("contractHeader", () => {
+  it("is the Typedintl-Contract value createProblems sends", () => {
+    expect(contractHeader(apiErrors)).toBe("example-api@1.0.0");
+    const response = createProblems(apiErrors).toResponse(new Error("x"));
+    expect(response.headers.get("typedintl-contract")).toBe(contractHeader(apiErrors));
+    expect(contractHeader({ name: "a b", version: "1.0.0" })).toBe("");
+  });
+});
+
+describe("per-code vendor fields", () => {
+  const base = { name: "api", version: "1.0.0", domains: ["auth"] };
+  const registry = defineErrors({
+    ...base,
+    codes: {
+      "auth.x": {
+        status: 400,
+        "x-acme": { legacyCode: 1001 },
+        "x-code-list": { sessionEffect: "refused" },
+      },
+    },
+  } as const);
+
+  it("need an x- name and no prototype keys", () => {
+    expect(validateRegistry({ ...base, codes: { "auth.x": { status: 400, "x-a": [1] } } })).toEqual(
+      [],
+    );
+    expect(
+      validateRegistry({ ...base, codes: { "auth.x": { status: 400, "x-": 1 } } }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      validateRegistry({
+        ...base,
+        codes: { "auth.x": { status: 400, "x-a": JSON.parse('{"__proto__":1}') as unknown } },
+      }).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("are kept in the canonical JSON and stripped from the public projection", () => {
+    const codeOf = (json: unknown): unknown =>
+      isRecord(json) && isRecord(json["codes"]) ? json["codes"]["auth.x"] : undefined;
+    expect(codeOf(toRegistryJson(registry))).toMatchObject({ "x-acme": { legacyCode: 1001 } });
+    const shown = codeOf(toRegistryJson(registry, { public: true }));
+    expect(Object.keys(isRecord(shown) ? shown : {}).filter((key) => key.startsWith("x-"))).toEqual(
+      [],
+    );
+  });
+
+  it("are allowed by the JSON Schema", () => {
+    const json: unknown = JSON.parse(
+      readFileSync(new URL("../../schema/errors-registry-1.json", import.meta.url), "utf8"),
+    );
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the file is a JSON Schema document
+    const schema = z.fromJSONSchema(json as Parameters<typeof z.fromJSONSchema>[0]);
+    expect(schema.safeParse(toRegistryJson(registry)).success).toBe(true);
+  });
+
+  it("feed codeListField from the code's own x-code-list", () => {
+    expect(codeListField(registry, "auth.x", "sessionEffect")).toBe("refused");
+  });
+});
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

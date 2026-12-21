@@ -84,6 +84,7 @@ export {
   type WireFieldError,
 } from "./problem-error.js";
 export {
+  contractHeader,
   createProblems,
   type CreateProblemsOptions,
   type FieldArgs,

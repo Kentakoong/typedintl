@@ -759,9 +759,65 @@ describe("contract pull --gen go: / py:", () => {
       lang: "py",
       file: "app/api_errors.py",
     });
-    for (const bad of ["ts:x.ts,package=a", "go:x.go,package=func", "go:x.go,pkg=a", "go:"]) {
+    expect(
+      parseGenTarget("go:x/contract_gen.go,package=apierr,runtime=none,code-type=Code"),
+    ).toEqual({
+      lang: "go",
+      file: "x/contract_gen.go",
+      package: "apierr",
+      runtime: "none",
+      codeType: "Code",
+    });
+    expect(parseGenTarget("py:app/contract.py,runtime=none")).toEqual({
+      lang: "py",
+      file: "app/contract.py",
+      runtime: "none",
+    });
+    for (const bad of [
+      "ts:x.ts,package=a",
+      "go:x.go,package=func",
+      "go:x.go,pkg=a",
+      "go:",
+      "ts:x.ts,runtime=none",
+      "go:x.go,runtime=lean",
+      "go:x.go,code-type=Code",
+      "go:x.go,runtime=none,code-type=func",
+      "py:x.py,runtime=none,code-type=Code",
+    ]) {
       expect(() => parseGenTarget(bad)).toThrow(/Invalid --gen/u);
     }
+  });
+
+  it("a runtime=none target generates and locks one file, and regenerates the same way", async () => {
+    const { sources, run, stdout } = memory();
+    const go = "internal/apierr/contract_gen.go";
+    expect(
+      await run(
+        "contract",
+        "pull",
+        "--from",
+        "upstream/errors.registry.json",
+        "--gen",
+        `go:${go},package=apierr,runtime=none,code-type=Code`,
+        "--gen",
+        "py:app/contract.py,runtime=none",
+      ),
+    ).toBe(0);
+    const lock = await readLock(sources);
+    expect(lock.targets).toEqual([
+      { lang: "go", out: go, package: "apierr", runtime: "none", codeType: "Code" },
+      { lang: "py", out: "app/contract.py", runtime: "none" },
+    ]);
+    expect(Object.keys(lock.generated).toSorted()).toEqual(["app/contract.py", go]);
+    expect(await read(sources, go)).not.toContain("func New");
+    expect(await read(sources, "app/contract.py")).not.toContain("def problem_response");
+    await expect(sources.readFile("internal/apierr/problem.go")).rejects.toThrow(/not found/u);
+    stdout.length = 0;
+    expect(await run("contract", "check")).toBe(0);
+    // A later pull without --gen keeps the recorded options.
+    expect(await run("contract", "pull", "--from", "upstream/errors.registry.json")).toBe(0);
+    expect(await read(sources, go)).not.toContain("func New");
+    expect(await run("contract", "check")).toBe(0);
   });
 
   it("records the Go package (runtime included) and the Python module in the lock", async () => {
