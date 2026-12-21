@@ -463,36 +463,70 @@ export function onlyLoadedWords(
  * chunk of the `import()` that leads to it: the words' own, emptied by the group. That chunk
  * then imports the words back from the group's chunk, which imports the module from it, and the
  * words run before what they import (a catalog that imports a bundled namespace's would read it
- * before it is defined). So such a module goes where its importers go: every one of them, through static
- * imports alone, is in the same words chunk. A module anything else imports stays with the code.
+ * before it is defined). So such a module goes where its importers go: every one of them, through
+ * static imports alone, is in the same words chunk. A module anything else imports stays with
+ * the code.
+ *
+ * Read forward from the words the group names (`catalogs`: every module that may be one), once
+ * per module graph and without recursion: a module is taken when the last of its importers is,
+ * so the work is one step per import of a taken module, however long the app's import chains
+ * are, and none in a build whose words are all files. Modules that import each other are never
+ * taken (each waits for the other), whichever is read first.
  */
 export function withOwnImports(
   group: (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null,
+  catalogs: () => Iterable<string>,
 ): (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null {
-  const named = new Map<string, string | null>();
-  const nameOf = (
-    id: string,
-    getModuleInfo: (id: string) => ChunkModuleInfo | null,
-  ): string | null => {
-    const known = named.get(id);
-    if (known !== undefined) return known;
-    // While its importers are read, the module has no chunk: modules that import each other lead
-    // back here. One of them then sees an importer without a chunk and stays with the code, and
-    // which one depends on the module asked for first. Either way it errs towards leaving a
-    // module out: all of a ring is taken only when nothing outside it but the words imports it,
-    // and a ring left out is in one chunk of the bundler's, as it was before.
-    named.set(id, null);
-    let name = group(id, getModuleInfo);
-    const info = name === null ? getModuleInfo(id) : null;
-    if (info !== null && !info.isEntry && info.dynamicImporters.length === 0) {
-      const names = new Set(info.importers.map((importer) => nameOf(importer, getModuleInfo)));
-      const [only] = names;
-      if (names.size === 1 && only !== undefined) name = only;
-    }
-    named.set(id, name);
-    return name;
+  let own: ReadonlyMap<string, string> | undefined;
+  return (id, getModuleInfo) => {
+    const name = group(id, getModuleInfo);
+    if (name !== null) return name;
+    own ??= ownImports(group, catalogs(), getModuleInfo);
+    return own.get(id) ?? null;
   };
-  return nameOf;
+}
+
+/** The chunk of each module that only the words of one chunk import (see {@link withOwnImports}). */
+function ownImports(
+  group: (id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null) => string | null,
+  catalogs: Iterable<string>,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): ReadonlyMap<string, string> {
+  const taken = new Map<string, string>();
+  const queue: [id: string, name: string][] = [];
+  for (const id of new Set(catalogs)) {
+    const name = getModuleInfo(id) === null ? null : group(id, getModuleInfo);
+    if (name !== null) queue.push([id, name]);
+  }
+  const named = new Set(queue.map(([id]) => id));
+  /** The importers of a module that are in a words chunk so far, or `false` once two chunks are. */
+  const waiting = new Map<string, { name: string; left: number } | false>();
+  /** Whether a module may go with its importers: no catalog of a group's, no entry, never loaded. */
+  const free = (id: string, info: ChunkModuleInfo | null): info is ChunkModuleInfo =>
+    info !== null &&
+    !info.isEntry &&
+    info.dynamicImporters.length === 0 &&
+    group(id, getModuleInfo) === null;
+  const reach = (id: string, name: string): void => {
+    let state = waiting.get(id);
+    if (state === undefined) {
+      const info = getModuleInfo(id);
+      state = free(id, info) ? { name, left: new Set(info.importers).size } : false;
+    } else if (state !== false && state.name !== name) {
+      state = false;
+    }
+    waiting.set(id, state);
+    if (state === false || --state.left > 0) return;
+    taken.set(id, name);
+    queue.push([id, name]);
+  };
+  for (let at = 0; at < queue.length; at++) {
+    const [from, name] = queue[at] ?? ["", ""];
+    for (const id of new Set(getModuleInfo(from)?.importedIds ?? [])) {
+      if (!named.has(id) && !taken.has(id)) reach(id, name);
+    }
+  }
+  return taken;
 }
 
 /**
@@ -777,8 +811,9 @@ export function descriptorCycles(
 function typedintlGroups(
   group: ReturnType<typeof createWordsGrouping>,
   descriptors: ReturnType<typeof createDescriptorsGrouping>,
+  catalogs: () => Iterable<string>,
 ): CodeSplittingGroup[] {
-  const words = withOwnImports(group);
+  const words = withOwnImports(group, catalogs);
   return [
     {
       debugName: "typedintl descriptors",
@@ -828,6 +863,7 @@ function rolldownOutput(
   options: Rolldown.OutputOptions,
   every: ReturnType<typeof createWordsGrouping>,
   descriptors: ReturnType<typeof createDescriptorsGrouping>,
+  catalogs: () => Iterable<string>,
 ): Rolldown.OutputOptions | null {
   const current = options.codeSplitting;
   if (current === false) return null;
@@ -844,13 +880,57 @@ function rolldownOutput(
   if (carried !== undefined) Reflect.deleteProperty(rest, "advancedChunks");
   return {
     ...rest,
-    codeSplitting: { ...own, groups: [...typedintlGroups(group, descriptors), ...groups] },
+    codeSplitting: {
+      ...own,
+      groups: [...typedintlGroups(group, descriptors, catalogs), ...groups],
+    },
   };
 }
 
-/** The bundler's warning that a module is imported both ways, with what imports it dynamically. */
+/**
+ * The bundler's warning that a module is imported both ways: the module, what imports it
+ * dynamically and what imports it statically, each as the bundler shows it. Rolldown shows a
+ * path from the working directory after the warning's code (`[INEFFECTIVE_DYNAMIC_IMPORT] `,
+ * coloured by Vite 8.3); Vite 6 and 7 show the whole id after `[plugin vite:reporter] \n(!) `.
+ * A path may hold spaces, so the module is all that follows those prefixes.
+ */
 const INEFFECTIVE_IMPORT_RE =
-  / is dynamically imported by (?<by>.+?) but also statically imported by /su;
+  /^\s*(?:(?:\[[^\]\n]*\]|\(!\)|Warning:)\s*)*(?<module>.+?) is dynamically imported by (?<by>.+?) but also statically imported by (?<from>.+?), dynamic import will not move/u;
+// oxlint-disable-next-line no-control-regex -- The colours a logger wraps a warning's code in.
+const ANSI_RE = /\u001B\[[\d;]*m/gu;
+/** A definition or use module of a namespace, as a warning shows its id. */
+const OWN_MODULE_RE = /typedintl-(?:def|ns):/u;
+
+/**
+ * Whether a warning of the bundler's is about typedintl's own imports alone, which the app can
+ * do nothing about: a module is loaded with `import()` and also imported statically, where
+ *
+ * - every `import()` of it is a namespace definition's (it loads its words that way), and
+ * - the static imports are by design: the module is words of a namespace's main language, which
+ *   an entry may read itself and an app's own chunking then keeps with their importer (see
+ *   {@link onlyLoadedWords}), or every static importer is typedintl's too (a definition of a
+ *   bundled namespace, or another catalog that imports this one).
+ *
+ * Code of the app that imports another language's words statically keeps its warning: those
+ * words then load with that code, in every language.
+ *
+ * @param message - The warning.
+ * @param catalogOf - What a shown path is, when it is a catalog module of the config.
+ * @returns Whether to drop the warning.
+ */
+export function ownImportWarning(
+  message: string,
+  catalogOf: (shown: string) => { readonly main: boolean } | undefined,
+): boolean {
+  const found = INEFFECTIVE_IMPORT_RE.exec(message.replaceAll(ANSI_RE, ""))?.groups;
+  if (found === undefined) return false;
+  const { module = "", by = "", from = "" } = found;
+  if (!by.split(", ").every((importer) => OWN_MODULE_RE.test(importer))) return false;
+  if (catalogOf(module)?.main === true) return true;
+  return from
+    .split(", ")
+    .every((importer) => OWN_MODULE_RE.test(importer) || catalogOf(importer) !== undefined);
+}
 
 /**
  * Puts each catalog module in its words chunk (see {@link createWordsGrouping}), in builds: a
@@ -864,9 +944,14 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
   let strict = false;
   /** An object `manualChunks` leaves the words that stay code ungrouped: said when there are some. */
   let ungrouped = false;
+  let root = process.cwd();
   return {
     name: "typedintl:group-words",
     apply: "build",
+
+    configResolved(config) {
+      ({ root } = config);
+    },
 
     options(options) {
       strict = Reflect.get(options, "preserveEntrySignatures") === "strict";
@@ -915,18 +1000,26 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
         // Rollup's option (Vite 6 and 7), and an app's own on Rolldown, where it is deprecated.
         return { ...options, ["manualChunks" as string]: manualChunks };
       }
-      return rolldownOutput(options, every, descriptors);
+      // Every module that may be words in a chunk: each catalog file, as itself and as words.
+      const catalogs = (): string[] =>
+        index
+          .resolvedNamespaces()
+          .flatMap(({ files }) => files.flatMap(({ file }) => [`${file}${WORDS_QUERY}`, file]));
+      return rolldownOutput(options, every, descriptors, catalogs);
     },
 
     // Words an app's own chunking holds with their importer (see onlyLoadedWords) are in the
     // chunk of the definition that loads them, and the bundler says of each that the `import()`
     // moves nothing. True, and by design: the definition's import is typedintl's, not the app's.
     onLog(_level, log) {
-      const by = INEFFECTIVE_IMPORT_RE.exec(log.message)?.groups?.["by"];
-      if (by?.split(", ").every((importer) => importer.includes(DEFINE_PREFIX.slice(1))) === true) {
-        return false;
-      }
-      return null;
+      // A path is shown from the working directory (Rolldown, Vite's reporter) or the root.
+      return ownImportWarning(
+        log.message,
+        (shown) =>
+          index.catalogFile(path.resolve(shown)) ?? index.catalogFile(path.resolve(root, shown)),
+      )
+        ? false
+        : null;
     },
 
     // Rolldown: grouped words chunks get their own copy of its runtime (see vite-runtime.ts).

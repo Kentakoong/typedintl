@@ -108,6 +108,43 @@ describe("a bundled namespace's file that fails with no page to tell", () => {
     }
   });
 
+  it("a throw about a file that failed earlier does not fail a later file's load", async () => {
+    try {
+      delete registry().carried;
+      const early = Array.from({ length: 20 }, (_, at) =>
+        partialBundled(`q4:early${at}`, { fail: true }),
+      );
+      const late = partialBundled("q4:late", { fail: true });
+      const i18n = germanFirst();
+      // Twenty namespaces fail before any page gave an `onLoadError`: their failures wait.
+      for (const each of early) {
+        // oxlint-disable-next-line no-await-in-loop -- One after another: the order they fail in
+        await i18n.forLocale("th").loadNamespace(each.handle);
+      }
+      const onLoadError = vi.fn<(error: unknown, failure: object) => void>((_error, failure) => {
+        if (JSON.stringify(failure).includes("q4:early")) throw new Error("stop");
+      });
+      await hydrateNamespaces(i18n, { th: [] }, { onLoadError });
+      // The later file's own load: the report it sets off first is of an earlier file, whose
+      // throw is not this load's failure.
+      await expect(i18n.forLocale("th").loadNamespace(late.handle)).resolves.toBeDefined();
+      for (let at = 0; at < 50; at++) {
+        // oxlint-disable-next-line no-await-in-loop -- Each load tells of one more file
+        await nextLoad(i18n);
+      }
+      // Each file is still told, once.
+      const told = onLoadError.mock.calls.map(([, failure]) => JSON.stringify(failure));
+      for (const id of ["q4:early0", "q4:early19", "q4:late"]) {
+        for (const locale of ["de", "th"]) {
+          const failure = JSON.stringify({ locale, namespaces: [id] });
+          expect(told.filter((each) => each === failure)).toHaveLength(1);
+        }
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("is not told once it loaded: there is no failure left to tell of", async () => {
     try {
       delete registry().carried;

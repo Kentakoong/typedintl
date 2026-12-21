@@ -443,6 +443,16 @@ export class NamespaceIndex {
   };
 
   /**
+   * Whether a file is a catalog module of the config, and of its namespace's main language: for
+   * a warning of the bundler's that names one (see `ownImportWarning`). `undefined` for any
+   * other file.
+   */
+  catalogFile = (file: string): { readonly main: boolean } | undefined => {
+    const found = this.indexed?.byFile.get(fileKey(cleanModuleId(file)));
+    return found && { main: found.module.locale === found.defaultLocale };
+  };
+
+  /**
    * The namespaces an import resolved to, each with its definition module's id and its catalog
    * files with their sizes: what the chunk grouping plans from. Empty before the listing.
    */

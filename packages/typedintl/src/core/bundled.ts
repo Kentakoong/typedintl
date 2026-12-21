@@ -136,13 +136,20 @@ const untold: (readonly [error: unknown, failure: object])[] = [];
 /**
  * Tells the page's `onLoadError` (`hydrateNamespaces`) of the failed files it has not heard of,
  * those that failed before it was there too. One at a time: what it throws is the caller's to
- * handle, and the rest are told with the next load.
+ * handle, and the rest are told with the next load. For a file's load (`own`, its failure), only
+ * a throw about that file is: one about a file that failed earlier ends the telling, and is not
+ * this load's failure.
  */
-function tell(): void {
+function tell(own?: object): void {
   const report = registry().carried?.[0];
   if (typeof report !== "function") return;
   for (let failure = untold.shift(); failure; failure = untold.shift()) {
-    Reflect.apply(report, undefined, failure);
+    try {
+      Reflect.apply(report, undefined, failure);
+    } catch (error) {
+      if (own && failure !== own) return;
+      throw error;
+    }
   }
 }
 
@@ -200,7 +207,7 @@ function loadersOf(
       }
       failed = true;
       until = Date.now() + (wait = Math.min(wait * 2, 6e4));
-      tell();
+      tell(queued ?? NO_WORDS);
       return NO_WORDS;
     };
     const read = (): Promise<unknown> =>

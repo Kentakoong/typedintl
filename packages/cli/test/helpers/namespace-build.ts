@@ -63,8 +63,8 @@ const NOT_COPIED_RE = /[\\/](?:node_modules|\.out-[^\\/]*|\.next)$/u;
  * name starts `.copy-`: `next dev` with webpack ignores changes under any directory whose name
  * starts `.next` or `.git` (not only `.next/`), so a copy of `next-*` named `.next-…` never rebuilds.
  */
-export function fixtureCopy(name: string): string {
-  const dir = mkdtempSync(path.join(fixtures, `.copy-${name}-`));
+export function fixtureCopy(name: string, tag = ""): string {
+  const dir = mkdtempSync(path.join(fixtures, `.copy-${name}-${tag}`));
   created.push(dir);
   cpSync(path.join(fixtures, name), dir, {
     recursive: true,
@@ -572,9 +572,15 @@ export const ROUTED = 10;
 
 /** The fixture with a lazy page per namespace, and `STARTUP` namespaces the entry reads itself. */
 export function manyNamespaces(
-  options: { readonly big?: boolean; readonly common?: boolean; readonly routes?: boolean } = {},
+  options: {
+    readonly big?: boolean;
+    readonly common?: boolean;
+    readonly routes?: boolean;
+    /** In a folder whose name has a space: the bundlers print its path in their warnings. */
+    readonly spaced?: boolean;
+  } = {},
 ): string {
-  const root = fixtureCopy("vite-ns-app");
+  const root = fixtureCopy("vite-ns-app", options.spaced === true ? "my app " : "");
   const src = path.join(root, "src");
   mkdirSync(path.join(src, "pages"), { recursive: true });
   writeFileSync(path.join(src, "shared.ts"), 'export const shared = "shared";\n');

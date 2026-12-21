@@ -424,9 +424,10 @@ export async function expectPreloadedApp(
 export async function expectStartupWords(
   vite: ViteName,
   output?: Record<string, unknown>,
+  spaced = false,
 ): Promise<{ cycles: string[]; run: AppBuild }> {
   const rolldown = (await loadVite(vite)).version.startsWith("8.");
-  const run = await buildApp(manyNamespaces({ routes: true }), {
+  const run = await buildApp(manyNamespaces({ routes: true, spaced }), {
     name: `startup-words-${vite}`,
     vite,
     minify: true,
@@ -495,4 +496,71 @@ export async function expectOwnHelper(vite: ViteName): Promise<string[]> {
   if (!isRender(render)) throw new TypeError("no renderer");
   await expect(render("de")).resolves.toContain("p0 de");
   return [...run.files].filter(([, code]) => /own (?:en|de)/u.test(code)).map(([file]) => file);
+}
+
+/**
+ * A small app whose entry imports `count` modules that import each other: each the next one and
+ * three others within 200 of it, pseudo-randomly but fixed. Rolldown asks the plugin for the
+ * chunk of every one of them.
+ *
+ * @returns The scripts of the build, after it ran in both languages.
+ */
+export async function expectTangledApp(vite: ViteName, count: number): Promise<number> {
+  const root = smallApp(3, 5);
+  const folder = path.join(root, "src/g");
+  mkdirSync(folder, { recursive: true });
+  let seed = 7;
+  const next = (below: number): number => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed % below;
+  };
+  for (let at = 0; at < count; at++) {
+    const near = Array.from({ length: 3 }, () =>
+      Math.min(count - 1, Math.max(0, at - 200 + next(400))),
+    );
+    const imports = [...new Set([Math.min(at + 1, count - 1), ...near])].filter((to) => to !== at);
+    writeFileSync(
+      path.join(folder, `m${at}.ts`),
+      [
+        ...imports.map((to) => `import { v${to} } from "./m${to}";`),
+        `export const v${at} = (): number => ${at};`,
+        `export const sum${at} = (): number => [${imports.map((to) => `v${to}`).join(", ")}].length;`,
+      ].join("\n"),
+    );
+  }
+  const main = path.join(root, "src/main.ts");
+  writeFileSync(
+    main,
+    `import { sum0 } from "./g/m0";\n${readFileSync(main, "utf8")}\n(globalThis as Record<string, unknown>)["tangle"] = sum0();\n`,
+  );
+  const run = await buildApp(root, { name: `tangled-${vite}-${count}`, vite });
+  expect(staticCycles(run.files)).toEqual([]);
+  const render = await runBuilt(run, "main.js", "renderPage");
+  if (!isRender(render)) throw new TypeError("no renderer");
+  await expect(render("de")).resolves.toContain("p0 de");
+  return [...run.files.keys()].filter((file) => file.endsWith(".js")).length;
+}
+
+/**
+ * The startup-words app with one mistake of its own: its entry also imports another language's
+ * words statically. Built with the app's own chunk of the entry's modules, the bundler's warning
+ * about that import is still shown, and it is the only one.
+ *
+ * @returns The warnings, without those of the words that cannot be precompiled.
+ */
+export async function foreignWordsWarnings(vite: ViteName): Promise<string[]> {
+  const rolldown = (await loadVite(vite)).version.startsWith("8.");
+  const root = manyNamespaces({ routes: true });
+  const main = path.join(root, "src/main.ts");
+  writeFileSync(
+    main,
+    `import * as oops from "./locales/de/page3.ts?typedintl-words";\n${readFileSync(main, "utf8")}\n(globalThis as Record<string, unknown>)["oops"] = oops;\n`,
+  );
+  const run = await buildApp(root, {
+    name: `foreign-words-${vite}`,
+    vite,
+    minify: true,
+    output: initialChunk(rolldown),
+  });
+  return run.warnings.filter((warning) => !warning.includes("cannot be precompiled"));
 }
