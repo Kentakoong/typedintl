@@ -631,14 +631,34 @@ type ManualChunks = (
   meta: { getModuleInfo: (id: string) => ChunkModuleInfo | null },
 ) => string | null | undefined | void;
 
+/** Whether a module's static imports lead to a catalog module (or it is one). */
+function reachesCatalog(
+  id: string,
+  index: Pick<GroupingIndex, "catalogOf">,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): boolean {
+  const seen = new Set([id]);
+  const queue = [id];
+  while (queue.length > 0) {
+    const next = queue.pop() ?? "";
+    if (index.catalogOf(next) !== undefined) return true;
+    for (const imported of getModuleInfo(next)?.importedIds ?? []) {
+      if (seen.has(imported)) continue;
+      seen.add(imported);
+      queue.push(imported);
+    }
+  }
+  return false;
+}
+
 /** A Rolldown `codeSplitting` group. */
 type CodeSplittingGroup = NonNullable<
   Exclude<Rolldown.OutputOptions["codeSplitting"], boolean | undefined>["groups"]
 >[number];
 
 /**
- * The chunks of the descriptors and of their runtime that a static import leads back to (an entry
- * that imports them, imported in turn by them): one runs before what it imports, and an app
+ * The chunks of the descriptors and of the runtime, and the runtime of the words (Rollup), that a
+ * static import leads back to (an entry that imports them, imported in turn by them): one runs before what it imports, and an app
  * crashes at startup. The groups name only modules that import nothing of the app, so none is
  * expected; this is the net under that.
  */
@@ -652,7 +672,10 @@ export function descriptorCycles(
 ): string[] {
   const problems: string[] = [];
   for (const [file, chunk] of Object.entries(bundle)) {
-    const ours = chunk.name === DESCRIPTORS_CHUNK || chunk.name === DESCRIPTOR_RUNTIME_CHUNK;
+    const ours =
+      chunk.name === DESCRIPTORS_CHUNK ||
+      chunk.name === DESCRIPTOR_RUNTIME_CHUNK ||
+      chunk.name === RUNTIME_CHUNK;
     if (chunk.type !== "chunk" || !ours) continue;
     const seen = new Set<string>();
     const queue = [...(chunk.imports ?? [])];
@@ -666,8 +689,8 @@ export function descriptorCycles(
       problems.push(
         `[typedintl] the chunk ${file} is imported by a chunk it imports: a static import cycle that ` +
           "runs one before the other, so the app would fail at startup. Set " +
-          "output.codeSplitting to false or to your own groups to turn off typedintl's chunk " +
-          "groups for this build, and report it.",
+          "output.codeSplitting to false (Vite 8) or output.manualChunks to an object (Vite 6 and " +
+          "7) to turn off typedintl's chunk groups for this build, and report it.",
       );
     }
   }
@@ -762,8 +785,11 @@ export function groupingPlugin(index: NamespaceIndex): Plugin {
             if (typeof theirChunk === "string") return theirChunk;
           }
           // Named, what the words import cannot follow them into their chunks (see RUNTIME_CHUNK).
+          // Not what leads back to a catalog (a bundled namespace's definition, which imports its
+          // words): the chunk would import the words' chunk, and that one this chunk.
           const importers = meta.getModuleInfo(id)?.importers ?? [];
-          return importers.some((importer) => index.catalogOf(importer) !== undefined)
+          return importers.some((importer) => index.catalogOf(importer) !== undefined) &&
+            !reachesCatalog(id, index, meta.getModuleInfo)
             ? RUNTIME_CHUNK
             : undefined;
         };

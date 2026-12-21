@@ -168,12 +168,20 @@ export async function expectWordsAndDescriptors(): Promise<string[]> {
 }
 
 /** What the words of a bundled namespace import: another words file, or a module of the app. */
-export type BundledWords = "words" | "app";
+export type BundledWords = "words" | "app" | "chain";
 
 /** The words of the bundled namespace `s0` of {@link smallApp}. */
 function bundledWords(kind: BundledWords, locale: string): string {
   const head = 'import { defineMessages } from "@typedintl/core";';
   const tail = "{ bundled: true }";
+  if (kind === "chain") {
+    // Imports the catalog of the namespace `s1`; `s2` imports this one (see smallApp).
+    return [
+      head,
+      `import base from "../${locale}/s1";`,
+      `export default defineMessages({ ...base, title: "s0 ${locale}" }, ${tail});`,
+    ].join("\n");
+  }
   if (kind === "app") {
     return [
       head,
@@ -224,6 +232,17 @@ export function smallApp(
         writeFileSync(
           path.join(src, "locales", locale, `${name}.ts`),
           bundledWords(bundled, locale),
+        );
+        continue;
+      }
+      if (bundled === "chain" && name === "s2") {
+        writeFileSync(
+          path.join(src, "locales", locale, `${name}.ts`),
+          [
+            'import { defineMessages } from "@typedintl/core";',
+            `import base from "../${locale}/s0";`,
+            `export default defineMessages({ ...base, title: "s2 ${locale}" });`,
+          ].join("\n"),
         );
         continue;
       }
