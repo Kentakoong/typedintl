@@ -31,9 +31,9 @@ export interface GenErrorsOptions {
   /** Name of the generated constant (`--lang ts`). @default "apiErrors" */
   readonly name?: string | undefined;
   /**
-   * Keep each code's `title` in `--lang ts` output. The title is the message of a code the
-   * catalog has no entry for, and the title of a problem a TypeScript server sends; without it
-   * those fall back to the generic copy and the code. @default false
+   * Keep each code's `title` in `--lang ts` output (`false` drops it). The title is the message
+   * of a code the catalog has no entry for, and the title of a problem a TypeScript server sends;
+   * without it those fall back to the generic copy and the code. @default true
    */
   readonly titles?: boolean | undefined;
   /** Export to read from a module registry. @default the first export that looks like a registry */
@@ -133,7 +133,7 @@ function typeName(name: string): string {
 function renderTs(json: RegistryJson, options: GenErrorsOptions): string {
   const name = options.name ?? "apiErrors";
   if (!IDENTIFIER_RE.test(name)) throw new Error(`--name "${name}" is not a valid identifier.`);
-  const { head, codes } = compactRegistry(json, options.titles === true);
+  const { head, codes } = compactRegistry(json, options.titles !== false);
   // One code per line: a diff shows the code that changed, and the source stays small.
   const members = [
     ...head.map(([key, value]) => `${JSON.stringify(key)}:${value}`),

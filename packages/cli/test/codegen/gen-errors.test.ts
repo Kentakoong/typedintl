@@ -39,6 +39,16 @@ afterAll(() => {
   for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
 });
 
+const stripTitles = (json: string): unknown =>
+  JSON.parse(json, (key, value: unknown) => (key === "title" ? undefined : value));
+
+const generateTs = async (...extra: string[]): Promise<string> => {
+  const { io, stdout } = memoryIo();
+  const args = ["gen", "errors", "--lang", "ts", "--registry", "errors.registry.json", ...extra];
+  expect(await runCli(args, io)).toBe(0);
+  return stdout.join("\n");
+};
+
 describe("typedintl gen errors", () => {
   it("--lang ts writes a defineErrors data module (golden)", async () => {
     const { io, stdout } = memoryIo();
@@ -48,6 +58,57 @@ describe("typedintl gen errors", () => {
     );
     expect(code).toBe(0);
     await expect(stdout.join("\n")).toMatchFileSnapshot("../fixtures/gen-errors/expected.ts.snap");
+  });
+
+  it("--lang ts keeps titles by default and --no-titles drops them", async () => {
+    expect(await generateTs()).toContain('"title":');
+    expect(await generateTs("--no-titles")).not.toContain('"title"');
+  });
+
+  it.each(["json", "go", "py"])("--no-titles with --lang %s is a usage error", async (lang) => {
+    const { io, stderr, stdout } = memoryIo();
+    const args = [
+      "gen",
+      "errors",
+      "--lang",
+      lang,
+      "--registry",
+      "errors.registry.json",
+      "--no-titles",
+    ];
+    expect(await runCli(args, io)).toBe(2);
+    expect(stderr.join("\n")).toContain("--no-titles applies to --lang ts only");
+    expect(stdout).toEqual([]);
+  });
+
+  it("a module generated with or without titles reads back as the same contract", async () => {
+    const dir = mkdtempSync(join(FIXTURES, "generated-"));
+    tempDirs.push(dir);
+    const rel = (file: string): string => join(dir, file).slice(FIXTURES.length);
+    const sources = createDiskSourceProvider(FIXTURES);
+    const io = (out: string[]) => ({
+      stdout: (message: string) => out.push(message),
+      stderr: (message: string) => out.push(message),
+      createProvider: () => sources,
+    });
+    const projection = async (registry: string): Promise<string> => {
+      const out: string[] = [];
+      expect(
+        await runCli(["gen", "errors", "--lang", "json", "--registry", registry], io(out)),
+      ).toBe(0);
+      return out.join("\n");
+    };
+    const titled = rel("titled.ts");
+    const bare = rel("bare.ts");
+    const base = ["gen", "errors", "--lang", "ts", "--registry", "errors.registry.json"];
+    expect(await runCli([...base, "--out", titled], io([]))).toBe(0);
+    expect(await runCli([...base, "--no-titles", "--out", bare], io([]))).toBe(0);
+    const [withTitles, withoutTitles] = [await projection(titled), await projection(bare)];
+    const headers = (file: string): string =>
+      readFileSync(join(FIXTURES, file), "utf8").split("\n")[1] ?? "";
+    expect(headers(titled)).toBe(headers(bare));
+    expect(stripTitles(withTitles)).toEqual(stripTitles(withoutTitles));
+    expect(withTitles).toContain('"title"');
   });
 
   it("--lang json writes the canonical projection (golden)", async () => {

@@ -72,10 +72,10 @@ const builtins = (() => {
  * need: status, non-default surface, origin, retryable, safeDetails and visibility, params, the
  * domains, enums, context, retired codes and extensions. Defaults, documentation (`description`,
  * `since`, `deprecated`, domain owners, retired reasons), the transport codes `defineErrors`
- * adds itself and (unless `titles`) the code titles are left out.
+ * adds itself and (with `titles` false) the code titles are left out.
  *
  * @param json - The canonical registry projection.
- * @param titles - Keep each code's `title` (the fallback message of a code without a catalog entry).
+ * @param titles - Keep each code's `title` (the fallback message of a code without a catalog entry); `false` leaves it out.
  * @returns The members of the registry object, with their JSON text.
  */
 export function compactRegistry(

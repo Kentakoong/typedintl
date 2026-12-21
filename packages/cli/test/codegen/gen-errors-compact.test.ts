@@ -65,7 +65,7 @@ function literalOf(content: string): Record<string, unknown> {
 
 describe("gen errors --lang ts emits only what the runtime reads", () => {
   it("omits defaults, documentation and the built-in transport codes", async () => {
-    const content = await emit();
+    const content = await emit(false);
     for (const dropped of [
       '"since"',
       '"description"',
@@ -91,14 +91,15 @@ describe("gen errors --lang ts emits only what the runtime reads", () => {
   });
 
   it("is compact: one line per code, no indentation", async () => {
-    const content = await emit();
+    const content = await emit(false);
     expect(content).not.toMatch(/^ {2}/mu);
     const lines = content.split("\n").filter((line) => line.startsWith('"'));
     expect(lines.length).toBe(Object.keys(REGISTRY.codes).length);
   });
 
-  it("--titles keeps the titles, the only documentation a client may render", async () => {
-    const content = await emit(true);
+  it("keeps the titles by default, the only documentation a client may render", async () => {
+    const content = await emit();
+    expect(content).toBe(await emit(true));
     expect(content).toContain('"title":"Email already registered"');
     expect(content).not.toContain('"since"');
     expect(content).not.toContain('"description"');
@@ -106,7 +107,7 @@ describe("gen errors --lang ts emits only what the runtime reads", () => {
 
   it("defines the same registry the full projection describes", async () => {
     const full = toRegistryJson(REGISTRY);
-    const compact = defineErrors(literalOf(await emit()) as never);
+    const compact = defineErrors(literalOf(await emit(false)) as never);
     const back = toRegistryJson(compact) as Record<string, any>;
     for (const [code, def] of Object.entries(full["codes"] as Record<string, any>)) {
       const { since: _s, title: _t, description: _d, deprecated: _p, ...runtime } = def;
@@ -133,7 +134,7 @@ describe("gen errors --lang ts emits only what the runtime reads", () => {
       intl,
       supportId: () => "s",
     } as never);
-    const compact = createErrorClient(defineErrors(literalOf(await emit()) as never), {
+    const compact = createErrorClient(defineErrors(literalOf(await emit(false)) as never), {
       intl,
       supportId: () => "s",
     } as never);
@@ -172,7 +173,11 @@ describe("gen errors --lang ts emits only what the runtime reads", () => {
     const big = createMemorySourceProvider({
       "big.json": JSON.stringify({ name: "big", version: "1.0.0", domains, codes }),
     });
-    const { content } = await generateErrors(big, { lang: "ts", registry: "big.json" });
+    const { content } = await generateErrors(big, {
+      lang: "ts",
+      registry: "big.json",
+      titles: false,
+    });
     const json = await generateErrors(big, { lang: "json", registry: "big.json" });
     expect(content.length).toBeLessThan(json.content.length * 0.4);
   });
