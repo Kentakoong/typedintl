@@ -676,6 +676,20 @@ const BUDGETS: readonly SizeBudget[] = [
     maxGzipBytes: 8900,
   },
   {
+    // What a browser build pays for its first bundled namespace (`{ bundled: true }`): the
+    // definition the plugin puts in place of its catalog import. It holds the main language and
+    // loads each other language's file, with the retry of a file that failed (again when the
+    // browser is back online and with the app's other loads, less often while it keeps failing)
+    // and the report of it to the page's `onLoadError`, queued until a page gives one. Measured
+    // 1565 B + ~1%; 1404 B before the retry and the report (0.9.0).
+    name: "@typedintl/core/namespace (defineBundled)",
+    forbidCode: SERVER_CODE,
+    forbidInputs: SERVER_CHUNKS,
+    entry: "packages/typedintl/dist/namespace/index.js",
+    exports: ["defineBundled"],
+    maxGzipBytes: 1580,
+  },
+  {
     // A server renders the hints from the build's chunk map: browser bundles import the stub
     // below instead. Measured 688 B + 1%.
     name: "@typedintl/core/namespace (namespacePreloadLinks)",

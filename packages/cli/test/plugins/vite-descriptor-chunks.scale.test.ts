@@ -8,6 +8,8 @@ import {
   expectRoutedBuild,
   expectSmallApp,
   expectStartupWords,
+  expectTangledApp,
+  foreignWordsWarnings,
   initialChunk,
 } from "../helpers/routed-app.js";
 
@@ -127,6 +129,28 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors on the other Vit
   it("vite83: carries an app's advancedChunks groups into the build: they make their chunks, with no import cycle", async () => {
     expect((await expectAdvancedChunks("vite83")).length).toBeGreaterThan(0);
   }, 120_000);
+
+  // The app's own mistake stays visible: only the warning about typedintl's own imports is dropped.
+  it.each(MAJORS)(
+    "%s: keeps the bundler's warning when the app's entry imports another language's words statically",
+    async (vite) => {
+      const warnings = await foreignWordsWarnings(vite);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatch(/de\/page3\.ts\?typedintl-words is dynamically imported by/u);
+      expect(warnings[0]).toMatch(/statically imported by .*src\/main\.ts/u);
+    },
+    120_000,
+  );
+
+  // Thousands of modules that import each other: the plugin reads no module's importers by
+  // recursion, so the depth of an app's import chains does not matter.
+  it.each(["vite", "vite83"] as const)(
+    "%s: an app with 6,000 modules that import each other in long chains builds, and runs",
+    async (vite) => {
+      expect(await expectTangledApp(vite, 6000)).toBeGreaterThan(0);
+    },
+    300_000,
+  );
 
   // Three catalogs in a chain: a bundled namespace's words import another namespace's catalog,
   // and a third catalog imports the bundled one.

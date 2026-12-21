@@ -5,6 +5,7 @@ import {
   descriptorCycles,
   groupingPlugin,
   onlyLoadedWords,
+  ownImportWarning,
   withOwnImports,
   DESCRIPTOR_RUNTIME_CHUNK,
   DEFINE_PREFIX,
@@ -27,6 +28,7 @@ import {
   expectSmallApp,
   expectStableRuntime,
   expectStartupWords,
+  foreignWordsWarnings,
   initialChunk,
   expectWordsAndDescriptors,
 } from "../helpers/routed-app.js";
@@ -188,17 +190,29 @@ const lazyModule = (importers: string[], dynamicImporters: string[] = []): Info 
   importers,
   dynamicImporters,
 });
+/** The graph with each module's imports, read from the importers of the others. */
+function linked(modules: Map<string, Info>): Map<string, Info> {
+  for (const [id, module] of modules) {
+    const importedIds = [...modules]
+      .filter(([, other]) => other.importers.includes(id))
+      .map(([other]) => other);
+    modules.set(id, { ...module, importedIds });
+  }
+  return modules;
+}
 
 describe("the words' chunks", () => {
   it("hold a module only their words import, and what only that module imports", () => {
     // The words of `s2` spread a bundled namespace's catalog, which imports a module of its own.
-    const modules = new Map<string, Info>([
-      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
-      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
-      [source("s0"), lazyModule([wordsOf("s2")])],
-      ["/app/own.ts", lazyModule([source("s0")])],
-    ]);
-    const group = withOwnImports(byFile);
+    const modules = linked(
+      new Map<string, Info>([
+        ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+        [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+        [source("s0"), lazyModule([wordsOf("s2")])],
+        ["/app/own.ts", lazyModule([source("s0")])],
+      ]),
+    );
+    const group = withOwnImports(byFile, () => modules.keys());
     const name = group(wordsOf("s2"), info(modules));
     expect(name).toBe(byFile(wordsOf("s2")));
     // Left out, each would be in the chunk of the words' `import()`, which imports the words
@@ -208,44 +222,164 @@ describe("the words' chunks", () => {
   });
 
   it("leave a module that other code, another words chunk or an import() also reaches", () => {
-    const modules = new Map<string, Info>([
-      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
-      [wordsOf("s1"), lazyModule([], [`${DEFINE_PREFIX}${source("s1")}`])],
-      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
-      ["/app/code.ts", lazyModule([wordsOf("s2"), "/app/main.ts"])],
-      ["/app/both.ts", lazyModule([wordsOf("s1"), wordsOf("s2")])],
-      ["/app/loaded.ts", lazyModule([wordsOf("s2")], ["/app/main.ts"])],
-      [RUNTIME, lazyModule([wordsOf("s1"), wordsOf("s2"), "/app/main.ts"])],
-    ]);
-    const group = withOwnImports(byFile);
+    const modules = linked(
+      new Map<string, Info>([
+        ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+        [wordsOf("s1"), lazyModule([], [`${DEFINE_PREFIX}${source("s1")}`])],
+        [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+        ["/app/code.ts", lazyModule([wordsOf("s2"), "/app/main.ts"])],
+        ["/app/both.ts", lazyModule([wordsOf("s1"), wordsOf("s2")])],
+        ["/app/loaded.ts", lazyModule([wordsOf("s2")], ["/app/main.ts"])],
+        [RUNTIME, lazyModule([wordsOf("s1"), wordsOf("s2"), "/app/main.ts"])],
+      ]),
+    );
+    const group = withOwnImports(byFile, () => modules.keys());
     for (const id of ["/app/code.ts", "/app/both.ts", "/app/loaded.ts", RUNTIME, "/app/main.ts"]) {
       expect(group(id, info(modules))).toBeNull();
     }
   });
 
   it("leave two modules that import each other, when anything else imports one", () => {
-    const modules = new Map<string, Info>([
-      ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
-      [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
-      ["/app/a.ts", lazyModule([wordsOf("s2"), "/app/b.ts"])],
-      ["/app/b.ts", lazyModule(["/app/a.ts", "/app/main.ts"])],
-    ]);
-    const group = withOwnImports(byFile);
+    const modules = linked(
+      new Map<string, Info>([
+        ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+        [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+        ["/app/a.ts", lazyModule([wordsOf("s2"), "/app/b.ts"])],
+        ["/app/b.ts", lazyModule(["/app/a.ts", "/app/main.ts"])],
+      ]),
+    );
+    const group = withOwnImports(byFile, () => modules.keys());
     expect(group("/app/b.ts", info(modules))).toBeNull();
     expect(group("/app/a.ts", info(modules))).toBeNull();
   });
 
-  it("are only of the words nothing imports statically, beside an app's own chunks", () => {
+  it("hold a module two of their modules import, and never modules that import each other", () => {
+    const modules = linked(
+      new Map<string, Info>([
+        ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+        [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+        ["/app/left.ts", lazyModule([wordsOf("s2")])],
+        ["/app/right.ts", lazyModule([wordsOf("s2")])],
+        ["/app/both.ts", lazyModule(["/app/left.ts", "/app/right.ts"])],
+        ["/app/ring-a.ts", lazyModule([wordsOf("s2"), "/app/ring-b.ts"])],
+        ["/app/ring-b.ts", lazyModule(["/app/ring-a.ts"])],
+      ]),
+    );
+    const name = byFile(wordsOf("s2"));
+    // Whichever module is asked for first: the answer is read from the words, not from it.
+    for (const order of [[...modules.keys()], [...modules.keys()].toReversed()]) {
+      const group = withOwnImports(byFile, () => modules.keys());
+      const chunks = new Map(order.map((id) => [id, group(id, info(modules))]));
+      expect(chunks.get("/app/both.ts")).toBe(name);
+      expect(chunks.get("/app/left.ts")).toBe(name);
+      expect(chunks.get("/app/ring-a.ts")).toBeNull();
+      expect(chunks.get("/app/ring-b.ts")).toBeNull();
+    }
+  });
+
+  it("read a chain of 50,000 modules without recursion, and nothing at all without words", () => {
+    const length = 50_000;
+    const chain = Array.from({ length }, (_, at) => `/app/chain/m${at}.ts`);
     const modules = new Map<string, Info>([
       ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
-      [wordsOf("s1"), lazyModule(["/app/main.ts"], [`${DEFINE_PREFIX}${source("s1")}`])],
       [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
     ]);
+    // Each imports the next, and the last few import the first: a ring only the app imports.
+    for (const [at, id] of chain.entries()) {
+      const importers = at === 0 ? ["/app/main.ts", chain.at(-1) ?? ""] : [chain[at - 1] ?? ""];
+      modules.set(id, { ...lazyModule(importers), importedIds: [chain[(at + 1) % length] ?? ""] });
+    }
+    // And a chain as long that only the words import: all of it is theirs.
+    const own = Array.from({ length }, (_, at) => `/app/own/m${at}.ts`);
+    for (const [at, id] of own.entries()) {
+      const importer = at === 0 ? wordsOf("s2") : (own[at - 1] ?? "");
+      modules.set(id, { ...lazyModule([importer]), importedIds: own.slice(at + 1, at + 2) });
+    }
+    modules.set(wordsOf("s2"), {
+      ...lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`]),
+      importedIds: [own[0] ?? ""],
+    });
+    let reads = 0;
+    const counted = (id: string): Info | null => {
+      reads += 1;
+      return modules.get(id) ?? null;
+    };
+    const group = withOwnImports(byFile, () => [wordsOf("s2")]);
+    expect(group(chain[length - 1] ?? "", counted)).toBeNull();
+    expect(group(own[length - 1] ?? "", counted)).toBe(byFile(wordsOf("s2")));
+    // One pass over the words' own imports, whatever the app's modules are.
+    expect(reads).toBeLessThan(length * 4);
+    // No words that stay code: no module is read.
+    reads = 0;
+    const none = withOwnImports(byFile, () => []);
+    for (const id of chain) expect(none(id, counted)).toBeNull();
+    expect(reads).toBe(0);
+  });
+
+  it("are only of the words nothing imports statically, beside an app's own chunks", () => {
+    const modules = linked(
+      new Map<string, Info>([
+        ["/app/main.ts", { isEntry: true, importers: [], dynamicImporters: [] }],
+        [wordsOf("s1"), lazyModule(["/app/main.ts"], [`${DEFINE_PREFIX}${source("s1")}`])],
+        [wordsOf("s2"), lazyModule([], [`${DEFINE_PREFIX}${source("s2")}`])],
+      ]),
+    );
     const group = onlyLoadedWords(byFile);
     // The entry imports these: in a chunk of their own they would import the runtime from the
     // app's chunk of the entry, which imports them.
     expect(group(wordsOf("s1"), info(modules))).toBeNull();
     expect(group(wordsOf("s2"), info(modules))).toBe(byFile(wordsOf("s2")));
+  });
+});
+
+const warning = (module: string, by: string, from: string): string =>
+  `${module} is dynamically imported by ${by} but also statically imported by ${from}, dynamic import will not move module into another chunk.`;
+const shownDefinition = (file: string): string => String.raw`\0typedintl-def:${file}`;
+
+describe("the bundler's warning that an import() moves nothing", () => {
+  const catalogs = new Map([
+    ["src/locales/en/page0.ts", { main: true }],
+    ["src/locales/de/page0.ts", { main: false }],
+    ["src/locales/de/base.ts", { main: false }],
+  ]);
+  const catalogOf = (shown: string): { main: boolean } | undefined =>
+    catalogs.get(shown.replace(/\?.*$/u, ""));
+
+  it("is dropped for main-language words the entry reads, as each bundler writes it", () => {
+    const text = warning(
+      "src/locales/en/page0.ts?typedintl-words",
+      shownDefinition("src/locales/en/page0.ts"),
+      "src/main.ts",
+    );
+    expect(ownImportWarning(`[INEFFECTIVE_DYNAMIC_IMPORT] ${text}`, catalogOf)).toBe(true);
+    // Vite 8.3 colours the code, and Vite 6 and 7 report it from a plugin of Vite's.
+    expect(
+      ownImportWarning(`\u001B[33m[INEFFECTIVE_DYNAMIC_IMPORT] \u001B[0m${text}`, catalogOf),
+    ).toBe(true);
+    expect(ownImportWarning(`\n(!) ${text.replace(String.raw`\0`, "\0")}\n`, catalogOf)).toBe(true);
+  });
+
+  it("is dropped for words only typedintl's own modules import: a bundled definition, another catalog", () => {
+    const module = "src/locales/de/base.ts";
+    const from = `${shownDefinition("src/locales/de/bundled.ts")}, src/locales/de/page0.ts?typedintl-words`;
+    expect(ownImportWarning(warning(module, shownDefinition(module), from), catalogOf)).toBe(true);
+  });
+
+  it("is kept when code of the app imports another language's words statically", () => {
+    const module = "src/locales/de/page0.ts?typedintl-words";
+    const by = shownDefinition("src/locales/en/page0.ts");
+    expect(ownImportWarning(warning(module, by, "src/main.ts"), catalogOf)).toBe(false);
+    expect(
+      ownImportWarning(warning(module, by, `${shownDefinition("x")}, src/main.ts`), catalogOf),
+    ).toBe(false);
+  });
+
+  it("is kept when an import() of the app's own loads the module, and for any other module or text", () => {
+    const module = "src/locales/en/page0.ts?typedintl-words";
+    const by = `${shownDefinition("src/locales/en/page0.ts")}, src/lazy.ts`;
+    expect(ownImportWarning(warning(module, by, "src/main.ts"), catalogOf)).toBe(false);
+    expect(ownImportWarning(warning("src/a.ts", "src/b.ts", "src/main.ts"), catalogOf)).toBe(false);
+    expect(ownImportWarning("`advancedChunks` option is deprecated", catalogOf)).toBe(false);
   });
 });
 
@@ -524,6 +658,13 @@ describe.skipIf(!existsSync(coreDist))("typedintl() descriptors in a routed app"
     const holders = await expectOwnHelper("vite");
     expect(holders).toHaveLength(2);
     for (const file of holders) expect(file).toMatch(/^assets\/typedintl-(?:en|de)-/u);
+  }, 120_000);
+
+  it("keeps the bundler's warning when the app's entry imports another language's words statically", async () => {
+    const warnings = await foreignWordsWarnings("vite");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/de\/page3\.ts\?typedintl-words is dynamically imported by/u);
+    expect(warnings[0]).toMatch(/statically imported by .*src\/main\.ts/u);
   }, 120_000);
 
   it("carries an app's advancedChunks groups into the build: they make their chunks, with no import cycle", async () => {
