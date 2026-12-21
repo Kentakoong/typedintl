@@ -539,10 +539,12 @@ export const isRender = (value: unknown): value is Render => typeof value === "f
 export const PAGES = 40;
 /** Namespaces only the entry uses: loaded when the app starts, never with a lazy page. */
 export const STARTUP = 3;
+/** Pages whose source-language words the entry reads itself, with `routes`. */
+export const ROUTED = 10;
 
 /** The fixture with a lazy page per namespace, and `STARTUP` namespaces the entry reads itself. */
 export function manyNamespaces(
-  options: { readonly big?: boolean; readonly common?: boolean } = {},
+  options: { readonly big?: boolean; readonly common?: boolean; readonly routes?: boolean } = {},
 ): string {
   const root = fixtureCopy("vite-ns-app");
   const src = path.join(root, "src");
@@ -583,6 +585,22 @@ export function manyNamespaces(
     path.join(src, "main.ts"),
     [
       ...startup.map((name) => `import ${name} from "#locales/${name}";`),
+      // The entry reads each page's source-language words itself, as a file-routed app's route
+      // loaders do: they are reached statically from it and by the namespaces' own loaders.
+      ...(options.routes === true
+        ? [
+            ...pages
+              .slice(0, ROUTED)
+              .map(
+                (name) =>
+                  `import * as ${name}Words from "./locales/en/${name}.ts?typedintl-words";`,
+              ),
+            `(globalThis as Record<string, unknown>)["sourceWords"] = [${pages
+              .slice(0, ROUTED)
+              .map((name) => `${name}Words`)
+              .join(", ")}];`,
+          ]
+        : []),
       ...(options.common === true ? ['import common from "#locales/common";'] : []),
       'import { i18n } from "./i18n";',
       `const pages = { ${pages.map((name) => `${name}: () => import("./pages/${name}")`).join(", ")} };`,
@@ -601,13 +619,19 @@ export function manyNamespaces(
   return root;
 }
 
+/** The specifiers a script imports statically, minified or not (`import x from"./a.js"`, `export{x}from"./a.js"`). */
+function staticChunkImports(code: string): string[] {
+  const re = /(?:^|[;}\n])\s*(?:import|export)\s*(?:[^"'`()]*?\bfrom\s*)?["'`]([^"'`]+)["'`]/gu;
+  return [...code.matchAll(re)].map((match) => match[1] ?? "");
+}
+
 /** The chunks a script imports, and theirs, as the browser loads them with it. */
 export function startupClosure(files: ReadonlyMap<string, string>, entry: string): Set<string> {
   const seen = new Set([entry]);
   const queue = [entry];
   while (queue.length > 0) {
     const file = queue.pop() ?? "";
-    for (const specifier of staticImportsOf(files.get(file) ?? "")) {
+    for (const specifier of staticChunkImports(files.get(file) ?? "")) {
       const target = path.posix.join(path.posix.dirname(file), specifier);
       if (!files.has(target) || seen.has(target)) continue;
       seen.add(target);

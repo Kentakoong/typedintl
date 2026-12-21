@@ -62,6 +62,35 @@ describe.skipIf(!existsSync(coreDist))("words chunks of an app with many namespa
   );
 
   it(
+    "packs the words the entry reads for its route loaders in a few chunks, none of a lazy language",
+    async () => {
+      const run = await buildApp(manyNamespaces({ routes: true }), {
+        name: "routes",
+        minify: true,
+      });
+      const closure = [...startupClosure(run.files, "main.js")];
+      const english = closure.filter((file) => wordsChunkRe("en").test(file));
+      // the 10 pages' source-language words are downloaded with the entry anyway: a few chunks.
+      expect(english.length).toBeGreaterThanOrEqual(1);
+      expect(english.length).toBeLessThanOrEqual(4);
+      // The pages the entry does not read stay lazy: their words are in no chunk it imports.
+      for (const file of english) expect(run.files.get(file)).not.toContain("page20 en");
+      expect(
+        filesMatching(run, wordsChunkRe("en")).some((file) =>
+          (run.files.get(file) ?? "").includes("page20 en"),
+        ),
+      ).toBe(true);
+      // Their other language is lazy: nothing of it comes with the entry.
+      expect(closure.filter((file) => wordsChunkRe("de").test(file))).toEqual([]);
+      expect(filesMatching(run, wordsChunkRe("en")).length).toBeLessThanOrEqual(6);
+      const render = await runBuilt(run, "main.js", "renderPage");
+      if (!isRender(render)) throw new TypeError("no renderer");
+      await expect(render("de", "page9")).resolves.toBe("boot0 de,boot1 de,boot2 de | page9 de");
+    },
+    TIMEOUT,
+  );
+
+  it(
     "keeps a namespace the entry and every page share out of the pages' chunks",
     async () => {
       const run = await buildApp(manyNamespaces({ common: true }), {

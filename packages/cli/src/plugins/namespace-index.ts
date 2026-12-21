@@ -365,10 +365,19 @@ export class NamespaceIndex {
    * files with their sizes: what the chunk grouping plans from. Empty before the listing.
    */
   resolvedNamespaces = (): readonly {
+    readonly id: string;
     readonly define: string;
-    readonly files: readonly { readonly file: string; readonly bytes: number }[];
+    readonly files: readonly {
+      readonly file: string;
+      readonly locale: string;
+      readonly bytes: number;
+    }[];
   }[] => {
-    const out: { define: string; files: { file: string; bytes: number }[] }[] = [];
+    const out: {
+      id: string;
+      define: string;
+      files: { file: string; locale: string; bytes: number }[];
+    }[] = [];
     for (const [id, namespace] of this.indexed?.byId ?? []) {
       if (!this.resolved.has(id)) continue;
       const defaultFile = [...namespace.locales.values()].find(
@@ -377,16 +386,16 @@ export class NamespaceIndex {
           this.indexed?.byFile.get(fileKey(file))?.module.locale,
       );
       if (defaultFile === undefined) continue;
-      const files = [...namespace.locales.values()].map((file) => {
+      const files = [...namespace.locales].map(([locale, file]) => {
         let bytes = 0;
         try {
           bytes = statSync(file).size;
         } catch {
           // A file that is gone counts for nothing: the build reports it.
         }
-        return { file, bytes };
+        return { file, locale, bytes };
       });
-      out.push({ define: `${DEFINE_PREFIX}${defaultFile}`, files });
+      out.push({ id, define: `${DEFINE_PREFIX}${defaultFile}`, files });
     }
     return out;
   };

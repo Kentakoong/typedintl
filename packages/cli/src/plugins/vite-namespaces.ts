@@ -411,10 +411,18 @@ export function createWordsGrouping(
       return found;
     };
   let shared: ReadonlyMap<string, string> | undefined;
+  let startup: ReadonlyMap<string, string> | undefined;
   return (id, getModuleInfo) => {
     if (id.startsWith("\0")) return null;
     const module = index.catalogOf(id);
     if (module === undefined) return null;
+    // Reached statically from an entry: it loads with the entry, so it is packed only with the
+    // other words the entry loads (a lazy chunk holding it would be imported by the entry too).
+    if (reachesEntry(id, getModuleInfo)) {
+      startup ??= startupGroups(index, getModuleInfo);
+      const key = `${module.locale}\0${module.id}`;
+      return `typedintl-${module.locale}-${startup.get(key) ?? hashOf(key, 6)}`;
+    }
     const defines = (getModuleInfo(id)?.dynamicImporters ?? []).filter((importer) =>
       importer.startsWith(DEFINE_PREFIX),
     );
@@ -425,6 +433,56 @@ export function createWordsGrouping(
     const key = points.join("\n");
     return `typedintl-${module.locale}-${shared.get(key) ?? hashOf(key, 6)}`;
   };
+}
+
+/** Whether a module is in the static-import closure of an entry. */
+function reachesEntry(id: string, getModuleInfo: (id: string) => ChunkModuleInfo | null): boolean {
+  const seen = new Set([id]);
+  const queue = [id];
+  while (queue.length > 0) {
+    const info = getModuleInfo(queue.pop() ?? "");
+    if (info === null) continue;
+    if (info.isEntry) return true;
+    for (const importer of info.importers) {
+      if (seen.has(importer)) continue;
+      seen.add(importer);
+      queue.push(importer);
+    }
+  }
+  return false;
+}
+
+/**
+ * The chunks of the words an entry imports statically (an entry's own import of a source
+ * language's words, with the namespace's loader importing them dynamically too): all of them
+ * download at startup, so those of a language are packed together, in order, up to
+ * {@link BUCKET_BYTES}. Named by the namespaces a chunk holds.
+ *
+ * @returns The chunk hash of each, by its language and namespace.
+ */
+function startupGroups(
+  index: GroupingIndex,
+  getModuleInfo: (id: string) => ChunkModuleInfo | null,
+): ReadonlyMap<string, string> {
+  const byLocale = new Map<string, [key: string, bytes: number][]>();
+  for (const { id, files } of index.resolvedNamespaces?.() ?? []) {
+    for (const { file, locale, bytes } of files) {
+      if (![`${file}${WORDS_QUERY}`, file].some((each) => reachesEntry(each, getModuleInfo))) {
+        continue;
+      }
+      byLocale.set(locale, [...(byLocale.get(locale) ?? []), [`${locale}\0${id}`, bytes]]);
+    }
+  }
+  const named = new Map<string, string>();
+  for (const groups of byLocale.values()) {
+    const sorted = groups.toSorted(([left], [right]) => (left < right ? -1 : Number(left > right)));
+    for (const bucket of packed(sorted)) {
+      if (bucket.length < 2) continue;
+      const hash = hashOf(bucket.join("\0"), 6);
+      for (const key of bucket) named.set(key, hash);
+    }
+  }
+  return named;
 }
 
 /**

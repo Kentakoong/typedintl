@@ -56,8 +56,9 @@ const index = {
 
 /** What the index lists of a namespace: its definition and the catalog file of each locale. */
 const listing = (name: string, bytes: number) => ({
+  id: name,
   define: `${DEFINE_PREFIX}${catalogFile("en", name)}`,
-  files: LOCALES.map((locale) => ({ file: catalogFile(locale, name), bytes })),
+  files: LOCALES.map((locale) => ({ file: catalogFile(locale, name), locale, bytes })),
 });
 
 /**
@@ -199,6 +200,25 @@ describe("createWordsGrouping", () => {
       const pages = new Set(names.map((name) => group(catalogFile("de", name), info)));
       expect(chunk).not.toBeNull();
       expect(pages.has(chunk)).toBe(false);
+    });
+
+    it("packs the words an entry imports statically together, apart from the lazy ones", () => {
+      const { names, group, info, modules } = planned(40, 400);
+      // A route loader in the entry imports each page's source-language words itself.
+      for (const name of names) {
+        const file = catalogFile("en", name);
+        const module = modules.get(file);
+        if (module !== undefined) modules.set(file, { ...module, importers: ["/app/main.ts"] });
+      }
+      const english = names.map((name) => group(catalogFile("en", name), info));
+      const german = names.map((name) => group(catalogFile("de", name), info));
+      expect(new Set(english).size).toBe(2);
+      expect(new Set(german).size).toBe(2);
+      expect(english.some((chunk) => german.includes(chunk))).toBe(false);
+      // Whichever way they are named, the lazy words' chunks never hold a static one.
+      expect(new Set(english.map((chunk) => chunk?.slice(-6)))).not.toEqual(
+        new Set(german.map((chunk) => chunk?.slice(-6))),
+      );
     });
 
     it("keeps the words only an entry uses out of the lazy pages' chunks", () => {
