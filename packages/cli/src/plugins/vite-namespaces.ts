@@ -495,13 +495,19 @@ export function createDescriptorsGrouping(
       return reachesEntry(id, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
     }
     runtime ??= runtimeOf(index, getModuleInfo);
-    return runtime.has(id) ? DESCRIPTOR_RUNTIME_CHUNK : null;
+    if (runtime.has(id)) return DESCRIPTOR_RUNTIME_CHUNK;
+    // The words a descriptor imports itself (words that stay code, in an entry's own imports) go
+    // with it: left to the entry, the chunk would import them back from the entry that imports it.
+    const own = (getModuleInfo(id)?.importers ?? []).some(
+      (importer) => isDescriptorModule(importer) || index.catalogOf?.(importer) !== undefined,
+    );
+    return own && reachesEntry(id, getModuleInfo) ? DESCRIPTORS_CHUNK : null;
   };
 }
 
 /**
- * Every module the descriptors import, and what those import in turn, but not the descriptors
- * themselves, nor the app's own modules (a catalog's words).
+ * The modules the descriptors import and what those import, but not through a catalog's words:
+ * the runtime, which {@link DESCRIPTOR_RUNTIME_CHUNK} holds.
  */
 function runtimeOf(
   index: Partial<Pick<GroupingIndex, "resolvedNamespaces" | "catalogOf">>,
@@ -509,7 +515,9 @@ function runtimeOf(
 ): ReadonlySet<string> {
   const found = new Set<string>();
   const queue = [
-    ...(index.resolvedNamespaces?.() ?? []).map(({ define }) => define),
+    ...(index.resolvedNamespaces?.() ?? [])
+      .map(({ define }) => define)
+      .filter((define) => getModuleInfo(define) !== null && reachesEntry(define, getModuleInfo)),
     ...DESCRIPTOR_LOADERS,
   ];
   const seen = new Set(queue);

@@ -158,7 +158,7 @@ describe("the descriptors' chunk", () => {
     expect(group("/app/main.ts", info(modules))).toBeNull();
   });
 
-  it("leaves the words an app's catalog holds out of the runtime chunk", () => {
+  it("holds the words a descriptor imports with the descriptors, not in the runtime chunk", () => {
     const modules = graph(names("a", 30), []);
     const define = `${DEFINE_PREFIX}${source("a0")}`;
     const words = source("a0");
@@ -173,8 +173,19 @@ describe("the descriptors' chunk", () => {
       ...indexOf(modules),
       catalogOf: (id: string) => (id === words ? { locale: "en", id: "a0" } : undefined),
     });
-    expect(group(words, info(modules))).toBeNull();
+    expect(group(words, info(modules))).toBe(DESCRIPTORS_CHUNK);
     expect(group(RUNTIME, info(modules))).toBe(DESCRIPTOR_RUNTIME_CHUNK);
+    // The words a lazy page's descriptor imports stay with the page.
+    const lazyWords = "/app/locales/en/lazy.ts";
+    const lazyDefine = `${DEFINE_PREFIX}${lazyWords}`;
+    modules.set(lazyDefine, {
+      isEntry: false,
+      importers: [],
+      dynamicImporters: ["/app/main.ts"],
+      importedIds: [lazyWords],
+    });
+    modules.set(lazyWords, { isEntry: false, importers: [lazyDefine], dynamicImporters: [] });
+    expect(group(lazyWords, info(modules))).toBeNull();
   });
 
   it("leaves every other module to the other groups", () => {
