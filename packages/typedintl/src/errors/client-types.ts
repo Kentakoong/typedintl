@@ -439,6 +439,14 @@ export interface ErrorClient<TRegistry extends ErrorRegistry> {
    */
   preload(): Promise<void>;
   /**
+   * Call `listener` once the registry is loaded (never, for a registry given as a value). React
+   * hooks use it to render again; `useErrorClient` also waits for the load.
+   *
+   * @param listener - Called once, when {@link ErrorClient.ready} becomes `true`.
+   * @returns Removes the listener.
+   */
+  subscribe(listener: () => void): () => void;
+  /**
    * Decode a `Response`, a thrown fetch error, a `ProblemError` or a parsed body.
    *
    * @param input - Anything a request can fail with.

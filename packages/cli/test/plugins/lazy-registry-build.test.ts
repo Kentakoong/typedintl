@@ -1,12 +1,15 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { generateErrors } from "../../src/codegen/generate.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
 import {
   buildApp,
   coreDist,
+  closeServers,
   fixtureCopy,
+  serveApp,
   runBuilt,
   staticImportsOf,
   type AppBuild,
@@ -60,18 +63,71 @@ function staticClosure(run: AppBuild, entry: string): string[] {
 const holding = (run: AppBuild, entry: string): string[] =>
   staticClosure(run, entry).filter((file) => run.files.get(file)?.includes(MARKER) === true);
 
+afterEach(closeServers, TIMEOUT);
+
+/** The fixture app with the registry module `typedintl gen errors --lang ts` writes. */
+async function appWithRegistry(): Promise<string> {
+  const root = fixtureCopy("lazy-registry-app");
+  const { content } = await generateErrors(
+    createMemorySourceProvider({ "registry.json": JSON.stringify(REGISTRY) }),
+    { lang: "ts", registry: "registry.json" },
+  );
+  mkdirSync(path.join(root, "src"), { recursive: true });
+  writeFileSync(path.join(root, "src/api-errors.ts"), content);
+  return root;
+}
+
+const SHOWN = { message: "Card Visa was declined.", surface: "toast" };
+
+describe.skipIf(!existsSync(coreDist))("the registry as a loader in every mode", () => {
+  it(
+    "under the Vite dev server (SSR transforms): loads on demand, then renders",
+    async () => {
+      const root = await appWithRegistry();
+      const server = await serveApp("vite", root);
+      const loaded: Record<string, unknown> = await server.ssrLoadModule("/src/main.js");
+      expect(loaded).toBeDefined();
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The fixture's own object.
+      const app = Reflect.get(globalThis, "lazyApp") as {
+        ready(): boolean;
+        show(): Promise<unknown>;
+      };
+      expect(app.ready()).toBe(false);
+      expect(await app.show()).toMatchObject(SHOWN);
+      expect(app.ready()).toBe(true);
+      Reflect.deleteProperty(globalThis, "lazyApp");
+    },
+    TIMEOUT,
+  );
+
+  it(
+    "in plain Node.js (type stripping, no bundler): loads on demand, then renders",
+    async () => {
+      const root = await appWithRegistry();
+      const script = path.join(root, "run.mjs");
+      writeFileSync(
+        script,
+        [
+          'await import("./src/main.js");',
+          "const app = globalThis.lazyApp;",
+          "const before = app.ready();",
+          "const shown = await app.show();",
+          "console.log(JSON.stringify({ before, shown, after: app.ready() }));",
+        ].join("\n"),
+      );
+      const run = spawnSync(process.execPath, [script], { cwd: root, encoding: "utf8" });
+      expect(run.stderr).not.toContain("Error");
+      expect(JSON.parse(run.stdout)).toMatchObject({ before: false, shown: SHOWN, after: true });
+    },
+    TIMEOUT,
+  );
+});
+
 describe.skipIf(!existsSync(coreDist))("the registry as a loader, built with Vite", () => {
   it(
     "is not in the entry's static imports, and renders once loaded",
     async () => {
-      const root = fixtureCopy("lazy-registry-app");
-      const { content } = await generateErrors(
-        createMemorySourceProvider({ "registry.json": JSON.stringify(REGISTRY) }),
-        { lang: "ts", registry: "registry.json" },
-      );
-      mkdirSync(path.join(root, "src"), { recursive: true });
-      writeFileSync(path.join(root, "src/api-errors.ts"), content);
-
+      const root = await appWithRegistry();
       const lazy = await buildApp(root, { name: "lazy", entry: "src/main.js" });
       const eager = await buildApp(root, { name: "eager", entry: "src/eager.js" });
 

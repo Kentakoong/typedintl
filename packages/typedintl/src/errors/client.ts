@@ -650,10 +650,16 @@ function namespaceNames(
 interface RegistrySource {
   /** The registry; an empty one until a loader's registry arrives (reading starts the load). */
   readonly get: () => ErrorRegistry;
+  /** The registry as it is now, without starting a load. */
+  readonly peek: () => ErrorRegistry;
   readonly ready: () => boolean;
   /** Loads the registry (once); never rejects. */
   readonly load: () => Promise<void>;
+  /** Calls `listener` once the registry is loaded. */
+  readonly subscribe: (listener: () => void) => () => void;
 }
+
+const NO_UNSUBSCRIBE = (): void => undefined;
 
 const LOADED = /* @__PURE__ */ Promise.resolve();
 
@@ -679,8 +685,10 @@ function registrySource(
       (value): value is ErrorRegistry => isRegistry(value),
     );
     if (loaded === undefined) throw new TypeError("The loaded module has no error registry.");
+    for (const listener of listeners) guarded(listener)();
   };
   let loaded = isLoader(registry) ? undefined : registry;
+  const listeners = new Set<() => void>();
   let pending: Promise<void> | undefined;
   let tried = false;
   const load = (): Promise<void> => {
@@ -700,8 +708,16 @@ function registrySource(
       if (!tried) void load();
       return loaded ?? EMPTY_REGISTRY;
     },
+    peek: () => loaded ?? EMPTY_REGISTRY,
     ready: () => loaded !== undefined,
     load,
+    subscribe: (listener) => {
+      if (loaded !== undefined) return NO_UNSUBSCRIBE;
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
   };
 }
 
@@ -746,6 +762,7 @@ function buildClient(
       return source.ready();
     },
     preload: source.load,
+    subscribe: source.subscribe,
     parse: (input: unknown): Promise<AnyProblem> =>
       source.ready() ? decode(input) : source.load().then(() => decode(input)),
     from: (input: unknown) => fromValue(env, input),
@@ -860,8 +877,9 @@ export function bindErrors(
 ): ErrorBinding<ErrorRegistry, ErrorNamespaces> {
   const source = registrySource(registry, options?.onIssue);
   return {
+    // Reading the binding (`defineI18n` and `createReactI18n` do) never starts the load.
     get registry() {
-      return source.get();
+      return source.peek();
     },
     namespace: options?.namespace,
     create: (intl) => buildClient(source, { ...options, intl }),

@@ -1,4 +1,4 @@
-/* oxlint-disable typescript/no-unsafe-type-assertion, typescript/consistent-type-assertions, typescript/no-unsafe-assignment, eslint/no-void, eslint/no-nested-ternary, unicorn/consistent-function-scoping -- Partial catalogs and failing loaders the typed API refuses. */
+/* oxlint-disable typescript/strict-void-return, typescript/no-unnecessary-type-assertion, typescript/no-unsafe-type-assertion, typescript/consistent-type-assertions, typescript/no-unsafe-assignment, eslint/no-void, eslint/no-nested-ternary, unicorn/consistent-function-scoping -- Partial catalogs and failing loaders the typed API refuses. */
 import { describe, expect, it } from "vitest";
 import { defineI18n } from "../../src/core/index.js";
 import {
@@ -161,6 +161,41 @@ describe("a registry given as a loader", () => {
     await expect(errors.throwIfProblem(response)).rejects.toMatchObject({
       problem: { kind: "known", code: "room.full" },
     });
+  });
+});
+
+describe("subscribing to readiness", () => {
+  it("calls listeners once when the registry loads, and not after unsubscribing", async () => {
+    const loader = gate(apiErrors);
+    const errors = createErrorClient(loader.load, { intl });
+    const seen: boolean[] = [];
+    const kept = errors.subscribe(() => seen.push(errors.ready));
+    errors.subscribe(() => seen.push(false))();
+    expect(loader.state.calls).toBe(0);
+    const loading = errors.preload();
+    loader.release();
+    await loading;
+    expect(seen).toEqual([true]);
+    kept();
+  });
+
+  it("an eager client never calls a listener", () => {
+    const errors = createErrorClient(apiErrors, { intl });
+    const seen: number[] = [];
+    errors.subscribe(() => seen.push(1))();
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("a registry loader under Vitest", () => {
+  it("takes a real dynamic import of a module with other exports", async () => {
+    const errors = createErrorClient(() => import("../fixtures/error-contract.js"), {
+      intl,
+    } as never) as unknown as ErrorClient<typeof apiErrors>;
+    expect(errors.ready).toBe(false);
+    await errors.preload();
+    expect(errors.ready).toBe(true);
+    expect(errors.registry.name).toBe("example-api");
   });
 });
 

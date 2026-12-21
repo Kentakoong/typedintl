@@ -317,7 +317,7 @@ Options:
                             a local checkout, <repo path>#[ref:]path
       --out <file>          Vendored registry (default: errors.registry.json)
       --lock <file>         Lock file (default: errors.registry.lock.json)
-      --gen <lang>:<file>   Generate from the vendored registry (repeatable): ts:<file>, json:<file>,
+      --gen <lang>:<file>   Generate from the vendored registry (repeatable): ts:<file>[,titles], json:<file>,
                             go:<file>[,package=<name>] (default package apierrors) or py:<file>
       --against <src>       Compare the vendored registry with this source (check; default: the
                             lock's source when it is a local path)

@@ -81,6 +81,8 @@ export interface LockTarget {
   readonly out: string;
   /** Go package name (`go` only). */
   readonly package?: string | undefined;
+  /** Keep each code's `title` in the generated module (`ts` only). */
+  readonly titles?: true | undefined;
 }
 
 /** Default vendored registry path. */
@@ -130,17 +132,33 @@ function parseLock(text: string, file: string): ContractLock {
   };
 }
 
+/** Whether a lock target's `package` and `titles` fit its language. */
+function validOptions(lang: unknown, packageName: unknown, titles: unknown): boolean {
+  const validPackage =
+    packageName === undefined ||
+    (lang === "go" && typeof packageName === "string" && isGoPackageName(packageName));
+  return validPackage && (titles === undefined || (lang === "ts" && titles === true));
+}
+
 function parseLockTarget(raw: unknown, file: string): LockTarget {
   const lang = isObj(raw) ? raw["lang"] : undefined;
   const out = isObj(raw) ? raw["out"] : undefined;
   const packageName = isObj(raw) ? raw["package"] : undefined;
-  const validPackage =
-    packageName === undefined ||
-    (lang === "go" && typeof packageName === "string" && isGoPackageName(packageName));
-  if (typeof lang !== "string" || !isGenLang(lang) || typeof out !== "string" || !validPackage) {
+  const titles = isObj(raw) ? raw["titles"] : undefined;
+  if (
+    typeof lang !== "string" ||
+    !isGenLang(lang) ||
+    typeof out !== "string" ||
+    !validOptions(lang, packageName, titles)
+  ) {
     throw new Error(`Invalid lock ${file}: bad targets entry ${JSON.stringify(raw)}.`);
   }
-  return typeof packageName === "string" ? { lang, out, package: packageName } : { lang, out };
+  return {
+    lang,
+    out,
+    ...(typeof packageName === "string" ? { package: packageName } : {}),
+    ...(titles === true ? { titles } : {}),
+  };
 }
 
 async function readOptional(
@@ -164,10 +182,13 @@ export interface GenTarget {
   readonly file: string;
   /** Go package name (`go:` only). @default "apierrors" */
   readonly package?: string | undefined;
+  /** Keep each code's `title` in the generated module (`ts:` only). */
+  readonly titles?: true | undefined;
 }
 
 const GEN_LANGS: ReadonlySet<string> = new Set<GenErrorsLang>(["ts", "json", "go", "py"]);
-const GEN_USAGE = "Expected ts:<file>, json:<file>, go:<file>[,package=<name>] or py:<file>.";
+const GEN_USAGE =
+  "Expected ts:<file>[,titles], json:<file>, go:<file>[,package=<name>] or py:<file>.";
 
 function isGenLang(lang: string): lang is GenErrorsLang {
   return GEN_LANGS.has(lang);
@@ -175,7 +196,7 @@ function isGenLang(lang: string): lang is GenErrorsLang {
 
 /**
  * Parse `--gen ts:src/errors.registry.ts` (or `json:<file>`, `go:<file>[,package=<name>]`,
- * `py:<file>`).
+ * `py:<file>`; `ts:<file>,titles` keeps the code titles).
  *
  * @param spec - The flag value.
  * @returns The target.
@@ -189,14 +210,20 @@ export function parseGenTarget(spec: string): GenTarget {
     throw new Error(`Invalid --gen "${spec}". ${GEN_USAGE}`);
   }
   let packageName: string | undefined;
+  let titles = false;
   for (const option of options) {
     const name = option.startsWith("package=") ? option.slice("package=".length) : undefined;
-    if (lang !== "go" || name === undefined || !isGoPackageName(name)) {
+    if (lang === "ts" && option === "titles") titles = true;
+    else if (lang !== "go" || name === undefined || !isGoPackageName(name)) {
       throw new Error(`Invalid --gen "${spec}": unsupported option "${option}". ${GEN_USAGE}`);
-    }
-    packageName = name;
+    } else packageName = name;
   }
-  return packageName === undefined ? { lang, file } : { lang, file, package: packageName };
+  return {
+    lang,
+    file,
+    ...(packageName === undefined ? {} : { package: packageName }),
+    ...(titles ? { titles: true as const } : {}),
+  };
 }
 
 /**
@@ -222,6 +249,7 @@ async function generate(
     registry: registry.file,
     out: target.out,
     package: target.package,
+    titles: target.titles,
   });
   if (result.issues.length > 0)
     throw new Error(`Cannot generate ${target.out}: the registry is invalid.`);
@@ -526,12 +554,16 @@ function lockTargets(
       lang: target.lang,
       file: target.out,
       package: target.package,
+      titles: target.titles,
     }));
-  return targets.map((target): LockTarget =>
-    target.lang === "go"
-      ? { lang: target.lang, out: target.file, package: target.package ?? "apierrors" }
-      : { lang: target.lang, out: target.file },
-  );
+  return targets.map((target): LockTarget => {
+    if (target.lang === "go") {
+      return { lang: target.lang, out: target.file, package: target.package ?? "apierrors" };
+    }
+    return target.titles === true
+      ? { lang: target.lang, out: target.file, titles: true }
+      : { lang: target.lang, out: target.file };
+  });
 }
 
 /** Every file the targets generate from the vendored registry, in memory. */

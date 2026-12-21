@@ -380,7 +380,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // and records every namespace of the list. Measured 8475 B + 1%.
     // +~35 B: a language the user picks while `ready()` loads the first locale is stored, the locale active before it too, through the instance's switch hook. Measured 8349 B + ~0.5%.
     // 0.6.0, +~590 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 8952 B + 1%.
-    maxGzipBytes: 9050,
+    // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 9124 B.
+    maxGzipBytes: 9215,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -425,7 +426,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // 0.6.0, +~220 B: the `createIntl` additions (~145 B) and one React context per realm (~80 B). Measured 10682 B + 1%.
     // +107 B: the route helpers' `withoutLocale` (an absolute URL keeps its origin; an empty or query-only href stays) and collapsed repeated slashes. Measured 10879 B + 1%.
     // 0.6.0, +~570 B: `t()` keeps the locale and template it found per key, so a repeated call is one check (for the last two locales, so switching back and forth finds nothing again; shared by the views of a locale), and a message with nothing to format skips the syntax (5-7x faster `t()` on plain, nested and fallback keys); `createIntl` reads `NODE_ENV` once and defines its hooks one at a time (~30% faster cold start); the simple syntax finds each template's placeholders once (~2.5x faster `{name}` interpolation). Measured 11557 B + 1%.
-    maxGzipBytes: 11680,
+    // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 11761 B.
+    maxGzipBytes: 11880,
   },
   {
     name: "@typedintl/core/providers/next/server",
@@ -551,7 +553,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~35 B: probe renders report nothing, and params named like `Object.prototype` members count as missing. Measured 19217 B.
     // +~295 B: a registry given as a loader (`() => import("./api-errors")`): the load, its shared
     // result, `preload()` and `ready`, and the empty registry before it arrives. Measured 19547 B.
-    maxGzipBytes: 19745,
+    // +~70 B: `subscribe` on the client (readiness listeners). Measured 19617 B.
+    maxGzipBytes: 19815,
   },
   {
     name: "typedintl/errors (code-list extensions)",
@@ -587,7 +590,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~45 B: a degraded problem's own message, and a render without the probed params (measured 7849 B).
     // +~10 B: same (see core/errors). Measured 7890 B.
     // +~305 B: a registry given as a loader, `preload()` and `ready` (see core/errors). Measured 8211 B.
-    maxGzipBytes: 8295,
+    // +~60 B: `subscribe` on the client (readiness listeners). Measured 8273 B.
+    maxGzipBytes: 8355,
   },
   {
     name: "typedintl/errors (contract)",
@@ -723,7 +727,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~247 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 11099 B + 1%.
     // 0.6.0, +~600 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 11538 B + 1%.
-    maxGzipBytes: 11660,
+    // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 11708 B.
+    maxGzipBytes: 11825,
     forbidInputs: ["dist/testing/"],
   },
   {
@@ -753,7 +758,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~236 B: error namespace lists in `defineI18n` and `useErrorClient`, which waits for, keeps
     // and records every namespace of the list. Measured 11718 B + 1%.
     // 0.6.0, +~740 B: the faster `t()` and ICU formatting (see `typedintl (createIntl)` and `@typedintl/core/syntax/icu/precompiled`). Measured 12311 B + 1%.
-    maxGzipBytes: 12440,
+    // +~75 B: `useErrorClient` waits for a registry given as a loader and renders again when it arrives. Measured 12479 B.
+    maxGzipBytes: 12605,
   },
   {
     name: "app: errors client + bindErrors",
@@ -768,7 +774,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~15 B: same. Measured 7934 B.
     // +~320 B: a registry given as a loader, in both `createErrorClient` and `bindErrors` (shared
     // by every client of a binding). Measured 8253 B.
-    maxGzipBytes: 8340,
+    // +~60 B: `subscribe` on the client (readiness listeners). Measured 8323 B.
+    maxGzipBytes: 8410,
   },
 ];
 

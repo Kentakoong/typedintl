@@ -722,13 +722,66 @@ export type ReactI18n<
   ReactIntl<TCatalog, TLocale, TSyntaxId> &
   ReactErrorsPart<TRegistry>;
 
+/** The part of an error client the hook reads. */
+interface ReadyClient {
+  readonly ready: boolean;
+  preload(): Promise<void>;
+  subscribe(this: void, listener: () => void): () => void;
+}
+
+const isReadyClient = (client: unknown): client is ReadyClient =>
+  typeof client === "object" &&
+  client !== null &&
+  isFn(Reflect.get(client, "preload")) &&
+  isFn(Reflect.get(client, "subscribe"));
+
+/**
+ * The load each binding started for a render: one promise (a suspended render loses its client,
+ * so the client cannot hold it), so a settled one never suspends again and a failed load is not
+ * tried again by every render.
+ */
+const attempts = new WeakMap<object, Promise<void>>();
+
+/**
+ * Makes a component render with the client's registry: it waits (suspends) for a registry given as
+ * a loader, and renders again when it arrives. A load that failed is not waited for again: the
+ * component renders the generic copy until a later `preload()` succeeds.
+ *
+ * @param binding - The binding the client came from.
+ * @param client - The error client of a binding.
+ * @returns `client`.
+ */
+/** @internal */
+export function useReadyErrorClient(binding: object, client: unknown): unknown {
+  const ready = isReadyClient(client) ? client : undefined;
+  useSyncExternalStore(
+    ready?.subscribe ?? NEVER,
+    () => ready?.ready ?? true,
+    () => ready?.ready ?? true,
+  );
+  if (ready !== undefined && !ready.ready) {
+    let attempt = attempts.get(binding);
+    if (attempt === undefined) {
+      attempt = ready.preload();
+      attempts.set(binding, attempt);
+    }
+    use(attempt);
+  }
+  return client;
+}
+
+const NEVER = (): (() => void) => () => undefined;
+
 /** Error client of the context's instance, recreated when its locale changes. */
 function useBoundErrorClient(binding: ErrorBindingLike): unknown {
   const { intl } = useIntlContext();
   const locale = useSyncExternalStore(intl.subscribe, intl.getLocale, intl.getLocale);
   // `locale` is a deliberate dependency: a new client per locale makes memoized renders recompute.
-  // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
-  return useMemo(() => binding.create(intl), [binding, intl, locale]);
+  return useReadyErrorClient(
+    binding,
+    // oxlint-disable-next-line react-hooks/exhaustive-deps, react/memo-dependencies -- see above
+    useMemo(() => binding.create(intl), [binding, intl, locale]),
+  );
 }
 
 /**
