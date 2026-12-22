@@ -1,5 +1,19 @@
 # @typedintl/core
 
+## 0.11.0
+
+### Minor Changes
+
+- 5417191: `createContractCheck(errors, onIssue)` checks the value of a `Typedintl-Contract` header for an app that reads responses itself (axios, a generated API client) and has no `Response` for `errors.parse()`. It is the check `parse` runs: a contract that differs from the client's registry is reported as `contract-skew`, and a missing header reports nothing. An app that uses neither the check nor the error client bundles none of it.
+
+  Behaviour change: `errors.parse(response)` and `throwIfProblem(response)` now report each differing contract once per client (or per `bindErrors` binding), not for every response that carries it. An empty header counts as a missing one, and whitespace around the value is ignored. A client or check reports at most 16 contracts, so a server that sends a different value with every response cannot grow its memory.
+
+- 5417191: **Check any route that returns whole facts: `errorFacts(...)` now includes a code's `x-*` vendor fields, so such a route sends them to the browser.** Pick the fields to send, or generate the registry with `--public`, which leaves vendor fields out.
+
+  **Breaking for types: for a union of codes (after `isKnownCode`, for example), `extensions` is now one type with what any of those codes may hold, code-list fields included.** Checking `facts.code` no longer narrows it: `if (f?.code === "team.denied") { const effect: "refused" | undefined = f.extensions.sessionEffect; }` compiled on 0.10.0 and now fails with TS2322 when another code has a different `sessionEffect`. Passing the narrowed facts to a function typed for one code (`ErrorFacts<typeof apiErrors, "team.denied">`) fails the same way, with TS2345. Fix: read it from the narrowed code, `errorFacts(apiErrors, f.code)?.extensions.sessionEffect`, which is exact, or pass `errorFacts(apiErrors, f.code)` itself. One type per code failed with TS2590 on a registry of 1,000 codes. Nothing changes at run time.
+
+  `errorFacts(registry, code).extensions` now holds the code's own `x-*` vendor fields under their names (`extensions["x-acme"]`), as Go's and Python's `Meta` do. Before, it read only the code-list fields, so it was `{}` for a registry with other vendor fields. The values are typed from the registry: exact for one code, and one type with what any of them may hold for a `string` or a union of codes. The code-list fields are still given by their own names, and a code with an `x-code-list` field now has it under that name too. A legacy number kept in a vendor field is found in one line, `Object.keys(apiErrors.codes).find((code) => errorFacts(apiErrors, code)?.extensions["x-acme"]?.legacyCode === legacy)`.
+
 ## 0.10.0
 
 ### Minor Changes
