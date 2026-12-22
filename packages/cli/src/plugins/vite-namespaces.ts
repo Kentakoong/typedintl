@@ -65,10 +65,15 @@ const WATCH_QUERY = "?typedintl-watch";
  * its loaders changed.
  */
 async function relist(index: NamespaceIndex, server: ViteDevServer, file: string): Promise<void> {
-  const before = await index.moduleAt(file);
+  // The listing before may be one that failed: this change may be what mends it.
+  let failed = false;
+  const before = await index.moduleAt(file).catch(() => {
+    failed = true;
+    return undefined;
+  });
   index.reset();
   const after = await index.moduleAt(file);
-  if (before === undefined && after === undefined) return;
+  if (!failed && before === undefined && after === undefined) return;
   for (const module of server.moduleGraph.idToModuleMap.values()) {
     if (module.id?.startsWith(DEFINE_PREFIX) === true) server.moduleGraph.invalidateModule(module);
   }
@@ -120,15 +125,25 @@ function removedFiles(index: Pick<NamespaceIndex, "listedAt">): {
   };
 }
 
-/** A dev server lists the catalogs again when a file comes or goes, and reloads an edited one. */
+/**
+ * A dev server lists the catalogs again when a file comes or goes, and reloads an edited one. A
+ * listing that fails is logged: nothing awaits a watcher's callback, and Node ends a process on a
+ * rejection nothing handles.
+ */
 function watchLanguageFiles(index: NamespaceIndex, server: ViteDevServer): void {
+  const logged = (error: unknown): void => {
+    const message = error instanceof Error ? error.message : String(error);
+    server.config.logger.error(
+      escapeControls(message.startsWith("[typedintl]") ? message : `[typedintl] ${message}`),
+    );
+  };
   const listed = (file: string): void => {
-    void relist(index, server, path.resolve(file));
+    relist(index, server, path.resolve(file)).catch(logged);
   };
   server.watcher.on("add", listed);
   server.watcher.on("unlink", listed);
   server.watcher.on("change", (file) => {
-    void edited(index, server, path.resolve(file));
+    edited(index, server, path.resolve(file)).catch(logged);
   });
 }
 

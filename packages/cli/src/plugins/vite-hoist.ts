@@ -610,6 +610,9 @@ export function hoistPlugin(
         const { reached, importsOf, exportReads } = walkers.of(this.environment.name);
         const walkIn = walkInOf(reached, index, testing);
         const own = staticImportsOf(this, id, parse().module);
+        // Only a walk that meets this module awaits it. Otherwise nothing would handle a rejection
+        // (a dev server that closes meanwhile rejects each `resolve`), and Node ends a process on one.
+        own.catch(() => {});
         busy.set(id, own);
         try {
           const edits = createEdits(code, prologueEnd(parse().program));
