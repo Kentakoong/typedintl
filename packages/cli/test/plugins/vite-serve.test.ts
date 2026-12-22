@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { Plugin } from "vite";
@@ -232,6 +232,55 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
     );
   },
 );
+
+describe("the catalog watch", () => {
+  it(
+    "says why a file added while serving cannot be listed, and lists again once it is removed",
+    async () => {
+      const root = fixtureCopy("vite-ns-app");
+      const errors: string[] = [];
+      const server = await serveApp("vite", root, {
+        onError: (message) => {
+          errors.push(message);
+        },
+      });
+      expect((await server.transformRequest("/src/main.ts"))?.code).toContain(
+        "__typedintl_preload",
+      );
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        // An import cannot name this file: the whole listing fails while it is there.
+        const file = path.join(root, "src/locales/en/faq#1.ts");
+        writeFileSync(file, "export default {};\n");
+        server.watcher.emit("add", file);
+        await vi.waitFor(() => {
+          expect(errors.join("\n")).toContain("faq#1.ts");
+        });
+        rmSync(file);
+        const reload = vi.spyOn(server.ws, "send");
+        server.watcher.emit("unlink", file);
+        await vi.waitFor(() => {
+          expect(reload).toHaveBeenCalledWith({ type: "full-reload" });
+        });
+        server.moduleGraph.invalidateAll();
+        expect((await server.transformRequest("/src/main.ts"))?.code).toContain(
+          "__typedintl_preload",
+        );
+        // Vite may log the same failure for a module it was warming up meanwhile.
+        expect(errors.filter((message) => !message.includes("faq#1.ts"))).toEqual([]);
+        await setImmediate();
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
+    },
+    TIMEOUT,
+  );
+});
 
 describe("the config watch", () => {
   it(
