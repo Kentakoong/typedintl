@@ -882,7 +882,8 @@ function holdSource(source: RegistrySource): {
   return {
     release,
     held: {
-      fixed: undefined,
+      // The rest is the real source's: `subscribe`, the contract check, and no `fixed` registry.
+      ...source,
       // Reading still starts the load, as the real client's does.
       get: () => {
         const registry = source.get();
@@ -890,13 +891,7 @@ function holdSource(source: RegistrySource): {
       },
       peek: () => (released ? source.peek() : EMPTY_REGISTRY),
       ready: () => released && source.ready(),
-      load: () =>
-        source.load().then(() => {
-          release();
-          return undefined;
-        }),
-      subscribe: source.subscribe,
-      checkContract: source.checkContract,
+      load: () => source.load().then(release),
     },
   };
 }

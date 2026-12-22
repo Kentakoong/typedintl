@@ -48,6 +48,38 @@ describe("createContractCheck", () => {
     expect(issues).toEqual([]);
   });
 
+  it("ignores whitespace around the value", () => {
+    const { issues, onIssue } = issueList();
+    const check = createContractCheck({ registry: apiErrors }, onIssue);
+    for (const header of ["acme-api@1.2.0 ", " ", "acme-api@2.0.0\t", "acme-api@2.0.0"])
+      check(header);
+    expect(issues).toEqual([SKEW]);
+  });
+
+  it("reports at most 16 contracts, however many a server sends", () => {
+    const { issues, onIssue } = issueList();
+    const check = createContractCheck({ registry: apiErrors }, onIssue);
+    for (let patch = 0; patch < 2000; patch += 1) check(`acme-api@9.0.${patch}`);
+    expect(issues).toHaveLength(16);
+    // Those reported stay reported, and nothing new is.
+    check("acme-api@9.0.0");
+    check("acme-api@2.0.0");
+    expect(issues).toHaveLength(16);
+  });
+
+  it("keeps no long value: all of them count as one contract", () => {
+    const { issues, onIssue } = issueList();
+    const added = vi.spyOn(Set.prototype, "add");
+    const check = createContractCheck({ registry: apiErrors }, onIssue);
+    for (let index = 0; index < 2000; index += 1) check(`${index}`.padEnd(8192, "x"));
+    const kept = added.mock.calls.map(([value]) => String(value).length);
+    added.mockRestore();
+    expect(issues).toHaveLength(1);
+    expect(Math.max(...kept)).toBeLessThanOrEqual(256);
+    check("acme-api@2.0.0");
+    expect(issues.at(-1)).toEqual(SKEW);
+  });
+
   it("never throws: a throwing onIssue is ignored and not called again, none is fine", () => {
     const onIssue = vi.fn<(issue: ContractSkewIssue) => void>(() => {
       throw new Error("logger down");
@@ -107,6 +139,15 @@ describe("parse(response) runs the same check", () => {
     await binding.create(intl).parse(response("acme-api@2.0.0"));
     await binding.create(intl).parse(response("acme-api@2.0.0"));
     expect(issues).toEqual([SKEW]);
+  });
+
+  it("reports at most 16 contracts", async () => {
+    const { issues, onIssue } = issueList();
+    const errors = createErrorClient(apiErrors, { intl, onIssue });
+    await Promise.all(
+      Array.from({ length: 100 }, (_, patch) => errors.parse(response(`acme-api@9.0.${patch}`))),
+    );
+    expect(issues).toHaveLength(16);
   });
 
   it("separate clients report to their own onIssue", async () => {

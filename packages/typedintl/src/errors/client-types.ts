@@ -142,7 +142,7 @@ export type ErrorClientIssue =
     }
   /**
    * The server's `Typedintl-Contract` header differs from the client registry. Reported once for
-   * each contract a server names, not for every response.
+   * each contract a server names (at most 16), not for every response.
    */
   | { readonly kind: "contract-skew"; readonly server: string; readonly client: string }
   /** The catalog has no message for a code. */

@@ -37,64 +37,101 @@ type DefOf<TRegistry, TCode> = TCode extends keyof CodesOf<TRegistry>
   ? CodesOf<TRegistry>[TCode]
   : object;
 
-/** The vendor field names (`x-*`) the codes of a registry have, as a union. */
-type VendorFieldOf<TRegistry> = {
-  [TCode in keyof CodesOf<TRegistry>]: keyof CodesOf<TRegistry>[TCode] & VendorKey;
-}[keyof CodesOf<TRegistry>];
+/** The vendor field names (`x-*`) the codes `TCode` have, as a union. */
+type VendorFieldOf<TRegistry, TCode extends string> = {
+  [TName in TCode]: keyof DefOf<TRegistry, TName> & VendorKey;
+}[TCode];
 
-/** The values codes give vendor field `TField`, as a union. */
-type VendorValueOf<TRegistry, TField> = {
-  [TCode in keyof CodesOf<TRegistry>]: TField extends keyof CodesOf<TRegistry>[TCode]
-    ? CodesOf<TRegistry>[TCode][TField]
+/** The values the codes `TCode` give vendor field `TField`, as a union. */
+type VendorValueOf<TRegistry, TCode extends string, TField> = {
+  [TName in TCode]: TField extends keyof DefOf<TRegistry, TName>
+    ? DefOf<TRegistry, TName>[TField]
     : never;
-}[keyof CodesOf<TRegistry>];
+}[TCode];
 
-/** The keys of the plain objects in a union. */
-type ObjectKeyOf<TValue> = TValue extends readonly unknown[]
-  ? never
-  : TValue extends object
-    ? keyof TValue
-    : never;
+type ObjectOf<TValue> = Exclude<Extract<TValue, object>, readonly unknown[]>;
+type KeyOfAny<TValue> = TValue extends unknown ? keyof TValue : never;
+type ValueOfAny<TValue, TKey> = TValue extends unknown
+  ? TKey extends keyof TValue
+    ? TValue[TKey]
+    : undefined
+  : never;
 /**
- * Each plain object of a union, with the keys only others have as `undefined`: codes that fill in
- * a vendor field differently can be read without telling them apart first.
+ * What a value of the union `TValue` may hold: its objects as one object, its lists as one list, so
+ * the codes of a large registry never make a union of a thousand object types (TypeScript gives up
+ * on those, TS2590). A key some objects lack may be `undefined`.
  */
-type Readable<
-  TValue,
-  TKey extends PropertyKey = ObjectKeyOf<TValue>,
-> = TValue extends readonly unknown[]
-  ? TValue
-  : TValue extends object
-    ? TValue & { readonly [TName in Exclude<TKey, keyof TValue>]?: undefined }
-    : TValue;
+type AnyOf<TValue> = unknown extends TValue
+  ? unknown
+  : | Exclude<TValue, object>
+    | ([ObjectOf<TValue>] extends [never]
+        ? never
+        : {
+            readonly [TKey in KeyOfAny<ObjectOf<TValue>>]: AnyOf<
+              ValueOfAny<ObjectOf<TValue>, TKey>
+            >;
+          })
+    | ([Extract<TValue, readonly unknown[]>] extends [never]
+        ? never
+        : readonly AnyOf<Extract<TValue, readonly unknown[]>[number]>[]);
 
-/**
- * The vendor data of `TCode`, typed from the registry: its own `x-*` fields under their names
- * (`undefined` for one only other codes have), and the code-list fields kept for it.
- */
-export type ErrorCodeExtensions<TRegistry extends RegistryWithExtensions, TCode extends string> = {
+/** `true` when `TCode` is one code, `false` for a union of codes. */
+type IsOneCode<TCode, TEach = TCode> = [
+  TEach extends unknown ? ([TCode] extends [TEach] ? never : false) : never,
+] extends [never]
+  ? true
+  : false;
+
+/** The code-list fields kept for `TCode`. */
+type CodeListFieldsOf<TRegistry, TCode extends string> = {
   readonly [TField in CodeListFieldName<TRegistry, TCode>]?: CodeListFieldValue<
     TRegistry,
     TCode,
     TField
   >;
-} & {
+};
+
+/** The vendor data of one code: exact, with the vendor fields only other codes have `undefined`. */
+type OneCodeExtensions<TRegistry, TCode extends string> = CodeListFieldsOf<TRegistry, TCode> & {
   readonly [TField in keyof DefOf<TRegistry, TCode> & VendorKey]: DefOf<TRegistry, TCode>[TField];
 } & {
-  readonly [TField in Exclude<VendorFieldOf<TRegistry>, keyof DefOf<TRegistry, TCode>>]?: undefined;
+  readonly [
+    TField in Exclude<
+      VendorFieldOf<TRegistry, keyof CodesOf<TRegistry> & string>,
+      keyof DefOf<TRegistry, TCode>
+    >
+  ]?: undefined;
 };
+
+/** The vendor data any of the codes `TCode` may have, as one type. */
+type SomeCodeExtensions<TRegistry, TCode extends string> = CodeListFieldsOf<TRegistry, string> & {
+  readonly [TField in VendorFieldOf<TRegistry, TCode>]?: AnyOf<
+    VendorValueOf<TRegistry, TCode, TField>
+  >;
+};
+
+/**
+ * The vendor data of `TCode`, typed from the registry: its own `x-*` fields under their names, and
+ * the code-list fields kept for it. Exact for one code; for a union of codes, one type with what
+ * any of them may hold.
+ */
+export type ErrorCodeExtensions<TRegistry extends RegistryWithExtensions, TCode extends string> =
+  IsOneCode<TCode> extends true
+    ? OneCodeExtensions<TRegistry, TCode>
+    : SomeCodeExtensions<TRegistry, TCode>;
 
 /** The vendor data of a code only known as a `string`: what any code of the registry may hold. */
 export type AnyErrorCodeExtensions<TRegistry extends RegistryWithExtensions> = Readonly<
   Record<string, unknown>
-> & {
-  readonly [TField in VendorFieldOf<TRegistry>]?: Readable<VendorValueOf<TRegistry, TField>>;
-};
+> &
+  SomeCodeExtensions<TRegistry, keyof CodesOf<TRegistry> & string>;
 
 /** What a registry says about one code, read without an error client. */
 export interface ErrorFacts<
   TRegistry extends RegistryLike & RegistryWithExtensions,
   TCode extends CodeOf<TRegistry> = CodeOf<TRegistry>,
+  /** Every code the lookup may be for; `extensions` is exact when it is one. */
+  TAsked extends string = TCode,
 > {
   /** The code. */
   readonly code: TCode;
@@ -112,7 +149,7 @@ export interface ErrorFacts<
    * The code's own vendor fields (`extensions["x-acme"]`), and the code-list fields kept for it (its
    * own `"x-code-list"` fields and the per-code maps) by their own names.
    */
-  readonly extensions: ErrorCodeExtensions<TRegistry, TCode>;
+  readonly extensions: ErrorCodeExtensions<TRegistry, TAsked>;
 }
 
 /** Facts of a code only known as a `string`: the same fields, typed for any code. */
@@ -137,10 +174,11 @@ export interface AnyErrorFacts<TRegistry extends RegistryLike & RegistryWithExte
 export type ErrorFactsOf<
   TRegistry extends RegistryLike & RegistryWithExtensions,
   TCode extends string,
+  TAsked extends string = TCode,
 > = string extends TCode
   ? AnyErrorFacts<TRegistry>
   : TCode extends CodeOf<TRegistry>
-    ? ErrorFacts<TRegistry, TCode>
+    ? ErrorFacts<TRegistry, TCode, TAsked>
     : AnyErrorFacts<TRegistry>;
 
 /** The facts of each code, made on the first call for it and kept. */

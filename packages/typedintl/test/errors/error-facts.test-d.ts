@@ -4,6 +4,7 @@ import {
   errorFacts,
   isKnownCode,
   p,
+  type DefinedRegistry,
   type ErrorFacts,
   type RegistryLike,
 } from "../../src/errors/registry-entry.js";
@@ -105,7 +106,7 @@ describe("vendor fields", () => {
     const code: string = "cart.limit";
     const acme = errorFacts(vendored, code)?.extensions["x-acme"];
     expectTypeOf(acme?.legacyCode).toEqualTypeOf<3002 | undefined>();
-    expectTypeOf(acme?.legacyCodes).toEqualTypeOf<readonly [4020, 4021] | undefined>();
+    expectTypeOf(acme?.legacyCodes).toEqualTypeOf<readonly (4020 | 4021)[] | undefined>();
     expectTypeOf(errorFacts(vendored, code)?.extensions["other"]).toEqualTypeOf<unknown>();
   });
 
@@ -127,5 +128,51 @@ describe("vendor fields", () => {
   it("are unknown for a registry read from JSON", () => {
     const json: RegistryLike = vendored;
     expectTypeOf(errorFacts(json, "cart.limit")?.extensions["x-acme"]).toEqualTypeOf<unknown>();
+  });
+});
+
+type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+type Id = `${Digit}${Digit}${Digit}`;
+declare const large: DefinedRegistry<{
+  readonly name: "acme-api";
+  readonly version: "1.0.0";
+  readonly domains: readonly ["cart"];
+  readonly codes: {
+    readonly [TId in Id as `cart.c${TId}`]: {
+      readonly status: 409;
+      readonly "x-acme": { readonly legacyCode: TId; readonly aliases: readonly [TId] };
+    };
+  };
+}>;
+
+// Inferred return types on purpose: TypeScript reduces the returned union there, which fails with
+// TS2590 ("union type that is too complex") when each of the 1,000 codes has a type of its own.
+const known = (code: string) => {
+  if (!isKnownCode(large, code)) return undefined;
+  const facts = errorFacts(large, code);
+  return facts?.extensions;
+};
+const knownField = (code: string) => {
+  if (!isKnownCode(large, code)) return undefined;
+  const facts = errorFacts(large, code);
+  return facts?.extensions["x-acme"];
+};
+const anyField = (code: string) => {
+  const facts = errorFacts(large, code);
+  return facts?.extensions["x-acme"];
+};
+
+describe("vendor fields on each of 1,000 codes", () => {
+  it("make one type for a known code and for a string", () => {
+    type Field = { readonly legacyCode: Id; readonly aliases: readonly Id[] } | undefined;
+    expectTypeOf<NonNullable<ReturnType<typeof known>>["x-acme"]>().toEqualTypeOf<Field>();
+    expectTypeOf<ReturnType<typeof knownField>>().toEqualTypeOf<Field>();
+    expectTypeOf<ReturnType<typeof anyField>>().toEqualTypeOf<Field>();
+  });
+
+  it("stay exact for a literal code", () => {
+    expectTypeOf(errorFacts(large, "cart.c042")?.extensions["x-acme"]).toEqualTypeOf<
+      { readonly legacyCode: "042"; readonly aliases: readonly ["042"] } | undefined
+    >();
   });
 });

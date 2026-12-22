@@ -10,12 +10,18 @@ export interface ContractSource {
   readonly registry: { readonly name: string; readonly version: string };
 }
 
+/** Differing contracts a check remembers and reports; a server names one or two. */
+const MAX_REPORTED = 16;
+/** A header longer than this is not kept: all such values count as one contract. */
+const MAX_KEPT_LENGTH = 256;
+
 /**
  * The contract check `client.parse(response)` runs, for code that reads responses itself (axios, a
  * generated API client) and has only the value of the `Typedintl-Contract` header. The returned
  * function compares it with the registry's `name@version` and reports a differing one as
- * `contract-skew`: once for each contract a server names, however many responses carry it. A
- * missing or empty header reports nothing, and neither does a registry loader that has not loaded.
+ * `contract-skew`: once for each contract a server names, however many responses carry it, and at
+ * most 16 contracts (a header that differs on every response is not a contract). A missing or
+ * empty header reports nothing, and neither does a registry loader that has not loaded.
  *
  * Create it once, next to the client: it remembers what it reported.
  *
@@ -38,11 +44,12 @@ export function createContractCheck(
   const report = guarded(onIssue);
   const reported = new Set<string>();
   return (header) => {
-    const server = header ?? "";
+    const server = header?.trim() ?? "";
     const { name, version } = source.registry;
     const client = `${name}@${version}`;
-    if (server === "" || version === "" || server === client || reported.has(server)) return;
-    reported.add(server);
-    report({ kind: "contract-skew", server, client });
+    const key = server.length > MAX_KEPT_LENGTH ? "" : server;
+    const { size } = reported;
+    if (server === "" || version === "" || server === client || size >= MAX_REPORTED) return;
+    if (reported.add(key).size > size) report({ kind: "contract-skew", server, client });
   };
 }
