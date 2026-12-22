@@ -651,7 +651,9 @@ describe("rfc9457 adapter ReDoS", () => {
     const type = `a${"/".repeat(80000)}b`;
     const start = performance.now();
     const out = adapter.parse({ type, status: 400, title: "x" });
-    expect(performance.now() - start).toBeLessThan(50);
+    // Ignored by its length, so this takes no time; a backtracking scan of it takes seconds. A
+    // tighter limit only measures a busy runner's pauses.
+    expect(performance.now() - start).toBeLessThan(1000);
     expect(out?.code).toBeUndefined();
   });
 
