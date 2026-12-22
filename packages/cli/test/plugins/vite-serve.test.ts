@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import type { Plugin } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -186,6 +187,46 @@ describe.skipIf(!existsSync(coreDist)).each(["vite", "vite7", "vite6"] as const)
           'import("/sub/@id/virtual:fixture-lazy")',
         );
         expect(errors).toEqual([]);
+      },
+      TIMEOUT,
+    );
+
+    it(
+      "a static import that fails to resolve fails its request, and is never an unhandled rejection",
+      async () => {
+        // As when the server closes or restarts in the middle of a transform: Vite then rejects
+        // each `resolve`. Node ends a process on a rejection nothing handles.
+        const root = fixtureCopy("vite-ns-app");
+        writeFileSync(
+          path.join(root, "src/closing.ts"),
+          'import "virtual:closing";\nexport const lazy = () => import("./routes/checkout.js");\n',
+        );
+        const unhandled: unknown[] = [];
+        const onUnhandled = (reason: unknown): void => {
+          unhandled.push(reason);
+        };
+        process.on("unhandledRejection", onUnhandled);
+        try {
+          const server = await serveApp(name, root, {
+            onError: () => {},
+            plugins: [
+              {
+                name: "closing",
+                enforce: "pre",
+                resolveId(source) {
+                  if (source === "virtual:closing") throw new Error("the server is closed");
+                },
+              },
+            ],
+          });
+          await expect(server.transformRequest("/src/closing.ts")).rejects.toThrow(
+            "the server is closed",
+          );
+          await setImmediate();
+          expect(unhandled).toEqual([]);
+        } finally {
+          process.off("unhandledRejection", onUnhandled);
+        }
       },
       TIMEOUT,
     );
