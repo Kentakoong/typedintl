@@ -30,13 +30,65 @@ type RetryableOf<
   ? TValue
   : false;
 
-/** The code-list fields kept for `TCode`, each typed from the registry. */
+type VendorKey = `x-${string}`;
+type CodesOf<TRegistry> = TRegistry extends { readonly codes: infer TCodes } ? TCodes : never;
+/** `TCode`'s definition; an empty one for a code the registry lacks. */
+type DefOf<TRegistry, TCode> = TCode extends keyof CodesOf<TRegistry>
+  ? CodesOf<TRegistry>[TCode]
+  : object;
+
+/** The vendor field names (`x-*`) the codes of a registry have, as a union. */
+type VendorFieldOf<TRegistry> = {
+  [TCode in keyof CodesOf<TRegistry>]: keyof CodesOf<TRegistry>[TCode] & VendorKey;
+}[keyof CodesOf<TRegistry>];
+
+/** The values codes give vendor field `TField`, as a union. */
+type VendorValueOf<TRegistry, TField> = {
+  [TCode in keyof CodesOf<TRegistry>]: TField extends keyof CodesOf<TRegistry>[TCode]
+    ? CodesOf<TRegistry>[TCode][TField]
+    : never;
+}[keyof CodesOf<TRegistry>];
+
+/** The keys of the plain objects in a union. */
+type ObjectKeyOf<TValue> = TValue extends readonly unknown[]
+  ? never
+  : TValue extends object
+    ? keyof TValue
+    : never;
+/**
+ * Each plain object of a union, with the keys only others have as `undefined`: codes that fill in
+ * a vendor field differently can be read without telling them apart first.
+ */
+type Readable<
+  TValue,
+  TKey extends PropertyKey = ObjectKeyOf<TValue>,
+> = TValue extends readonly unknown[]
+  ? TValue
+  : TValue extends object
+    ? TValue & { readonly [TName in Exclude<TKey, keyof TValue>]?: undefined }
+    : TValue;
+
+/**
+ * The vendor data of `TCode`, typed from the registry: its own `x-*` fields under their names
+ * (`undefined` for one only other codes have), and the code-list fields kept for it.
+ */
 export type ErrorCodeExtensions<TRegistry extends RegistryWithExtensions, TCode extends string> = {
   readonly [TField in CodeListFieldName<TRegistry, TCode>]?: CodeListFieldValue<
     TRegistry,
     TCode,
     TField
   >;
+} & {
+  readonly [TField in keyof DefOf<TRegistry, TCode> & VendorKey]: DefOf<TRegistry, TCode>[TField];
+} & {
+  readonly [TField in Exclude<VendorFieldOf<TRegistry>, keyof DefOf<TRegistry, TCode>>]?: undefined;
+};
+
+/** The vendor data of a code only known as a `string`: what any code of the registry may hold. */
+export type AnyErrorCodeExtensions<TRegistry extends RegistryWithExtensions> = Readonly<
+  Record<string, unknown>
+> & {
+  readonly [TField in VendorFieldOf<TRegistry>]?: Readable<VendorValueOf<TRegistry, TField>>;
 };
 
 /** What a registry says about one code, read without an error client. */
@@ -56,7 +108,10 @@ export interface ErrorFacts<
   readonly origin: OriginOf<TRegistry, TCode>;
   /** Param definitions (`type`, `enum`, `of`, `fields`); empty for a code with none. */
   readonly params: ParamDefsOf<TRegistry, TCode>;
-  /** The code-list fields kept for the code: its own `"x-code-list"` fields and the per-code maps. */
+  /**
+   * The code's own vendor fields (`extensions["x-acme"]`), and the code-list fields kept for it (its
+   * own `"x-code-list"` fields and the per-code maps) by their own names.
+   */
   readonly extensions: ErrorCodeExtensions<TRegistry, TCode>;
 }
 
@@ -74,8 +129,8 @@ export interface AnyErrorFacts<TRegistry extends RegistryLike & RegistryWithExte
   readonly origin: ErrorOrigin;
   /** Param definitions. */
   readonly params: Readonly<Record<string, ParamDef>>;
-  /** The `extensions["x-code-list"]` fields kept for the code. */
-  readonly extensions: Readonly<Record<string, unknown>>;
+  /** The code's own `x-*` fields and the code-list fields kept for it. */
+  readonly extensions: AnyErrorCodeExtensions<TRegistry>;
 }
 
 /** Facts of `TCode`: exact for a code the registry lists, general for any other string. */
@@ -112,8 +167,8 @@ export function isKnownCode<TRegistry extends RegistryLike>(
 
 /**
  * What the registry says about one code, synchronously and without an error client: `status`,
- * `retryable`, `surface`, `origin`, the `params` definitions and the code-list `extensions` kept
- * for it. Messages, titles and domains are not part of it (they live in the catalog and the
+ * `retryable`, `surface`, `origin`, the `params` definitions and its vendor data (`extensions`: its
+ * own `x-*` fields and the code-list fields kept for it). Messages, titles and domains are not part of it (they live in the catalog and the
  * client). The first call for a code reads its definition; later calls return the same object.
  * Typed per code from a registry defined `as const`.
  *

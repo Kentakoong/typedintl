@@ -10,7 +10,12 @@ export const apiErrors = defineErrors({
   version: "1.0.0",
   domains: ["cart"],
   codes: {
-    "cart.limit": { status: 409, surface: "field", params: { max: p.integer() } },
+    "cart.limit": {
+      status: 409,
+      surface: "field",
+      params: { max: p.integer() },
+      "x-acme": { legacyCode: 3002 },
+    },
     "cart.busy": { status: 503, retryable: true },
   },
   extensions: {

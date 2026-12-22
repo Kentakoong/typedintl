@@ -52,6 +52,8 @@ export interface DecodeEnv {
   readonly supportId: (problem: AnyProblem) => string | undefined;
   /** Never throws. */
   readonly report: (issue: ErrorClientIssue) => void;
+  /** Reports a differing `Typedintl-Contract` header value, once per contract. Never throws. */
+  readonly checkContract: (header: string | null) => void;
 }
 
 /** What the response around a body says: its status and `Retry-After` header. */
@@ -335,25 +337,19 @@ export function parseRetryAfter(
   return Number.isSafeInteger(seconds) ? Math.max(0, seconds) : undefined;
 }
 
-function checkContract(env: DecodeEnv, response: Response): void {
-  const server = response.headers.get(CONTRACT_HEADER);
-  const client = `${env.registry.name}@${env.registry.version}`;
-  if (server !== null && server !== client) env.report({ kind: "contract-skew", server, client });
-}
-
 /**
  * Decode a fetch `Response`. An empty or non-JSON error body (4xx/5xx) decodes like a body no
  * adapter reads: `unknown` with the status (`internal.unexpected` for 5xx), retryable by
  * {@link RETRYABLE_STATUSES}; a non-JSON body on another status is `response.invalid`. The
  * `Retry-After` header fills `retryAfterSeconds` when the body has none, and a differing
- * `Typedintl-Contract` header is reported.
+ * `Typedintl-Contract` header is reported, once per contract.
  *
  * @param env - Decode environment.
  * @param response - The response.
  * @returns The decoded problem.
  */
 export async function parseResponse(env: DecodeEnv, response: Response): Promise<AnyProblem> {
-  checkContract(env, response);
+  env.checkContract(response.headers.get(CONTRACT_HEADER));
   const { status } = response;
   const hint = { status, retryAfterSeconds: parseRetryAfter(response.headers.get("Retry-After")) };
   let text: string;

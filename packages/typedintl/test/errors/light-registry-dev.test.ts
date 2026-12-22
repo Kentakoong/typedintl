@@ -11,9 +11,12 @@ const SRC = resolve(import.meta.dirname, "../../src");
 
 /**
  * What a Vite dev server serves for a registry module and the code that reads facts: the module
- * graph it builds for the entry, as the browser would request it.
+ * graph it builds for the entry, as the browser would request it, and the module as it runs.
  */
-async function devGraph(entry: string, root: string): Promise<string[]> {
+async function devGraph(
+  entry: string,
+  root: string,
+): Promise<{ graph: string[]; module: Record<string, unknown> }> {
   const server = await createViteServer({
     root,
     configFile: false,
@@ -44,7 +47,7 @@ async function devGraph(entry: string, root: string): Promise<string[]> {
       await Promise.all([...node.importedModules].map((next) => walk(next)));
     };
     await walk(await server.moduleGraph.getModuleByUrl(entry));
-    return [...seen];
+    return { graph: [...seen], module: await server.ssrLoadModule(entry) };
   } finally {
     await server.close();
   }
@@ -58,11 +61,13 @@ describe("Vite dev server", () => {
         join(root, "api-errors.ts"),
         [
           `import { defineErrors, errorFacts } from "@typedintl/core/errors/registry";`,
-          `export const apiErrors = defineErrors({ name: "x", version: "1.0.0", domains: ["auth"], codes: { "auth.denied": { status: 403 } } } as const);`,
-          `export const status = errorFacts(apiErrors, "auth.denied")?.status;`,
+          `export const apiErrors = defineErrors({ name: "x", version: "1.0.0", domains: ["auth"], codes: { "auth.denied": { status: 403, "x-acme": { legacyCode: 3002 } } } } as const);`,
+          `const denied = errorFacts(apiErrors, "auth.denied");`,
+          `export const read = [denied?.status, denied?.extensions["x-acme"].legacyCode];`,
         ].join("\n"),
       );
-      const graph = await devGraph("/api-errors.ts", root);
+      const { graph, module } = await devGraph("/api-errors.ts", root);
+      expect(module["read"]).toEqual([403, 3002]);
       const errorsDir = join(SRC, "errors");
       const engine = [
         "client.ts",

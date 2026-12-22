@@ -5,6 +5,7 @@ import {
   isKnownCode,
   p,
   type ErrorFacts,
+  type RegistryLike,
 } from "../../src/errors/registry-entry.js";
 
 const apiErrors = defineErrors({
@@ -66,5 +67,65 @@ describe("errorFacts types", () => {
 
   it("registry.enums is typed from the literal", () => {
     expectTypeOf(apiErrors.enums.plan).toEqualTypeOf<readonly ["free", "pro"]>();
+  });
+});
+
+describe("vendor fields", () => {
+  const vendored = defineErrors({
+    name: "acme-api",
+    version: "1.0.0",
+    domains: ["cart"],
+    codes: {
+      "cart.limit": { status: 409, "x-acme": { legacyCode: 3002 } },
+      "cart.gone": { status: 410, "x-acme": { legacyCodes: [4020, 4021] }, "x-team": "cart" },
+      "cart.busy": { status: 503 },
+    },
+  } as const);
+
+  it("are exact for a code, and undefined for one only other codes have", () => {
+    const limit = errorFacts(vendored, "cart.limit");
+    expectTypeOf(limit?.extensions["x-acme"].legacyCode).toEqualTypeOf<3002 | undefined>();
+    expectTypeOf(limit?.extensions["x-team"]).toEqualTypeOf<undefined>();
+    // @ts-expect-error -- cart.limit has no legacyCodes
+    void limit?.extensions["x-acme"].legacyCodes;
+    expectTypeOf(
+      errorFacts(vendored, "cart.busy")?.extensions["x-acme"],
+    ).toEqualTypeOf<undefined>();
+  });
+
+  it("are readable for a known code of any value", () => {
+    const code: string = "cart.limit";
+    if (!isKnownCode(vendored, code)) return;
+    expectTypeOf(errorFacts(vendored, code)?.extensions["x-team"]).toEqualTypeOf<
+      "cart" | undefined
+    >();
+  });
+
+  it("are what any code may hold for a string", () => {
+    const code: string = "cart.limit";
+    const acme = errorFacts(vendored, code)?.extensions["x-acme"];
+    expectTypeOf(acme?.legacyCode).toEqualTypeOf<3002 | undefined>();
+    expectTypeOf(acme?.legacyCodes).toEqualTypeOf<readonly [4020, 4021] | undefined>();
+    expectTypeOf(errorFacts(vendored, code)?.extensions["other"]).toEqualTypeOf<unknown>();
+  });
+
+  it("find the code of a legacy number, one or a list, in one line", () => {
+    const legacy: number = 3002;
+    const one = Object.keys(vendored.codes).find(
+      (code) => errorFacts(vendored, code)?.extensions["x-acme"]?.legacyCode === legacy,
+    );
+    const listed = Object.keys(vendored.codes).find(
+      (code) =>
+        errorFacts(vendored, code)?.extensions["x-acme"]?.legacyCodes?.some(
+          (number) => number === legacy,
+        ) === true,
+    );
+    expectTypeOf(one).toEqualTypeOf<string | undefined>();
+    expectTypeOf(listed).toEqualTypeOf<string | undefined>();
+  });
+
+  it("are unknown for a registry read from JSON", () => {
+    const json: RegistryLike = vendored;
+    expectTypeOf(errorFacts(json, "cart.limit")?.extensions["x-acme"]).toEqualTypeOf<unknown>();
   });
 });

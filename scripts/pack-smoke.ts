@@ -136,6 +136,16 @@ function installFixture(appDir: string, tarballs: PackedTarballs): void {
   run(PNPM, ["install", "--no-lockfile"], appDir);
 }
 
+/** Problems, vendor fields and the header check, on the `lightReg` registry of {@link checkNodeImports}. */
+const CONTRACT_CHECKS = [
+  `if (createProblems(lightReg).toBody(createProblems(lightReg).problem("cart.limit")).status !== 409) throw new Error("light registry in problems failed");`,
+  `if (lightFacts.extensions["x-acme"]?.legacyCode !== 3002) throw new Error("vendor fields failed");`,
+  `const skews = [];`,
+  `const checkContract = createContractCheck({ registry: lightReg }, (issue) => skews.push(issue.server));`,
+  `for (const header of [null, "light@1.0.0", "light@2.0.0", "light@2.0.0"]) checkContract(header);`,
+  `if (skews.join() !== "light@2.0.0") throw new Error("contract check failed");`,
+];
+
 /** Check 1: every zero-peer-dep subpath import executes in plain Node (no React/Next/Zod installed). */
 function checkNodeImports(appDir: string, typedintlVersion: string): void {
   run(
@@ -163,7 +173,7 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `import { localeMiddleware } from "@typedintl/core/providers/tanstack-start";`,
         `import { createNamespaceSet, defineNamespace, hydrateNamespaces, namespacePreloadLinks, namespaces } from "@typedintl/core/namespace";`,
         `import { namespaceChunks, namespacePreloadLinks as stubLinks } from "@typedintl/core/namespace/chunks";`,
-        `import { bindErrors, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
+        `import { bindErrors, createContractCheck, createErrorClient, createProblems, defineErrors, p } from "@typedintl/core/errors";`,
         `import { codeFromLegacyNumber, defineErrors as lightDefineErrors, errorFacts, isKnownCode } from "@typedintl/core/errors/registry";`,
         `if (TYPEDINTL_VERSION !== ${JSON.stringify(typedintlVersion)}) throw new Error("version mismatch");`,
         `if (createTranslationMock({ namespace: "auth" })("title") !== "title" || createTranslationMock({ messages: { hi: "Hi { name }" } })("hi", { name: "Ada" }) !== "Hi Ada" || resolveTranslationMockPath("a.b", "a") !== "b") throw new Error("testing mock");`,
@@ -197,10 +207,10 @@ function checkNodeImports(appDir: string, typedintlVersion: string): void {
         `if (typeof glob !== "function" || typeof createErrorClient !== "function") throw new Error("exports missing");`,
         // The light subpath is the same `defineErrors`: a registry from it works in the client and the facts API.
         `if (lightDefineErrors !== defineErrors) throw new Error("light defineErrors differs");`,
-        `const lightReg = lightDefineErrors({ name: "light", version: "1.0.0", domains: ["cart"], codes: { "cart.limit": { status: 409, retryable: true } }, extensions: { "x-code-list": { legacyNumericCodes: { "cart.limit": [3000] } } } });`,
+        `const lightReg = lightDefineErrors({ name: "light", version: "1.0.0", domains: ["cart"], codes: { "cart.limit": { status: 409, retryable: true, "x-acme": { legacyCode: 3002 } } }, extensions: { "x-code-list": { legacyNumericCodes: { "cart.limit": [3000] } } } });`,
         `const lightFacts = errorFacts(lightReg, "cart.limit");`,
         `if (lightFacts?.status !== 409 || lightFacts.retryable !== true || errorFacts(lightReg, "cart.none") !== undefined || !isKnownCode(lightReg, "network.offline") || codeFromLegacyNumber(lightReg, 3000) !== "cart.limit") throw new Error("light errors failed");`,
-        `if (createProblems(lightReg).toBody(createProblems(lightReg).problem("cart.limit")).status !== 409) throw new Error("light registry in problems failed");`,
+        ...CONTRACT_CHECKS,
         // The subpath shares the barrel's registry: a catalog it marks is stored without a scan.
         `const marked = trustedCatalog({ hi: "Hallo" });`,
         `const trustIntl = createIntl({ defaultLocale: "en", locales: { en: {}, de: undefined }, load: () => marked });`,
@@ -597,6 +607,12 @@ function checkTypes(typesDir: string, specifiers: readonly string[]): string {
     [
       ...imports,
       `export const modules = [${specifiers.map((_id, idx) => `m${idx}`).join(", ")}];`,
+      `import { createContractCheck } from "@typedintl/core/errors";`,
+      `import { defineErrors, errorFacts } from "@typedintl/core/errors/registry";`,
+      `const vendored = defineErrors({ name: "acme-api", version: "1.0.0", domains: ["cart"], codes: { "cart.limit": { status: 409, "x-acme": { legacyCode: 3002 } }, "cart.busy": { status: 503 } } } as const);`,
+      `export const legacyCode: 3002 | undefined = errorFacts(vendored, "cart.limit")?.extensions["x-acme"].legacyCode;`,
+      `export const fromNumber = (legacy: number): string | undefined => Object.keys(vendored.codes).find((code) => errorFacts(vendored, code)?.extensions["x-acme"]?.legacyCode === legacy);`,
+      `export const checkContract: (header: string | null | undefined) => void = createContractCheck({ registry: vendored }, (issue) => issue.server);`,
       `const intl = m0.createIntl({ defaultLocale: "en", locales: { en: { hi: "Hi {name}" } } as const });`,
       `export const text: string = intl.t("hi", { name: "Smoke" });`,
       "// @ts-expect-error -- `name` is required",

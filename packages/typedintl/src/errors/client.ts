@@ -30,6 +30,7 @@ import type {
   ResponseLike,
   ToFormErrorsOptions,
 } from "./client-types.js";
+import { createContractCheck } from "./contract-check.js";
 import { invokeTranslate } from "./internal.js";
 import type { CatalogHasErrorMessages } from "./messages.js";
 import { ProblemError } from "./problem-error.js";
@@ -662,6 +663,8 @@ interface RegistrySource {
   readonly fixed: ErrorRegistry | undefined;
   /** Calls `listener` once the registry is loaded. */
   readonly subscribe: (listener: () => void) => () => void;
+  /** The contract check, shared by every client of the source: each contract is reported once. */
+  readonly checkContract: (header: string | null) => void;
 }
 
 const NO_UNSUBSCRIBE = (): void => undefined;
@@ -743,6 +746,14 @@ function registrySource(
         listeners.delete(listener);
       };
     },
+    checkContract: createContractCheck(
+      {
+        get registry() {
+          return loaded ?? EMPTY_REGISTRY;
+        },
+      },
+      onIssue,
+    ),
   };
 }
 
@@ -789,6 +800,7 @@ function buildClient(
     report: (issue) => {
       if (source.ready()) report(issue);
     },
+    checkContract: source.checkContract,
     readContext: guarded(() => {
       const context: unknown = options.context;
       return isFn(context) ? context() : context;
@@ -884,6 +896,7 @@ function holdSource(source: RegistrySource): {
           return undefined;
         }),
       subscribe: source.subscribe,
+      checkContract: source.checkContract,
     },
   };
 }
