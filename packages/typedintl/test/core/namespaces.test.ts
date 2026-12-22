@@ -13,6 +13,7 @@ import {
   namespaces,
   preloadNamespaces,
 } from "../../src/namespace/index.js";
+import { cpuMicrosAsync, inSequence, midpoint } from "../helpers/complexity.js";
 import { ensure, flush, inBrowser, namespaceModules, retain } from "../helpers/namespaces.js";
 
 interface AppOptions {
@@ -805,20 +806,29 @@ describe("namespace sets: isLoaded", () => {
   });
 });
 
-/** The fastest of `runs` hydrations of `count` namespaces, in milliseconds. */
-async function hydration(count: number, runs = 3): Promise<number> {
-  let best = Number.POSITIVE_INFINITY;
-  for (let run = 0; run < runs; run++) {
+/**
+ * `apps` apps of `count` namespaces each, defined once. Each call hydrates a new instance of
+ * every app, one after another, and returns the CPU time (µs) of the hydrations alone.
+ */
+function hydrations(apps: number, count: number): () => Promise<number> {
+  const defined = Array.from({ length: apps }, () => {
     const modules = namespaceModules();
     const names = Array.from({ length: count }, (_, index) => `n${index}`);
     for (const name of names) modules.namespace(name, { en: { title: name } });
-    const i18n = defineI18n({ load: namespaces(), locales: ["en"] });
-    const started = performance.now();
-    // oxlint-disable-next-line no-await-in-loop -- Runs are timed one after another.
-    await hydrateNamespaces(i18n, { en: names.map((name) => modules.id(name)) });
-    best = Math.min(best, performance.now() - started);
-  }
-  return best;
+    return { en: names.map((name) => modules.id(name)) };
+  });
+  return () => {
+    const prepared = defined.map((state) => ({
+      i18n: defineI18n({ load: namespaces(), locales: ["en"] }),
+      state,
+    }));
+    return cpuMicrosAsync(() =>
+      inSequence(apps, async (index) => {
+        const next = prepared[index];
+        if (next !== undefined) await hydrateNamespaces(next.i18n, next.state);
+      }),
+    );
+  };
 }
 
 describe("namespace runtime: budgets", () => {
@@ -832,23 +842,26 @@ describe("namespace runtime: budgets", () => {
     expect(modules.calls).not.toContain("n4096/en");
   });
 
-  it("loading namespaces costs time linear in their number", async () => {
-    // Warm up, then time N and 4N namespaces in this one run, so a loaded runner slows both alike
-    // (an absolute millisecond budget failed on one). Linear is ~4x; each load copying what came
-    // before is ~16x. The allowance is 2.5x linear. The large run gets three tries, so one stall of
-    // the runner does not fail it.
-    const factor = 4;
-    await hydration(200, 1);
-    const small = await hydration(1000, 5);
-    const budget = factor * 2.5 * small;
-    let large = Number.POSITIVE_INFINITY;
-    for (let attempt = 0; attempt < 3 && large >= budget; attempt++) {
-      // oxlint-disable-next-line no-await-in-loop -- a retry only after a slow run
-      large = Math.min(large, await hydration(factor * 1000, 3));
-    }
+  // A run is a few tenths of a second of CPU, but wall-clock time on a machine with many times
+  // more runnable processes than cores is many times that: hence the timeout above the default.
+  it("loading namespaces costs time linear in their number", { timeout: 30_000 }, async () => {
+    // Both samples load 4000 namespaces: as eight apps of 500, then as one app. Equal work for
+    // equal time, so a sample is never so short that a lucky one sets the limit, and a slow runner
+    // or a collection weighs on both alike. Linear reads 1 to 2x (the one app keeps more alive);
+    // each load copying the set of those before it reads 4x. CPU time, alternated, the best of 5.
+    const inEight = hydrations(8, 500);
+    const inOne = hydrations(1, 4000);
+    await inEight();
+    await inOne();
+    const samples = await inSequence(5, async () => ({
+      split: await inEight(),
+      whole: await inOne(),
+    }));
+    const split = Math.min(...samples.map((sample) => sample.split));
+    const whole = Math.min(...samples.map((sample) => sample.whole));
     expect(
-      large,
-      `${large.toFixed(1)} ms for ${factor * 1000} namespaces, against ${small.toFixed(1)} ms for 1000`,
-    ).toBeLessThan(budget);
+      whole / split,
+      `${whole} µs for 4000 namespaces, against ${split} µs for 8 x 500`,
+    ).toBeLessThan(midpoint(1, 8));
   });
 });

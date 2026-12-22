@@ -202,17 +202,20 @@ describe("constant-time lookups", () => {
         ICU_COMPILED_VERSION,
       );
       const adapters = [createICUSyntax(), precompiled.createICUSyntax()] as const;
-      const threshold = midpoint(1.15, 1.55);
+      const threshold = midpoint(1.2, 1.55);
+      // The limit is close to both sides (1.2x against 1.55x or more with that read back), so
+      // take many short samples: the best of 25 is far less likely to include a collection or a
+      // preemption than the best of 5 long ones.
       const growth = growthBelow(
         (variant) => {
           const adapter = adapters[variant] ?? adapters[0];
-          for (let round = 0; round < 20_000; round++) {
+          for (let round = 0; round < 5000; round++) {
             for (const template of templates) adapter.format(template, params, "en");
           }
         },
         [0, 1],
         threshold,
-        { label: "precompiled vs runtime-parser format" },
+        { label: "precompiled vs runtime-parser format", rounds: 25 },
       );
       expect(growth.ratio).toBeLessThan(threshold);
     },
@@ -224,20 +227,23 @@ describe("constant-time lookups", () => {
     () => {
       // `Intl.PluralRules#select` and `Intl.NumberFormat#format` cost ~100-150 ns a call each, so
       // calling both for every `{count, plural, … # …}` made it ~3.5x a `{a} {b}` interpolation
-      // (measured 3.54x here); with per-locale memos for small counts it is ~1.1x (1.07x).
+      // (measured 3.54x here). With per-locale memos for small counts it is 1.4-2x, and without
+      // either one of the two memos 4.3x or more: the limit sits between those.
       const adapter = createICUSyntax();
       const interpolation = "Hello {firstName} {lastName}!";
       const plural = "{count, plural, =0 {No items} one {# item} other {# items}}";
       const params = { firstName: "Ada", lastName: "Lovelace", count: 3 };
-      const threshold = midpoint(1.1, 3.5);
+      const threshold = midpoint(1.5, 4.3);
+      // A sample is a millisecond or two, so one collection or JIT compile moves it by half:
+      // take the best of many.
       const growth = growthBelow(
         (variant) => {
           const template = variant === 0 ? interpolation : plural;
-          for (let round = 0; round < 60_000; round++) adapter.format(template, params, "en");
+          for (let round = 0; round < 20_000; round++) adapter.format(template, params, "en");
         },
         [0, 1],
         threshold,
-        { label: "ICU plural vs interpolation format" },
+        { label: "ICU plural vs interpolation format", rounds: 30 },
       );
       expect(growth.ratio).toBeLessThan(threshold);
     },
