@@ -56,6 +56,14 @@ describe("createContractCheck", () => {
     expect(issues).toEqual([SKEW]);
   });
 
+  it("ignores a value that is not a string", () => {
+    const { issues, onIssue } = issueList();
+    const check = createContractCheck({ registry: apiErrors }, onIssue);
+    for (const header of [["acme-api@2.0.0"], 2, {}, true])
+      Reflect.apply(check, undefined, [header]);
+    expect(issues).toEqual([]);
+  });
+
   it("reports at most 16 contracts, however many a server sends", () => {
     const { issues, onIssue } = issueList();
     const check = createContractCheck({ registry: apiErrors }, onIssue);

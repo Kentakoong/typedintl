@@ -805,7 +805,8 @@ const BUDGETS: readonly SizeBudget[] = [
     // Raised again: the held client's release. Measured 8638 B + 1%.
     // +~58 B: a differing contract is reported once, not for every response (`createContractCheck`,
     // which `parse` runs). Measured 8701 B.
-    // +~19 B: at most 16 contracts are remembered, and never a long header. Measured 8720 B + ~0.2%.
+    // +~19 B: at most 16 contracts are remembered, and never a long header. Measured 8720 B. A value that is
+    // not a string is ignored: measured 8724 B + ~0.1%.
     maxGzipBytes: 8735,
     // Vendor data is read by `errorFacts` and the code-list readers only: the client has neither.
     forbidCode: ["x-code-list"],
@@ -816,8 +817,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/index.js",
     exports: ["createContractCheck"],
     forbidCode: ["x-code-list", "retry-after"],
-    // Measured 267 B + ~10 B, ~42 B of it the cap on what it remembers.
-    maxGzipBytes: 277,
+    // Measured 277 B + ~10 B, ~42 B of it the cap on what it remembers.
+    maxGzipBytes: 287,
   },
   {
     name: "typedintl/errors (contract)",
@@ -1040,7 +1041,7 @@ const BUDGETS: readonly SizeBudget[] = [
     // Raised: see `typedintl/errors (client)`. Measured 8631 B + 1%.
     // Raised again: see `typedintl/errors (client)`. Measured 8686 B + 1%.
     // +~56 B: a contract skew reported once (see the client budget). Measured 8744 B.
-    // +~22 B: its cap (see the client budget). Measured 8766 B + ~0.2%.
+    // +~22 B: its cap (see the client budget). Measured 8770 B + ~0.1%.
     maxGzipBytes: 8780,
   },
 ];

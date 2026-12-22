@@ -162,6 +162,28 @@ const anyField = (code: string) => {
   return facts?.extensions["x-acme"];
 };
 
+describe("a union of codes narrowed by facts.code", () => {
+  const listed = defineErrors({
+    name: "acme-api",
+    version: "1.0.0",
+    domains: ["team"],
+    codes: {
+      "team.denied": { status: 403, "x-code-list": { sessionEffect: "refused" } },
+      "team.gone": { status: 410, "x-code-list": { sessionEffect: "ended" } },
+    },
+  } as const);
+
+  it("has exact extensions when the facts are read again with the narrowed code", () => {
+    const code: string = "team.denied";
+    const facts = isKnownCode(listed, code) ? errorFacts(listed, code) : undefined;
+    if (facts?.code !== "team.denied") return;
+    expectTypeOf(facts.extensions.sessionEffect).toEqualTypeOf<"refused" | "ended" | undefined>();
+    expectTypeOf(errorFacts(listed, facts.code)?.extensions.sessionEffect).toEqualTypeOf<
+      "refused" | undefined
+    >();
+  });
+});
+
 describe("vendor fields on each of 1,000 codes", () => {
   it("make one type for a known code and for a string", () => {
     type Field = { readonly legacyCode: Id; readonly aliases: readonly Id[] } | undefined;

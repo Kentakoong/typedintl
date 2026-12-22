@@ -44,7 +44,8 @@ export function createContractCheck(
   const report = guarded(onIssue);
   const reported = new Set<string>();
   return (header) => {
-    const server = header?.trim() ?? "";
+    // Untyped callers may pass anything (a header list, a number): only text is compared.
+    const server = typeof header === "string" ? header.trim() : "";
     const { name, version } = source.registry;
     const client = `${name}@${version}`;
     const key = server.length > MAX_KEPT_LENGTH ? "" : server;
