@@ -23,6 +23,7 @@ export {
 export {
   errorFacts,
   isKnownCode,
+  type AnyErrorCodeExtensions,
   type AnyErrorFacts,
   type ErrorCodeExtensions,
   type ErrorFacts,

@@ -144,14 +144,24 @@ test("a route handler reads error facts from a registry that never loads the err
       surface: "field",
       origin: "server",
       params: { max: { type: "integer" } },
-      extensions: { legacyNumericCodes: [3101] },
+      extensions: { legacyNumericCodes: [3101], "x-acme": { legacyCode: 3002 } },
     },
     legacy: "cart.limit",
+    vendorLegacy: "cart.limit",
+    skew: [],
   });
   const busy = await request.get("/api/error-facts?code=cart.busy");
   expect((await busy.json()).facts).toMatchObject({ status: 503, retryable: true });
-  const unknown = await request.get("/api/error-facts?code=cart.nope");
-  expect(await unknown.json()).toEqual({ known: false, facts: null, legacy: "cart.limit" });
+  const unknown = await request.get("/api/error-facts?code=cart.nope", {
+    headers: { "Typedintl-Contract": "shop-api@2.0.0" },
+  });
+  expect(await unknown.json()).toEqual({
+    known: false,
+    facts: null,
+    legacy: "cart.limit",
+    vendorLegacy: "cart.limit",
+    skew: [{ kind: "contract-skew", server: "shop-api@2.0.0", client: "shop-api@1.0.0" }],
+  });
 });
 
 test.describe("hot module replacement", () => {

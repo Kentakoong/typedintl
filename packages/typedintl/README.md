@@ -492,6 +492,43 @@ Before the registry arrives, the synchronous methods (`from`, `message`, `presen
 
 In React, `useErrorClient()` never suspends on a client render, and it does not load the registry at mount: a component that only uses the client in an event handler causes no registry load. (The messages of an error namespace value, `bindErrors(registry, { namespace })`, do start loading at mount, and the component renders again when they arrive; on the server and during hydration the hook waits for an unloaded error namespace, as `useTranslations` does, and on React 18 that throws an error that says to preload the namespace, for example with `await intl.loadNamespace(namespace)`.) It renders again when the registry arrives, so a component that renders a message (`present`, `message`) starts the load on that first use, shows the generic copy until it arrives, and then shows the real message. On the server and while the browser hydrates, a non-suspending client always renders the generic copy (so the two renders match, whether or not the registry has loaded by then), and the real message follows right after hydration (the messages of an error namespace value are waited for there, as `useTranslations` waits, so the words match); for the correct message in the server-rendered HTML, use `{ suspense: true }`. To have the real message from the first render, load ahead with `preload()` (on idle, or when the form mounts), or opt in to waiting with `useErrorClient({ suspense: true })`: it suspends until the registry (and those namespace messages) are loaded (React 19, under a `Suspense` boundary; on React 18 it throws an error that says so). A load that failed is tried again when a component using `{ suspense: true }` mounts again. Server rendering with a stream (`renderToPipeableStream`, Next.js, TanStack Start) waits for a suspending client, and Next.js's `getErrorClient()` always resolves after the load. For a suspending client, `renderToString` cannot wait: with a `Suspense` boundary it renders the fallback and the browser renders the rest, and without one it throws. Reading the binding (`defineI18n({ errors })`, `createReactI18n`, `createNextIntl`) never starts the load; the first use of the client does.
 
+### Checking the contract version yourself
+
+A server built with typedintl sends its contract as the `Typedintl-Contract` header (`shop-api@1.2.0`). When it differs from the client's registry, `errors.parse(response)` reports a `contract-skew` issue to `onIssue`, once for each contract a server names. An app that decodes responses itself has no `Response` to pass, only the header's value and a parsed body. `createContractCheck` runs the same check on the value:
+
+```ts
+// api-errors.ts
+import { defineErrors } from "@typedintl/core/errors/registry";
+
+export const apiErrors = defineErrors({
+  name: "shop-api",
+  version: "1.0.0",
+  domains: ["auth"],
+  codes: { "auth.denied": { status: 403 } },
+} as const);
+// http.ts
+import {
+  createContractCheck,
+  createErrorClient,
+  type ErrorClientIntl,
+  type ErrorClientIssue,
+} from "@typedintl/core/errors";
+import { apiErrors } from "./api-errors";
+
+declare const intl: ErrorClientIntl;
+const onIssue = (issue: ErrorClientIssue): void => console.warn(issue);
+
+export const errors = createErrorClient(apiErrors, { intl, onIssue });
+const checkContract = createContractCheck(errors, onIssue);
+
+/** Call it from an HTTP library's response hook, e.g. an axios interceptor. */
+export function onResponse(headers: Record<string, string | undefined>): void {
+  checkContract(headers["typedintl-contract"]);
+}
+```
+
+Create the check once, next to the client: it remembers what it reported. (The client keeps its own memory: a contract both `parse` and the check see is reported by each, once.) It reports at most 16 different contracts and then stops, so a server that sends a new value with every response cannot fill the memory or the log; values longer than 256 characters count as one contract. A missing or empty header reports nothing, and a throwing `onIssue` is ignored. With a registry given as a loader, nothing is compared until the registry has loaded, and the check never starts the load. Without an error client, pass `{ registry: apiErrors }`. A browser reads the header of a cross-origin response only when the server lists it in `Access-Control-Expose-Headers`.
+
 ### A registry module that stays small
 
 `@typedintl/core/errors/registry` holds what a registry module needs, and nothing of the error client, the problem factory, the resolver or the validator: `defineErrors`, `p`, `validationCodes`, the readers below, and the registry types. `typedintl gen errors --lang ts` imports from it, and `@typedintl/core/errors` exports the same functions (one `defineErrors`), so a registry from either works everywhere. Import the registry module from the light subpath and a screen that only reads the registry does not load the error client with it.
@@ -515,6 +552,7 @@ export const apiErrors = defineErrors({
     "auth.denied": {
       status: 403,
       surface: "screen",
+      "x-acme": { legacyCode: 3002 },
       "x-code-list": { sessionEffect: "refused" },
     },
     "auth.busy": { status: 503, retryable: true },
@@ -531,15 +569,23 @@ const denied = errorFacts(apiErrors, "auth.denied");
 denied?.status; // 403
 denied?.retryable; // false
 denied?.surface; // "screen"
+denied?.extensions["x-acme"].legacyCode; // 3002
 denied?.extensions.sessionEffect; // "refused"
 errorFacts(apiErrors, "auth.nope"); // undefined: the registry does not list it
 
 isKnownCode(apiErrors, "auth.busy"); // true, and narrows a string to the registry's codes
 codeFromLegacyNumber(apiErrors, 3000); // "auth.denied"
+// The same for numbers kept in a vendor field of your own:
+export const codeOfLegacy = (legacy: number) =>
+  Object.keys(apiErrors.codes).find(
+    (code) => errorFacts(apiErrors, code)?.extensions["x-acme"]?.legacyCode === legacy,
+  );
 apiErrors.enums.plan; // ["free", "pro"]
 ```
 
-`errorFacts(registry, code)` answers `{ code, status, retryable, surface, origin, params, extensions }`, or `undefined` for a code the registry does not list (its own, its `extends`, and the transport codes such as `network.offline`). `status` is `undefined` for a code the client alone produces; `retryable` is `false`, `surface` `"toast"` and `origin` `"server"` unless the code says otherwise; `params` holds the definitions (`type`, `enum`, `of`, `fields`), `{}` for a code without any; `extensions` holds the code-list fields kept for the code (its own `"x-code-list"`, the older `extensions["x-code-list"].fields[code]`, and the per-code maps such as `legacyNumericCodes`), as `codeListField` reads them. Each field is typed per code from a registry defined `as const`, and the facts of a code are made on its first call and returned as the same object after. Messages, titles and domains are not part of the facts: they come from the catalog and the error client.
+`errorFacts(registry, code)` answers `{ code, status, retryable, surface, origin, params, extensions }`, or `undefined` for a code the registry does not list (its own, its `extends`, and the transport codes such as `network.offline`). `status` is `undefined` for a code the client alone produces; `retryable` is `false`, `surface` `"toast"` and `origin` `"server"` unless the code says otherwise; `params` holds the definitions (`type`, `enum`, `of`, `fields`), `{}` for a code without any; `extensions` holds the code's own `x-*` vendor fields under their names (`extensions["x-acme"]`), and by their own names the code-list fields kept for it (its own `"x-code-list"`, the older `extensions["x-code-list"].fields[code]`, and the per-code maps such as `legacyNumericCodes`), as `codeListField` reads them. Each field is typed per code from a registry defined `as const`, and the facts of a code are made on its first call and returned as the same object after. Messages, titles and domains are not part of the facts: they come from the catalog and the error client.
+
+For a code only known as a `string` or as one of several codes, a vendor field has one type with everything those codes hold there: each property, or `undefined` for one some of them lack, and lists as plain arrays. `codeFromLegacyNumber` reads the `legacyNumericCodes` of a converted code list and knows no other field; the one-line search above does it for any vendor field. Vendor fields are in the registry module a `contract pull` or `gen errors` writes, so in every chunk that imports it, and `--public` strips them. A route that sends whole facts to a browser sends their `extensions` too.
 
 ### A problem profile of your own
 
@@ -618,7 +664,7 @@ Sizes are minified and gzipped, measured on the built output, and enforced as bu
 | `@typedintl/core/namespace`                | `namespaces()` (namespaces imported from their catalog modules, each loading per locale), `createNamespaceSet`, `hydrateNamespaces`, `namespacePreloadLinks`: SSR hydration and preload hints; `readWordsWith`, `wordsFromAssets`, `wordsFromDirectory`: a server that reads the client build's words files                                            | 11.7 KB with `defineI18n`      |
 | `@typedintl/core/namespace/chunks`         | `namespacePreloadLinks(namespaces)` bound to the build's chunk map, for the server's `<head>`; a stub that returns no links in the browser                                                                                                                                                                                                             | 0.1 KB                         |
 | `@typedintl/core/providers/next/proxy`     | `createProxy`: locale detection and redirects for a Next.js `proxy.ts` (or `middleware.ts`)                                                                                                                                                                                                                                                            | 4.2 KB                         |
-| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.5 KB), `createProblems` (6.2 KB with the contract), `createErrorClient` (8.4 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.5 to 8.4 KB                  |
+| `@typedintl/core/errors`                   | Error contract: `defineErrors` (1.5 KB), `createProblems` (6.2 KB with the contract), `createErrorClient` (8.5 KB); `createErrorResolver` with one wire adapter (2.6 KB)                                                                                                                                                                               | 1.5 to 8.5 KB                  |
 | `@typedintl/core/errors/registry`          | `defineErrors`, `p`, `validationCodes`, `errorFacts`, `isKnownCode` and the code-list readers, without the error client or problem factory (1.4 KB for `defineErrors` with the facts API): what a generated registry module imports                                                                                                                    | 2.1 KB                         |
 | `@typedintl/core/forms`                    | Error maps and helpers for Zod, Valibot, TanStack Form, React Hook Form, Conform (core helpers)                                                                                                                                                                                                                                                        | 2.2 KB                         |
 | `@typedintl/core/testing`                  | `createTranslationMock` / `createTypedTranslationMock` for component tests: echoes keys or fixture messages, renders tags, answers every translator member; `createTestIntl` (5.9 KB), an instance that records misses; `failOnMisses`, a test set-up that fails on a read before its namespace loaded                                                 | 2.1 KB                         |

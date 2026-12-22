@@ -157,6 +157,10 @@ const legacyIndexes = new WeakMap<Obj, ReadonlyMap<number, string>>();
  * list the same number, the first one wins. Typed from a registry defined `as const` (the
  * `--gen ts` module): a literal number gives its code.
  *
+ * Numbers kept in a vendor field of each code (`"x-acme": { legacyCode: 3000 }`) are read through
+ * `errorFacts`, which types them:
+ * `Object.keys(apiErrors.codes).find((code) => errorFacts(apiErrors, code)?.extensions["x-acme"]?.legacyCode === legacy)`.
+ *
  * @param registry - A registry (`defineErrors`, or the vendored JSON).
  * @param legacy - The legacy number, e.g. from an old API's `{ "code": 3000 }`.
  * @returns The code, or `undefined` when no code lists that number.
@@ -227,8 +231,9 @@ export function codeListField<
 const REGISTRY_WIDE = new Set(["fields", "schemaVersion", "versionDerived"]);
 
 /**
- * Every code-list field kept for `code`, as an object: the per-code maps that list it, then its
- * own fields (which win, as in {@link codeListField}).
+ * The vendor data of `code`, as an object: the code-list fields kept for it (the per-code maps that
+ * list it, then its own fields, which win, as in {@link codeListField}), and its own `x-*` fields
+ * under their names.
  *
  * @param registry - A registry.
  * @param code - The code.
@@ -243,5 +248,9 @@ export function codeExtensions(
     if (!REGISTRY_WIDE.has(name) && isObj(map) && Object.hasOwn(map, code)) out[name] = map[code];
   }
   for (const fields of fieldsOf(registry, code).toReversed()) Object.assign(out, fields);
+  const def = own(registry.codes, code);
+  for (const [name, value] of Object.entries(isObj(def) ? def : {})) {
+    if (name.startsWith("x-")) out[name] = value;
+  }
   return out;
 }

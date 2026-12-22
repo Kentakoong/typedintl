@@ -1,5 +1,11 @@
 /* oxlint-disable typescript/no-explicit-any, typescript/no-unsafe-assignment, typescript/no-unsafe-member-access, typescript/no-unsafe-call, typescript/no-unsafe-type-assertion, typescript/consistent-type-assertions, unicorn/no-array-callback-reference, vitest/valid-expect -- Compares loosely typed registry projections. */
-import { createErrorClient, defineErrors, toRegistryJson } from "@typedintl/core/errors";
+import {
+  createErrorClient,
+  defineErrors,
+  errorFacts,
+  toRegistryJson,
+  type RegistryLike,
+} from "@typedintl/core/errors";
 import { describe, expect, it } from "vitest";
 import { generateErrors } from "../../src/codegen/generate.js";
 import { createMemorySourceProvider } from "../../src/project/source-provider.js";
@@ -34,6 +40,40 @@ const REGISTRY = {
 };
 
 const sources = createMemorySourceProvider({ "r.json": JSON.stringify(REGISTRY) });
+
+const VENDORED = {
+  name: "acme-api",
+  version: "1.0.0",
+  domains: ["cart"],
+  codes: { "cart.limit": { status: 409, "x-acme": { legacyCode: 3002 } } },
+  extensions: { "x-team": { name: "web" } },
+};
+
+async function emitVendored(isPublic: boolean): Promise<string> {
+  const { content, issues } = await generateErrors(
+    createMemorySourceProvider({ "r.json": JSON.stringify(VENDORED) }),
+    { lang: "ts", registry: "r.json", public: isPublic },
+  );
+  expect(issues).toEqual([]);
+  return content;
+}
+
+describe("vendor fields in a --lang ts module", () => {
+  it("keep each code's x-* data, which errorFacts reads", async () => {
+    const registry = defineErrors(literalOf(await emitVendored(false)) as any) as RegistryLike;
+    expect(errorFacts(registry, "cart.limit")?.extensions).toEqual({
+      "x-acme": { legacyCode: 3002 },
+    });
+  });
+
+  it("are stripped by --public, so none reaches a client that imports the module", async () => {
+    const content = await emitVendored(true);
+    expect(content).toContain("cart.limit");
+    expect(content).not.toMatch(/x-acme|x-team|legacyCode|3002/u);
+    const registry = defineErrors(literalOf(content) as any) as RegistryLike;
+    expect(errorFacts(registry, "cart.limit")?.extensions).toEqual({});
+  });
+});
 
 async function emit(titles?: boolean): Promise<string> {
   const { content, issues } = await generateErrors(sources, {

@@ -803,7 +803,22 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~100 B: the client keeps the registry's `codes` and `enums` instead of reading them through the registry for every problem (a client from a loader follows its registry), which brings `from()` back to its speed before the lazy registry. Measured 8470 B + 1%.
     // Raised: a loader's client has a held sibling that reads as if the registry had not arrived (server renders and hydration). Measured 8585 B + 1%.
     // Raised again: the held client's release. Measured 8638 B + 1%.
-    maxGzipBytes: 8653,
+    // +~58 B: a differing contract is reported once, not for every response (`createContractCheck`,
+    // which `parse` runs). Measured 8701 B.
+    // +~19 B: at most 16 contracts are remembered, and never a long header. Measured 8720 B. A value that is
+    // not a string is ignored: measured 8724 B + ~0.1%.
+    maxGzipBytes: 8735,
+    // Vendor data is read by `errorFacts` and the code-list readers only: the client has neither.
+    forbidCode: ["x-code-list"],
+  },
+  {
+    // The contract check alone, for an app that reads responses itself: no error client with it.
+    name: "typedintl/errors (createContractCheck)",
+    entry: "packages/typedintl/dist/errors/index.js",
+    exports: ["createContractCheck"],
+    forbidCode: ["x-code-list", "retry-after"],
+    // Measured 277 B + ~10 B, ~42 B of it the cap on what it remembers.
+    maxGzipBytes: 287,
   },
   {
     name: "typedintl/errors (contract)",
@@ -840,7 +855,8 @@ const BUDGETS: readonly SizeBudget[] = [
     exports: ["defineErrors", "errorFacts", "isKnownCode", "codeFromLegacyNumber", "codeListField"],
     forbidInputs: ["dist/errors/index.js"],
     // Measured 1407 B + 1%. +~25 B: per-code `x-code-list` fields. Measured 1432 B + 1%.
-    maxGzipBytes: 1447,
+    // +~28 B: `errorFacts` gives a code's own `x-*` fields. Measured 1461 B + 1%.
+    maxGzipBytes: 1476,
   },
   {
     // Every export of the subpath, as an app that imports `*` bundles it.
@@ -848,7 +864,8 @@ const BUDGETS: readonly SizeBudget[] = [
     entry: "packages/typedintl/dist/errors/registry/index.js",
     forbidInputs: ["dist/errors/index.js"],
     // Measured 2088 B + 1%. +~25 B: per-code `x-code-list` fields. Measured 2128 B + 1%.
-    maxGzipBytes: 2150,
+    // +~29 B: `errorFacts` gives a code's own `x-*` fields. Measured 2148 B + 1%.
+    maxGzipBytes: 2170,
   },
   {
     name: "typedintl/forms (core helpers)",
@@ -1023,7 +1040,9 @@ const BUDGETS: readonly SizeBudget[] = [
     // +~100 B: the client keeps the registry's `codes` and `enums` (see the client budget). Measured 8513 B + 1%.
     // Raised: see `typedintl/errors (client)`. Measured 8631 B + 1%.
     // Raised again: see `typedintl/errors (client)`. Measured 8686 B + 1%.
-    maxGzipBytes: 8701,
+    // +~56 B: a contract skew reported once (see the client budget). Measured 8744 B.
+    // +~22 B: its cap (see the client budget). Measured 8770 B + ~0.1%.
+    maxGzipBytes: 8780,
   },
 ];
 

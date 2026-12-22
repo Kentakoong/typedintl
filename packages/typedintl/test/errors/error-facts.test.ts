@@ -33,6 +33,24 @@ const apiErrors = defineErrors({
   },
 } as const);
 
+/** Legacy numbers in vendor data, which not every code has. */
+const numbered = defineErrors({
+  name: "acme-api",
+  version: "1.0.0",
+  domains: ["cart"],
+  codes: {
+    "cart.limit": { status: 409, "x-acme": { legacyCode: 3002 } },
+    "cart.gone": { status: 410, "x-acme": { legacyCode: 4020, team: "cart" } },
+    "cart.odd": { status: 400, "x-acme": { team: "cart" } },
+    "cart.busy": { status: 503 },
+  },
+} as const);
+
+const codeOfLegacy = (legacy: number): string | undefined =>
+  Object.keys(numbered.codes).find(
+    (code) => errorFacts(numbered, code)?.extensions["x-acme"]?.legacyCode === legacy,
+  );
+
 describe("errorFacts", () => {
   it("answers status, retryable, surface, origin and params per code, with the defaults", () => {
     expect(errorFacts(apiErrors, "team.denied")).toMatchObject({
@@ -89,6 +107,48 @@ describe("errorFacts", () => {
       legacyNumericCodes: [4020],
     });
     expect(errorFacts(apiErrors, "team.busy")?.extensions).toEqual({});
+  });
+
+  it("gives a code's own x-* fields under their names, extends included", () => {
+    const vendored = defineErrors({
+      name: "acme-api",
+      version: "1.0.0",
+      domains: ["cart"],
+      codes: {
+        "cart.limit": {
+          status: 409,
+          "x-acme": { legacyCode: 3002 },
+          "x-code-list": { sessionEffect: "none" },
+        },
+        "cart.busy": { status: 503 },
+      },
+      // A map named like a vendor field never hides the code's own field.
+      extensions: { "x-code-list": { "x-acme": { "cart.limit": "map" } } },
+    } as const);
+    const expected = {
+      "x-acme": { legacyCode: 3002 },
+      "x-code-list": { sessionEffect: "none" },
+      sessionEffect: "none",
+    };
+    expect(errorFacts(vendored, "cart.limit")?.extensions).toEqual(expected);
+    expect(errorFacts(vendored, "cart.busy")?.extensions).toEqual({});
+    expect(errorFacts(vendored, "network.offline")?.extensions).toEqual({});
+    const wrapped = defineErrors({
+      name: "acme-api",
+      version: "1.0.0",
+      domains: [],
+      extends: [vendored],
+      codes: {},
+    });
+    expect(errorFacts(wrapped, "cart.limit")?.extensions).toEqual(expected);
+  });
+
+  it("finds the code of a number kept in a vendor field", () => {
+    expect([codeOfLegacy(3002), codeOfLegacy(4020), codeOfLegacy(1)]).toEqual([
+      "cart.limit",
+      "cart.gone",
+      undefined,
+    ]);
   });
 
   it("returns the same object for a code every time, per registry", () => {

@@ -55,6 +55,11 @@ export type {
   ToFormErrorsOptions,
   UnknownProblem,
 } from "./client-types.js";
+export {
+  createContractCheck,
+  type ContractSkewIssue,
+  type ContractSource,
+} from "./contract-check.js";
 export { defineErrors, type DefineErrorsOptions } from "./define.js";
 export type {
   DefinedRegistry,
@@ -121,6 +126,7 @@ export {
 export {
   errorFacts,
   isKnownCode,
+  type AnyErrorCodeExtensions,
   type AnyErrorFacts,
   type ErrorCodeExtensions,
   type ErrorFacts,
