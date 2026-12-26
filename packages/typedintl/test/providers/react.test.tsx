@@ -1267,10 +1267,8 @@ describe("namespaces in React", () => {
         // oxlint-disable-next-line no-await-in-loop -- one microtask at a time
         await Promise.resolve();
       }
-      React.act(() => {
-        root.render(page("th"));
-      });
       await React.act(async () => {
+        root.render(page("th"));
         await preloading;
         await new Promise((resolve) => {
           setTimeout(resolve, 0);
@@ -1319,5 +1317,127 @@ describe("namespaces in React", () => {
     // Thai renders the English words: said once, in development.
     expect(warnSpy).toHaveBeenCalledOnce();
     expect(String(warnSpy.mock.calls[0]?.[0])).toContain('has only its "en" words, so "th"');
+  });
+
+  it("loading one namespace does not re-render or rotate t for unrelated namespaces", async () => {
+    const modules = namespaceModules();
+    const header = modules.namespace("header", { en: { title: "Header" }, th: { title: "หัว" } });
+    const courses = modules.namespace("courses", {
+      en: { title: "Courses" },
+      th: { title: "คอร์ส" },
+    });
+    const reviews = modules.namespace("reviews", {
+      en: { title: "Reviews" },
+      th: { title: "รีวิว" },
+    });
+    const i18n = defineI18n({ load: namespaces(), locales: ["en", "th"], defaultLocale: "en" });
+    await i18n.preload("en", { namespaces: [header] });
+
+    const seenT: unknown[] = [];
+    let headerRenders = 0;
+    let headerFallbackRenders = 0;
+    function Header() {
+      headerRenders++;
+      const t = i18n.useTranslations(header);
+      seenT.push(t);
+      return createElement("h1", null, t("title"));
+    }
+
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(createElement(i18n.IntlProvider, { locale: "en" }, createElement(Header)));
+    });
+    expect(headerRenders).toBe(1);
+    const initialT = seenT[0];
+
+    // Unrelated namespace load in the same locale must not re-render Header or rotate `t`.
+    await React.act(async () => {
+      await i18n.preload("en", { namespaces: [courses] });
+    });
+    expect(headerRenders).toBe(1);
+    expect(seenT.at(-1)).toBe(initialT);
+
+    // Loading a namespace in a locale outside the active chain ("th" while on "en") must not re-render Header.
+    await React.act(async () => {
+      await i18n.preload("th", { namespaces: [header, reviews] });
+    });
+    expect(headerRenders).toBe(1);
+    expect(seenT.at(-1)).toBe(initialT);
+
+    // Locale switch must still re-render Header with new words and a new `t`.
+    await React.act(async () => {
+      await i18n.intl.setLocale("th");
+    });
+    expect(headerRenders).toBeGreaterThan(1);
+    expect(seenT.at(-1)).not.toBe(initialT);
+    expect(dom.container.toHTML()).toContain("<h1>หัว</h1>");
+
+    // Fallback locale load ("en" is in "th"'s chain) must still re-render a consumer of that namespace.
+    const onlyEn = modules.namespace("onlyEn", { en: { note: "Fallback note" } });
+    function FallbackView() {
+      headerFallbackRenders++;
+      return createElement("p", null, i18n.useTranslations(onlyEn)("note"));
+    }
+    await React.act(async () => {
+      root.render(
+        createElement(
+          i18n.IntlProvider,
+          { locale: "th" },
+          createElement(Suspense, { fallback: "…" }, createElement(FallbackView)),
+        ),
+      );
+      await i18n.preload("en", { namespaces: [onlyEn] });
+    });
+    expect(headerFallbackRenders).toBeGreaterThan(0);
+    expect(dom.container.toHTML()).toContain("<p>Fallback note</p>");
+
+    React.act(() => {
+      root.unmount();
+    });
+  });
+
+  it("nested namespace loads notify parent and child subscribers only", async () => {
+    const intl = createIntl({
+      defaultLocale: "en",
+      locales: { en: {}, th: {} },
+      load: (_locale, ns) => {
+        if (ns === "a.b") return Promise.resolve({ leaf: "Leaf" });
+        if (ns === "other") return Promise.resolve({ x: "X" });
+        return Promise.resolve({});
+      },
+    });
+    let parentRenders = 0;
+    let otherRenders = 0;
+    function Parent() {
+      parentRenders++;
+      const t = useTranslations("a");
+      return createElement("span", null, String(t("b.leaf")));
+    }
+    function Other() {
+      otherRenders++;
+      const t = useTranslations("other");
+      return createElement("span", null, String(t("x")));
+    }
+    const { createRoot } = await import("react-dom/client");
+    const root = createRoot(asRootContainer(dom.container));
+    React.act(() => {
+      root.render(
+        createElement(IntlProvider, { intl }, createElement(Parent), createElement(Other)),
+      );
+    });
+    expect(parentRenders).toBe(1);
+    expect(otherRenders).toBe(1);
+
+    await React.act(async () => {
+      await intl.loadNamespace("a.b");
+    });
+    expect(parentRenders).toBe(2);
+    expect(otherRenders).toBe(1);
+    expect(dom.container.toHTML()).toContain("<span>Leaf</span>");
+
+    React.act(() => {
+      root.unmount();
+    });
   });
 });

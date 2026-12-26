@@ -138,6 +138,22 @@ export const ENSURE_NAMESPACE = Symbol.for("typedintl.ensure");
 export const RETAIN_NAMESPACE = Symbol.for("typedintl.retain");
 /** Same well-known symbol as `core/intl.ts`: the key a namespace value reads under. */
 const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
+/** Same well-known symbol as `core/intl.ts`: per-namespace snapshot and subscription store. */
+const SCOPE_STORE = Symbol.for("typedintl.scopeStore");
+
+export interface ScopeStore {
+  readonly getSnapshot: (namespace: string) => number;
+  readonly subscribe: (namespace: string, listener: () => void) => () => void;
+}
+
+/** Per-namespace store on `intl`, or `undefined` on mocks / older copies of `@typedintl/core`. */
+export function scopeStoreOf(intl: object): ScopeStore | undefined {
+  const store: unknown = Reflect.get(intl, SCOPE_STORE);
+  return isObj(store) && isFn(store["getSnapshot"]) && isFn(store["subscribe"])
+    ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- guarded above
+      (store as ScopeStore)
+    : undefined;
+}
 
 /** The key a namespace value reads under on `intl` (its id); `""` for no namespace. */
 export function namespaceKeyOf(intl: object, namespace: unknown): string {
@@ -157,10 +173,24 @@ export function useErrorNamespacesOf(
   values: readonly Namespace[],
   suspense: boolean,
 ): void {
-  // Re-render when a namespace loads or the locale changes.
-  useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
   const keys = values.map((value) => namespaceKeyOf(intl, value)).filter(Boolean);
   const joined = keys.join("\n");
+  const scopeStore = joined === "" ? undefined : scopeStoreOf(intl);
+  const subscribe = (listener: () => void): (() => void) => {
+    if (!scopeStore) return intl.subscribe(listener);
+    const offs = joined.split("\n").map((key) => scopeStore.subscribe(key, listener));
+    return () => {
+      for (const off of offs) off();
+    };
+  };
+  const getSnapshot = (): number => {
+    if (!scopeStore) return intl.getSnapshot();
+    let version = 0;
+    for (const key of joined.split("\n")) version += scopeStore.getSnapshot(key);
+    return version;
+  };
+  // Re-render when one of these error namespaces loads or the locale changes.
+  useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
   useEffect(() => {
     if (!isFn(retain)) return undefined;
