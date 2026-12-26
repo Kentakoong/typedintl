@@ -24,7 +24,7 @@ function app() {
     syntax: icuSyntax,
     errors: bindErrors(apiErrors, { namespace: errors }),
   });
-  return { i18n, modules };
+  return { i18n, modules, errors };
 }
 
 describe("useErrorClient with an error namespace value", () => {
@@ -85,6 +85,32 @@ describe("useErrorClient with an error namespace value", () => {
       gate.resolve();
     });
     expect(await screen.findByText("a@x is already registered.")).toBeTruthy();
+    vi.restoreAllMocks();
+  });
+
+  it("does not re-render when an unrelated namespace loads", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { i18n, modules, errors } = app();
+    const other = modules.namespace("other", { en: { title: "Other" } });
+    await i18n.preload("en", { namespaces: [errors] });
+    let renders = 0;
+    function Message() {
+      renders++;
+      const client = i18n.useErrorClient();
+      return <p>{client.present(client.from(body)).message}</p>;
+    }
+    await act(async () => {
+      render(
+        <i18n.IntlProvider>
+          <Message />
+        </i18n.IntlProvider>,
+      );
+    });
+    const afterMount = renders;
+    await act(async () => {
+      await i18n.preload("en", { namespaces: [other] });
+    });
+    expect(renders).toBe(afterMount);
     vi.restoreAllMocks();
   });
 });

@@ -67,6 +67,101 @@ const WITH_TIME_ZONE = Symbol.for("typedintl.withTimeZone");
  * namespace value (or a dotted name) is stored under, for `useTranslations(namespace)`.
  */
 const NAMESPACE_KEY = Symbol.for("typedintl.namespaceKey");
+/**
+ * Internal hook: `instance[SCOPE_STORE]` lets `useTranslations(ns)` and `useErrorClient()`
+ * subscribe to one namespace (plus locale/base changes) instead of every load on the instance.
+ */
+const SCOPE_STORE = Symbol.for("typedintl.scopeStore");
+
+interface ScopeStore<TLocale extends string = string> {
+  readonly getSnapshot: (namespace: string) => number;
+  readonly subscribe: (namespace: string, listener: (locale: TLocale) => void) => () => void;
+}
+
+/** Whether namespace `first` and loaded namespace `second` are the same or nest inside each other. */
+const relatedNamespace = (first: string, second: string): boolean =>
+  first === second || first.startsWith(`${second}.`) || second.startsWith(`${first}.`);
+
+const bumpCount = (map: Map<string, number>, key: string): void => {
+  map.set(key, (map.get(key) ?? 0) + 1);
+};
+
+const bumpSubtrees = (map: Map<string, number>, locale: string, ns: string): void => {
+  let dot = ns.lastIndexOf(".");
+  while (dot !== -1) {
+    bumpCount(map, `${locale}\0${ns.slice(0, dot)}`);
+    dot = ns.lastIndexOf(".", dot - 1);
+  }
+};
+
+function createNotifier<TLocale extends string>(
+  getActiveLocale: () => TLocale,
+  chainFor: (locale: string) => readonly string[],
+) {
+  let snapshot = 0;
+  let baseSnapshot = 0;
+  const nsVersions = new Map<string, number>();
+  const subtreeVersions = new Map<string, number>();
+  const listeners = new Set<(locale: TLocale) => void>();
+  const nsListeners = new Map<string, Set<(locale: TLocale) => void>>();
+  const notify = (
+    changedScopes?: readonly (readonly [locale: string, namespace: string])[],
+  ): void => {
+    snapshot++;
+    const active = getActiveLocale();
+    if (changedScopes === undefined || changedScopes.some(([, ns]) => ns === "")) {
+      baseSnapshot++;
+      for (const listener of listeners) listener(active);
+      for (const set of nsListeners.values()) for (const listener of set) listener(active);
+      return;
+    }
+    const touched = new Set<string>();
+    for (const [locale, ns] of changedScopes) {
+      bumpCount(nsVersions, `${locale}\0${ns}`);
+      bumpSubtrees(subtreeVersions, locale, ns);
+      touched.add(ns);
+    }
+    for (const listener of listeners) listener(active);
+    for (const [key, set] of nsListeners) {
+      if ([...touched].some((ns) => relatedNamespace(key, ns))) {
+        for (const listener of set) listener(active);
+      }
+    }
+  };
+  const getScopeSnapshot = (locale: string, namespace: string): number => {
+    let version = baseSnapshot;
+    for (const candidate of chainFor(locale)) {
+      version += subtreeVersions.get(`${candidate}\0${namespace}`) ?? 0;
+      for (let prefix = namespace; ;) {
+        version += nsVersions.get(`${candidate}\0${prefix}`) ?? 0;
+        const dot = prefix.lastIndexOf(".");
+        if (dot === -1) break;
+        prefix = prefix.slice(0, dot);
+      }
+    }
+    return version;
+  };
+  return {
+    getSnapshot: () => snapshot,
+    notify,
+    subscribe: (listener: (locale: TLocale) => void): (() => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getScopeSnapshot,
+    subscribeScope: (namespace: string, listener: (locale: TLocale) => void): (() => void) => {
+      let set = nsListeners.get(namespace);
+      if (set === undefined) nsListeners.set(namespace, (set = new Set()));
+      set.add(listener);
+      return () => {
+        set.delete(listener);
+        if (set.size === 0) nsListeners.delete(namespace);
+      };
+    },
+  };
+}
 
 /** The key a namespace argument (a value from `defineMessages`, or a dotted name) reads under. */
 type NamespaceKeyOf = (namespace: unknown) => string;
@@ -834,7 +929,9 @@ interface LoaderDeps {
   readonly load: CatalogLoader | undefined;
   readonly catalogs: Map<string, Catalog>;
   readonly chainFor: (locale: string) => readonly string[];
-  readonly notify: () => void;
+  readonly notify: (
+    changedScopes?: readonly (readonly [locale: string, namespace: string])[],
+  ) => void;
   readonly internals: IntlInternals | undefined;
 }
 
@@ -872,8 +969,8 @@ const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDep
   const inflight = new Map<string, Promise<void>>();
   // Capture eager bases before any namespace can add a partial catalog.
   const done = new Set(load ? catalogs.keys() : undefined);
-  /** A load merged data that no subscriber has been told about yet. */
-  let changed = false;
+  /** A load merged data that no subscriber has been told about yet, as `[locale, namespace]`. */
+  let changedScopes: (readonly [locale: string, namespace: string])[] = [];
 
   internals?.reader?.(
     (locale, path) => getVal(catalogs.get(locale), path),
@@ -896,7 +993,7 @@ const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDep
       if (isObj(data)) {
         const path = namespace.length > 0 ? namespace.split(".") : [];
         catalogs.set(locale, mergeAtPath(catalogs.get(locale), path, 0, data));
-        changed = true;
+        changedScopes.push([locale, namespace]);
       } else if (namespace) return;
       done.add(requestKey);
     })().finally(() => {
@@ -929,9 +1026,10 @@ const createLoader = ({ load, catalogs, chainFor, notify, internals }: LoaderDep
       // Subscribers hear once per chain, after every request settled (a failure included), not
       // once per locale: `fr-CA -> fr -> en` re-rendered a React tree three times.
       return Promise.allSettled(requests).then((results) => {
-        if (changed) {
-          changed = false;
-          notify();
+        if (changedScopes.length > 0) {
+          const scopes = changedScopes;
+          changedScopes = [];
+          notify(scopes);
         }
         for (const result of results) if (result.status === "rejected") throw result.reason;
         return undefined;
@@ -956,6 +1054,8 @@ interface ViewDeps<TLocale extends string> {
   readonly loadChain: (locale: string, namespace?: string) => Promise<void>;
   readonly getSnapshot: () => number;
   readonly subscribe: (listener: (locale: TLocale) => void) => () => void;
+  readonly getScopeSnapshot: (locale: string, namespace: string) => number;
+  readonly subscribeScope: (namespace: string, listener: (locale: TLocale) => void) => () => void;
   /** The view pinned to `locale` (`undefined`: following the active locale) in `timeZone`. */
   readonly viewOf: (locale: TLocale | undefined, timeZone: string | undefined) => View<TLocale>;
   readonly isKnown: (locale: string) => locale is TLocale;
@@ -1021,6 +1121,10 @@ function createView<TLocale extends string>(
   hide(instance, REPORT_MISSING, engine.reportMissing);
   hide(instance, PIN_LOCALE, pin);
   hide(instance, WITH_TIME_ZONE, withTimeZone);
+  hide(instance, SCOPE_STORE, {
+    getSnapshot: (namespace: string) => deps.getScopeSnapshot(getLocale(), namespace),
+    subscribe: deps.subscribeScope,
+  } satisfies ScopeStore<TLocale>);
   return hide(instance, NAMESPACE_KEY, deps.keyOfNamespace);
 }
 
@@ -1171,15 +1275,12 @@ export function createIntlWith<
   let activeLocale: TLocale =
     options.locale !== undefined && isKnown(options.locale) ? options.locale : defaultLocale;
   const catalogs = catalogMap(locales);
-  let snapshot = 0;
-  const listeners = new Set<(locale: TLocale) => void>();
-  const notify = (): void => {
-    snapshot++;
-    for (const listener of listeners) listener(activeLocale);
-  };
-
   let switchSeq = 0;
   const chainFor = createChainResolver(locales, fallbackLocale, defaultLocale);
+  const { getSnapshot, notify, subscribe, getScopeSnapshot, subscribeScope } = createNotifier(
+    () => activeLocale,
+    chainFor,
+  );
   const { loadChain, chainReady, done } = createLoader({
     load,
     catalogs,
@@ -1222,13 +1323,10 @@ export function createIntlWith<
     getActive: () => activeLocale,
     setLocale,
     loadChain: loadKnown,
-    getSnapshot: () => snapshot,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    getSnapshot,
+    subscribe,
+    getScopeSnapshot,
+    subscribeScope,
     isKnown,
   });
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Narrow the erased view to the default locale catalog and syntax types

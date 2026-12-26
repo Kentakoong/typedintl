@@ -56,6 +56,7 @@ import {
   isThenable,
   namespaceKeyOf,
   needsReact19,
+  scopeStoreOf,
   useErrorNamespacesOf,
   useNamespaceWait,
   useReadyErrorClient,
@@ -433,8 +434,6 @@ export function useTranslations(
   pendingOrSubtree?: Promise<unknown> | string,
 ): ErasedReactTranslationFn {
   const { intl, namespaceSet } = useIntlContext();
-  // Bumps on every change visible to t(): locale switch or namespace loaded.
-  const snapshot = useSyncExternalStore(intl.subscribe, intl.getSnapshot, intl.getSnapshot);
   const scope: unknown = isThenable(namespaceOrPromise)
     ? waitFor(namespaceOrPromise, needsReact19("useTranslations"))
     : namespaceOrPromise;
@@ -442,6 +441,19 @@ export function useTranslations(
   // `""`: no namespace. A namespace value reads under its key (its id).
   const namespace = typeof scope === "string" ? scope : namespaceKeyOf(intl, scope);
   const subtree = typeof pendingOrSubtree === "string" ? pendingOrSubtree : "";
+  // Subscribe only to this namespace (plus locale/base changes) so unrelated loads do not
+  // re-render this component or rotate `t`. Unscoped calls listen to the whole instance.
+  const scopeStore = namespace ? scopeStoreOf(intl) : undefined;
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      scopeStore ? scopeStore.subscribe(namespace, listener) : intl.subscribe(listener),
+    [intl, scopeStore, namespace],
+  );
+  const getSnapshot = useCallback(
+    () => (scopeStore ? scopeStore.getSnapshot(namespace) : intl.getSnapshot()),
+    [intl, scopeStore, namespace],
+  );
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const retain: unknown = Reflect.get(intl, RETAIN_NAMESPACE);
   useEffect(() => {
     const release: unknown = isFn(retain) ? retain(namespace) : undefined;
