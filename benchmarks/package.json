@@ -30,7 +30,7 @@
     "rosetta": "1.1.0",
     "tsx": "4.23.16",
     "typesafe-i18n": "5.27.1",
-    "typescript": "7.0.2",
+    "typescript": "7.1.2",
     "typescript-5.9": "npm:typescript@5.9.3",
     "use-intl": "4.16.2",
     "vite": "8.4.3"
