@@ -77,7 +77,7 @@
     "@typedintl/shared": "workspace:*",
     "acorn": "^8.19.2",
     "jsdom": "^31.3.0",
-    "miniflare": "^5.20261208.1",
+    "miniflare": "^5.20261216.0",
     "typescript-5.9": "npm:typescript@5.9.3",
     "typescript-6.0": "npm:typescript@6.0.3",
     "vite": "^8.4.3",
