@@ -80,7 +80,7 @@
     "miniflare": "^5.20261208.1",
     "typescript-5.9": "npm:typescript@5.9.3",
     "typescript-6.0": "npm:typescript@6.0.3",
-    "vite": "^8.4.3",
+    "vite": "^8.4.4",
     "vite6": "npm:vite@^6.4.6",
     "vite7": "npm:vite@^7.3.8",
     "vite83": "npm:vite@8.3.7"
